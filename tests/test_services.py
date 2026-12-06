@@ -41,6 +41,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(dashboard["active_members"], 1)
         self.assertEqual(dashboard["revenue_today_vnd"], 200000)
 
+    def test_face_scan_auto_checkin_checkout(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Đỗ Văn E", "phone": "0900000005", "face_external_id": "FACE-001"})
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        first = services.face_scan(self.conn, {"external_member_id": "FACE-001", "match_score": 0.98})
+        self.assertTrue(first["accepted"])
+        self.assertEqual(first["action"], "checkin")
+        self.assertEqual(first["member"]["id"], member["id"])
+        self.conn.execute("UPDATE checkins SET checkin_at = datetime('now', '-2 minutes') WHERE id = ?", (first["checkin"]["id"],))
+        self.conn.commit()
+        second = services.face_scan(self.conn, {"identifier": member["code"]})
+        self.assertTrue(second["accepted"])
+        self.assertEqual(second["action"], "checkout")
+        rejected = services.face_scan(self.conn, {"identifier": "UNKNOWN"})
+        self.assertFalse(rejected["accepted"])
+
     def test_promotion_discount_and_bonus_days(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Lê Văn C", "phone": "0900000003"})
         main_plan = services.create_plan(self.conn, {"name": "6 tháng", "price_vnd": 1200000, "duration_months": 6})

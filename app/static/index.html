@@ -25,7 +25,8 @@
     <aside class="sidebar">
       <div><div class="brand-logo sidebar-logo" role="img" aria-label="Club Gym Bắc Cường"></div><small>Quản lý phòng gym</small></div>
       <nav>
-        <button data-page="dashboard" class="nav active">Tổng quan</button>
+        <button data-page="kiosk" class="nav active">Điểm danh tự động</button>
+        <button data-page="dashboard" class="nav">Tổng quan</button>
         <button data-page="members" class="nav">Hội viên</button>
         <button data-page="plans" class="nav">Gói tập</button>
         <button data-page="promotions" class="nav">Khuyến mại</button>
@@ -42,13 +43,32 @@
     <main class="main">
       <header class="topbar">
         <div>
-          <h2 id="pageTitle">Tổng quan</h2>
-          <p id="pageSubtitle">Theo dõi nhanh tình hình phòng tập hôm nay.</p>
+          <h2 id="pageTitle">Điểm danh tự động</h2>
+          <p id="pageSubtitle">Hội viên đến quét mặt là xong, màn hình hiện đúng người và thông tin.</p>
         </div>
         <button id="refreshBtn" class="secondary">Làm mới</button>
       </header>
 
-      <section id="dashboardPage" class="page">
+      <section id="kioskPage" class="page">
+        <div class="kiosk-grid">
+          <article class="card kiosk-main">
+            <div class="brand-logo kiosk-logo" role="img" aria-label="Club Gym Bắc Cường"></div>
+            <div id="kioskClock" class="kiosk-clock"></div>
+            <h3>Mời quét mặt</h3>
+            <p>Hệ thống tự check-in/check-out và hiện đúng hội viên vừa quét.</p>
+            <form id="faceScanForm">
+              <input id="faceIdentifier" class="scan-input" placeholder="Máy quét gửi mã tại đây, hoặc nhập mã/SĐT rồi Enter" autocomplete="off" />
+            </form>
+            <div id="scanResult" class="scan-result waiting">Đang chờ quét mặt...</div>
+          </article>
+          <article class="card">
+            <h3>Lượt ra vào gần nhất</h3>
+            <div id="kioskRecent" class="list"></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="dashboardPage" class="page hidden">
         <div id="statGrid" class="stat-grid"></div>
         <div class="grid two">
           <article class="card">

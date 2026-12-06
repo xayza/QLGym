@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,7 +90,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 TOKENS[token] = user
                 self.send_json({"token": token, "user": user})
                 return
-            user = self.require_user()
+            device_token = os.environ.get("QLGYM_FACE_TOKEN", "")
+            if path == "/api/face-events" and method == "POST" and device_token and self.headers.get("X-Device-Token") == device_token:
+                user = {"id": None, "role": "device"}
+            else:
+                user = self.require_user()
             with init_db() as conn:
                 result = self.route_write(conn, method, path, payload, user)
             self.send_json(result)
@@ -123,6 +128,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_payments(conn)
             elif path == "/api/checkins":
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
+            elif path == "/api/face-events":
+                result = services.list_face_events(conn)
             else:
                 self.send_json({"error": "Không tìm thấy API"}, 404)
                 return
@@ -166,6 +173,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.check_in(conn, payload)
         if checkout_match and method == "POST":
             return services.check_out(conn, int(checkout_match.group(1)))
+        if path == "/api/face-events" and method == "POST":
+            return services.face_scan(conn, payload)
         raise services.GymError("Không tìm thấy API")
 
     def serve_static(self, path: str) -> None:

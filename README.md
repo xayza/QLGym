@@ -29,7 +29,7 @@ GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện t�
 - Khuyến mại: set chương trình từ ngày đến ngày, giảm theo %/tiền cố định hoặc tặng thêm ngày tập cho người mới đăng ký.
 - Đăng ký gói: đăng ký, gia hạn, đổi gói, áp dụng khuyến mại, lịch sử, cảnh báo sắp hết hạn.
 - Thanh toán: hóa đơn, thu tiền mặt/chuyển khoản, công nợ, lịch sử.
-- Điểm danh: check-in/check-out thủ công, kiểm tra gói hợp lệ, điểm nối quét mặt.
+- Điểm danh tự động: màn hình kiosk luôn chờ quét mặt, quét xong tự check-in/check-out và hiện đúng hội viên/thông tin; vẫn có điểm danh thủ công dự phòng.
 - Tổng quan: hội viên, doanh thu, check-in hôm nay, gói phổ biến.
 
 ## Kiểm thử

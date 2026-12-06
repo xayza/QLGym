@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import sqlite3
 from datetime import date, datetime, timedelta
 
@@ -66,11 +67,67 @@ def member_status(conn: sqlite3.Connection, member: sqlite3.Row, on: date | None
     return "active" if active else "expired"
 
 
+def get_face_external_id(conn: sqlite3.Connection, member_id: int) -> str:
+    row = conn.execute(
+        """
+        SELECT external_member_id FROM member_face_enrollments
+        WHERE member_id = ? AND status = 'enrolled'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (member_id,),
+    ).fetchone()
+    return str(row["external_member_id"]) if row else ""
+
+
+def upsert_face_enrollment(conn: sqlite3.Connection, member_id: int, external_id: object) -> None:
+    external = str(external_id or "").strip()
+    if not external:
+        conn.execute(
+            "UPDATE member_face_enrollments SET status = 'disabled' WHERE member_id = ? AND status = 'enrolled'",
+            (member_id,),
+        )
+        conn.commit()
+        return
+    duplicate = conn.execute(
+        """
+        SELECT e.id FROM member_face_enrollments e
+        JOIN members m ON m.id = e.member_id
+        WHERE e.external_member_id = ? AND e.member_id <> ? AND e.status = 'enrolled' AND m.deleted_at IS NULL
+        LIMIT 1
+        """,
+        (external, member_id),
+    ).fetchone()
+    if duplicate is not None:
+        raise GymError("Mã trên máy quét mặt đã gắn với hội viên khác")
+    row = conn.execute(
+        "SELECT id FROM member_face_enrollments WHERE member_id = ? ORDER BY id DESC LIMIT 1", (member_id,)
+    ).fetchone()
+    if row is None:
+        conn.execute(
+            """
+            INSERT INTO member_face_enrollments(member_id, external_member_id, status, enrolled_at)
+            VALUES (?, ?, 'enrolled', CURRENT_TIMESTAMP)
+            """,
+            (member_id, external),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE member_face_enrollments
+            SET external_member_id = ?, status = 'enrolled', enrolled_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (external, int(row["id"])),
+        )
+    conn.commit()
+
+
 def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     data = dict(member)
     data["status"] = member_status(conn, member)
     active = active_subscription(conn, int(member["id"]))
     data["active_subscription"] = active
+    data["face_external_id"] = get_face_external_id(conn, int(member["id"]))
     return data
 
 
@@ -116,7 +173,10 @@ def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
         conn.commit()
     except sqlite3.IntegrityError as exc:
         raise GymError("Mã hội viên hoặc số điện thoại đã tồn tại") from exc
-    return get_member(conn, int(cur.lastrowid))
+    member_id = int(cur.lastrowid)
+    if "face_external_id" in payload:
+        upsert_face_enrollment(conn, member_id, payload.get("face_external_id"))
+    return get_member(conn, member_id)
 
 
 def get_member(conn: sqlite3.Connection, member_id: int) -> dict:
@@ -156,6 +216,8 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
         conn.commit()
     except sqlite3.IntegrityError as exc:
         raise GymError("Số điện thoại đã tồn tại") from exc
+    if "face_external_id" in payload:
+        upsert_face_enrollment(conn, member_id, payload.get("face_external_id"))
     return get_member(conn, member_id)
 
 
@@ -646,6 +708,109 @@ def list_checkins(conn: sqlite3.Connection, query: str = "", day: str = "") -> l
         LIMIT 300
         """,
         (q, q, q, q, day, day),
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def resolve_face_member(conn: sqlite3.Connection, payload: dict) -> dict:
+    if payload.get("member_id"):
+        return get_member(conn, int(payload["member_id"]))
+    identifier = str(payload.get("identifier") or payload.get("member_code") or payload.get("external_member_id") or "").strip()
+    if not identifier:
+        raise GymError("Thiếu mã nhận diện từ máy quét")
+    row = conn.execute(
+        "SELECT * FROM members WHERE deleted_at IS NULL AND (code = ? OR phone = ?) LIMIT 1",
+        (identifier, identifier),
+    ).fetchone()
+    if row is not None:
+        return enrich_member(conn, row)
+    row = conn.execute(
+        """
+        SELECT m.* FROM member_face_enrollments e
+        JOIN members m ON m.id = e.member_id
+        WHERE e.external_member_id = ? AND e.status = 'enrolled' AND m.deleted_at IS NULL
+        LIMIT 1
+        """,
+        (identifier,),
+    ).fetchone()
+    if row is not None:
+        return enrich_member(conn, row)
+    raise GymError("Không nhận diện được hội viên")
+
+
+def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | None, result: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO face_events(device_id, member_id, external_member_id, match_score, result, raw_payload)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            _optional_int(payload.get("device_id")),
+            member_id,
+            str(payload.get("external_member_id") or payload.get("identifier") or payload.get("member_code") or ""),
+            payload.get("match_score"),
+            result,
+            json.dumps(payload, ensure_ascii=False),
+        ),
+    )
+    conn.commit()
+
+
+def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
+    try:
+        member = resolve_face_member(conn, payload)
+    except GymError as exc:
+        record_face_event(conn, payload, None, "rejected")
+        return {"accepted": False, "action": "rejected", "message": str(exc), "member": None, "checkin": None}
+    member_id = int(member["id"])
+    open_row = conn.execute(
+        """
+        SELECT *, (julianday('now') - julianday(checkin_at)) * 86400 AS seconds_ago
+        FROM checkins
+        WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (member_id,),
+    ).fetchone()
+    try:
+        if open_row is not None and float(open_row["seconds_ago"] or 0) < 30:
+            record_face_event(conn, payload, member_id, "duplicate")
+            return {
+                "accepted": True,
+                "action": "duplicate",
+                "message": "Vừa điểm danh xong",
+                "member": get_member(conn, member_id),
+                "checkin": get_checkin(conn, int(open_row["id"])),
+            }
+        if open_row is not None:
+            checkin = check_out(conn, int(open_row["id"]))
+            record_face_event(conn, payload, member_id, "checkout")
+            return {"accepted": True, "action": "checkout", "message": "Check-out thành công", "member": get_member(conn, member_id), "checkin": checkin}
+        checkin = check_in(
+            conn,
+            {
+                "member_id": member_id,
+                "source": "face",
+                "device_id": payload.get("device_id"),
+                "match_score": payload.get("match_score"),
+            },
+        )
+        record_face_event(conn, payload, member_id, "checkin")
+        return {"accepted": True, "action": "checkin", "message": "Check-in thành công", "member": get_member(conn, member_id), "checkin": checkin}
+    except GymError as exc:
+        record_face_event(conn, payload, member_id, "rejected")
+        return {"accepted": False, "action": "rejected", "message": str(exc), "member": get_member(conn, member_id), "checkin": None}
+
+
+def list_face_events(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT e.*, m.full_name AS member_name, m.code AS member_code
+        FROM face_events e
+        LEFT JOIN members m ON m.id = e.member_id
+        ORDER BY e.occurred_at DESC, e.id DESC
+        LIMIT 50
+        """
     ).fetchall()
     return rows_to_dicts(rows)
 

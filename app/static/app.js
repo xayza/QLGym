@@ -1,7 +1,7 @@
 const state = {
   token: localStorage.getItem('qlgym_token') || '',
   user: JSON.parse(localStorage.getItem('qlgym_user') || 'null'),
-  page: 'dashboard',
+  page: 'kiosk',
   members: [],
   plans: [],
   promotions: [],
@@ -9,12 +9,15 @@ const state = {
   invoices: [],
   payments: [],
   checkins: [],
+  faceEvents: [],
+  lastScan: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
 const money = (value) => `${Number(value || 0).toLocaleString('vi-VN')}đ`;
 const statusText = { active: 'Đang tập', expired: 'Hết hạn', locked: 'Tạm khóa', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
 const pageMeta = {
+  kiosk: ['Điểm danh tự động', 'Hội viên đến quét mặt là xong, màn hình hiện đúng người và thông tin.'],
   dashboard: ['Tổng quan', 'Theo dõi nhanh tình hình phòng tập hôm nay.'],
   members: ['Hội viên', 'Thêm, sửa, tìm kiếm và theo dõi trạng thái hội viên.'],
   plans: ['Gói tập', 'Quản lý giá, thời hạn và số buổi của từng gói.'],
@@ -65,7 +68,7 @@ function table(el, headers, rows) {
 }
 
 async function loadAll() {
-  const [members, plans, promotions, subscriptions, invoices, payments, checkins] = await Promise.all([
+  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents] = await Promise.all([
     api(`/api/members?q=${encodeURIComponent($('#memberSearch')?.value || '')}`),
     api('/api/plans'),
     api('/api/promotions'),
@@ -73,8 +76,9 @@ async function loadAll() {
     api('/api/invoices'),
     api('/api/payments'),
     api(`/api/checkins?q=${encodeURIComponent($('#checkinSearch')?.value || '')}`),
+    api('/api/face-events'),
   ]);
-  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins });
+  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents });
   renderAll();
 }
 
@@ -100,7 +104,7 @@ function renderMembers() {
   table($('#membersTable'), ['Hội viên', 'Liên hệ', 'Trạng thái', 'Gói hiện tại', 'Thao tác'], state.members.map((m) => `
     <tr>
       <td><strong>${esc(m.full_name)}</strong><br><small>${esc(m.code)}</small></td>
-      <td>${esc(m.phone)}<br><small>${esc(m.email || '')}</small></td>
+      <td>${esc(m.phone)}<br><small>${esc(m.email || '')}${m.face_external_id ? ` · Mặt: ${esc(m.face_external_id)}` : ''}</small></td>
       <td>${badge(m.status)}</td>
       <td>${m.active_subscription ? `${esc(m.active_subscription.plan_name)}<br><small>đến ${esc(m.active_subscription.end_date)}</small>` : 'Chưa có gói hợp lệ'}</td>
       <td><div class="actions"><button class="secondary small-btn" onclick="editMember(${m.id})">Sửa</button><button class="danger small-btn" onclick="deleteMember(${m.id})">Xóa</button></div></td>
@@ -138,8 +142,44 @@ function renderCheckins() {
     <td>${c.checkout_at ? '' : `<button class="secondary small-btn" onclick="checkout(${c.id})">Check-out</button>`}</td></tr>`));
 }
 
+function initials(name) {
+  return String(name || '?').trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toUpperCase();
+}
+
+function renderScanResult() {
+  const el = $('#scanResult');
+  if (!el) return;
+  const result = state.lastScan;
+  if (!result) {
+    el.className = 'scan-result waiting';
+    el.textContent = 'Đang chờ quét mặt...';
+    return;
+  }
+  const member = result.member;
+  el.className = `scan-result ${result.accepted ? 'accepted' : 'rejected'}`;
+  if (!member) {
+    el.textContent = result.message;
+    return;
+  }
+  const sub = member.active_subscription;
+  const avatar = member.avatar_path ? `<img src="${esc(member.avatar_path)}" alt="" />` : esc(initials(member.full_name));
+  el.innerHTML = `<div class="scan-person"><div class="scan-avatar">${avatar}</div><div>${esc(result.message)}<small>${esc(member.full_name)} · ${esc(member.code)} · ${esc(member.phone)}</small><small>${sub ? `${esc(sub.plan_name)} · đến ${esc(sub.end_date)}` : 'Không có gói hợp lệ'} · ${esc(statusText[member.status] || member.status)}</small></div></div>`;
+}
+
+function renderKiosk() {
+  const clock = $('#kioskClock');
+  if (clock) clock.textContent = new Date().toLocaleString('vi-VN');
+  renderScanResult();
+  const recent = $('#kioskRecent');
+  if (recent) {
+    recent.innerHTML = state.checkins.slice(0, 10).length ? state.checkins.slice(0, 10).map((c) => `<div class="list-item"><div><strong>${esc(c.member_name)}</strong><br><small>${esc(c.member_code)} · ${esc(c.plan_name || '')}</small></div><span>${c.checkout_at ? 'Đã ra' : 'Đang tập'}<br><small>${esc(c.checkin_at)}</small></span></div>`).join('') : '<p>Chưa có lượt ra vào.</p>';
+  }
+  const input = $('#faceIdentifier');
+  if (input && state.page === 'kiosk' && document.activeElement !== input) input.focus();
+}
+
 function renderAll() {
-  renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins();
+  renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk();
   if (state.page === 'dashboard') renderDashboard().catch((e) => toast(e.message, true));
 }
 
@@ -151,6 +191,7 @@ function showPage(page) {
   $('#pageTitle').textContent = pageMeta[page][0];
   $('#pageSubtitle').textContent = pageMeta[page][1];
   if (page === 'dashboard') renderDashboard().catch((e) => toast(e.message, true));
+  if (page === 'kiosk') renderKiosk();
 }
 
 function openModal(title, fieldsHtml, onSubmit) {
@@ -182,6 +223,7 @@ function memberForm(member = {}) {
     <label>Giới tính<input name="gender" value="${esc(member.gender || '')}" placeholder="Nam/Nữ" /></label>
     <label>Ngày sinh<input name="birth_date" type="date" value="${esc(member.birth_date || '')}" /></label>
     <label>Ảnh đại diện (đường dẫn)<input name="avatar_path" value="${esc(member.avatar_path || '')}" /></label>
+    <label>Mã trên máy quét mặt<input name="face_external_id" value="${esc(member.face_external_id || '')}" placeholder="Để trống nếu dùng mã hội viên" /></label>
     <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
     <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${member.is_locked ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
@@ -240,6 +282,7 @@ function enterApp() {
   $('#loginView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   $('#userInfo').textContent = state.user ? `${state.user.full_name || state.user.username} · ${state.user.role}` : '';
+  showPage('kiosk');
   loadAll().catch((error) => { toast(error.message, true); logout(); });
 }
 function logout() { state.token = ''; state.user = null; localStorage.removeItem('qlgym_token'); localStorage.removeItem('qlgym_user'); $('#appView').classList.add('hidden'); $('#loginView').classList.remove('hidden'); }
@@ -267,4 +310,26 @@ $('#newPromotionBtn').addEventListener('click', newPromotion);
 $('#newSubscriptionBtn').addEventListener('click', newSubscription);
 $('#newPaymentBtn').addEventListener('click', newPayment);
 $('#newCheckinBtn').addEventListener('click', newCheckin);
+$('#faceScanForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#faceIdentifier');
+  const identifier = input.value.trim();
+  if (!identifier) return;
+  try {
+    state.lastScan = await api('/api/face-events', { method: 'POST', body: JSON.stringify({ identifier }) });
+    input.value = '';
+    await loadAll();
+    renderKiosk();
+  } catch (error) {
+    state.lastScan = { accepted: false, message: error.message, member: null };
+    renderKiosk();
+  }
+});
+setInterval(() => {
+  if (!state.token) return;
+  if (state.page === 'kiosk') {
+    renderKiosk();
+    loadAll().catch(() => {});
+  }
+}, 3000);
 if (state.token) enterApp();
