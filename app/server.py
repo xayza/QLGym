@@ -148,6 +148,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.dashboard(conn)
             elif path == "/api/members":
                 result = services.list_members(conn, query.get("q", ""))
+            elif re.fullmatch(r"/api/members/\d+/detail", path):
+                result = services.member_detail(conn, int(path.split("/")[3]))
             elif path == "/api/plans":
                 result = services.list_plans(conn)
             elif path == "/api/promotions":

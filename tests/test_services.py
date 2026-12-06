@@ -158,6 +158,20 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(accepted["accepted"])
         self.assertEqual(accepted["member"]["face_status"], "Đã nhận mặt")
 
+    def test_member_detail_links_subscription_payment_and_checkin(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Hội Viên Liên Kết", "phone": "0900000008"})
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        subscription = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 100000, "method": "cash"}, received_by=1)
+        checkin = services.check_in(self.conn, {"member_id": member["id"], "source": "manual"})
+        detail = services.member_detail(self.conn, member["id"])
+        self.assertEqual(detail["member"]["id"], member["id"])
+        self.assertEqual(detail["subscriptions"][0]["id"], subscription["id"])
+        self.assertEqual(detail["invoices"][0]["debt_vnd"], 400000)
+        self.assertEqual(detail["payments"][0]["amount_vnd"], 100000)
+        self.assertEqual(detail["open_checkin"]["id"], checkin["id"])
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

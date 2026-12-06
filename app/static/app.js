@@ -108,19 +108,19 @@ async function loadAll() {
 async function renderDashboard() {
   const data = await api('/api/dashboard');
   const stats = [
-    ['Tổng hội viên', data.total_members],
-    ['Đang tập', data.active_members],
-    ['Hết hạn', data.expired_members],
-    ['Check-in hôm nay', data.checkins_today],
-    ['Doanh thu hôm nay', money(data.revenue_today_vnd)],
-    ['Doanh thu tháng', money(data.revenue_month_vnd)],
-    ['Hội viên mới tháng này', data.new_members_month],
-    ['Tạm khóa', data.locked_members],
+    ['Tổng hội viên', data.total_members, "setMemberFilter('all')"],
+    ['Đang tập', data.active_members, "setMemberFilter('active')"],
+    ['Hết hạn', data.expired_members, "setMemberFilter('expired')"],
+    ['Check-in hôm nay', data.checkins_today, "showPage('checkins')"],
+    ['Doanh thu hôm nay', money(data.revenue_today_vnd), "showPage('payments')"],
+    ['Doanh thu tháng', money(data.revenue_month_vnd), "showPage('payments')"],
+    ['Hội viên mới tháng này', data.new_members_month, "setMemberFilter('all')"],
+    ['Tạm khóa', data.locked_members, "setMemberFilter('locked')"],
   ];
-  $('#statGrid').innerHTML = stats.map(([label, value]) => `<article class="stat"><span>${label}</span><strong>${value}</strong></article>`).join('');
-  $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, item.plan_name)}<span>${esc(item.end_date)}</span></div>`).join('') : '<p>Không có gói sắp hết hạn trong 7 ngày.</p>';
-  $('#popularPlans').innerHTML = data.popular_plans.length ? data.popular_plans.map((item) => `<div class="list-item"><strong>${esc(item.name)}</strong><span>${item.total} lượt đăng ký</span></div>`).join('') : '<p>Chưa có gói tập.</p>';
-  $('#activePromotions').innerHTML = data.active_promotions.length ? data.active_promotions.map((item) => `<div class="list-item"><div><strong>${esc(item.name)}</strong><br><small>${esc(item.start_date)} → ${esc(item.end_date)}</small></div><span>${esc(promotionBenefit(item))}</span></div>`).join('') : '<p>Không có khuyến mại đang chạy.</p>';
+  $('#statGrid').innerHTML = stats.map(([label, value, action]) => `<article class="stat clickable" onclick="${action}"><span>${label}</span><strong>${value}</strong></article>`).join('');
+  $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, item.plan_name)}<div class="actions"><span>${esc(item.end_date)}</span><button class="secondary small-btn" onclick="openMemberDetail(${item.member_id})">Hồ sơ</button><button class="primary small-btn" onclick="renewSubscription(${item.id})">Gia hạn</button></div></div>`).join('') : '<p>Không có gói sắp hết hạn trong 7 ngày.</p>';
+  $('#popularPlans').innerHTML = data.popular_plans.length ? data.popular_plans.map((item) => `<div class="list-item"><strong>${esc(item.name)}</strong><div class="actions"><span>${item.total} lượt đăng ký</span><button class="secondary small-btn" onclick="newSubscription('', ${item.id})">Đăng ký</button></div></div>`).join('') : '<p>Chưa có gói tập.</p>';
+  $('#activePromotions').innerHTML = data.active_promotions.length ? data.active_promotions.map((item) => `<div class="list-item"><div><strong>${esc(item.name)}</strong><br><small>${esc(item.start_date)} → ${esc(item.end_date)}</small></div><div class="actions"><span>${esc(promotionBenefit(item))}</span><button class="secondary small-btn" onclick="newSubscription('', '', ${item.id})">Đăng ký</button></div></div>`).join('') : '<p>Không có khuyến mại đang chạy.</p>';
 }
 
 function renderMembers() {
@@ -139,31 +139,31 @@ function renderMembers() {
       <td>${esc(m.active_subscription?.end_date || '')}</td>
       <td>${money(m.debt_vnd || 0)}</td>
       <td>${badge(m.status)}</td>
-      <td><div class="actions"><button class="secondary small-btn" onclick="editMember(${m.id})">Sửa</button><button class="danger small-btn" onclick="deleteMember(${m.id})">Xóa</button></div></td>
+      <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${m.id})">Hồ sơ</button><button class="secondary small-btn" onclick="newSubscription(${m.id})">Đăng ký</button><button class="secondary small-btn" onclick="quickPayMember(${m.id})">Thu tiền</button><button class="secondary small-btn" onclick="quickCheckinMember(${m.id})">${state.checkins.some((c) => c.member_id === m.id && !c.checkout_at) ? 'Check-out' : 'Check-in'}</button><button class="secondary small-btn" onclick="editMember(${m.id})">Sửa</button><button class="danger small-btn" onclick="deleteMember(${m.id})">Xóa</button></div></td>
     </tr>`));
 }
 
 function renderPlans() {
   table($('#plansTable'), ['Gói tập', 'Giá', 'Thời hạn', 'Số buổi', 'Thao tác'], state.plans.map((p) => `
     <tr><td><strong>${esc(p.name)}</strong><br><small>${esc(p.description || '')}</small></td><td>${money(p.price_vnd)}</td><td>${p.duration_months} tháng</td><td>${p.session_limit || 'Không giới hạn'}</td>
-    <td><div class="actions"><button class="secondary small-btn" onclick="editPlan(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePlan(${p.id})">Xóa</button></div></td></tr>`));
+    <td><div class="actions"><button class="primary small-btn" onclick="newSubscription('', ${p.id})">Đăng ký</button><button class="secondary small-btn" onclick="editPlan(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePlan(${p.id})">Xóa</button></div></td></tr>`));
 }
 
 function renderPromotions() {
   table($('#promotionsTable'), ['Chương trình', 'Thời gian', 'Áp dụng', 'Ưu đãi', 'Trạng thái', 'Thao tác'], state.promotions.map((p) => `
     <tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.start_date)} → ${esc(p.end_date)}</td><td>${esc(p.plan_name || 'Tất cả gói')}</td><td>${esc(promotionBenefit(p))}</td><td>${promotionBadge(p.status)}</td>
-    <td><div class="actions"><button class="secondary small-btn" onclick="editPromotion(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePromotion(${p.id})">Xóa</button></div></td></tr>`));
+    <td><div class="actions">${p.status === 'active' ? `<button class="primary small-btn" onclick="newSubscription('', '', ${p.id})">Đăng ký</button>` : ''}<button class="secondary small-btn" onclick="editPromotion(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePromotion(${p.id})">Xóa</button></div></td></tr>`));
 }
 
 function renderSubscriptions() {
   table($('#subscriptionsTable'), ['Hội viên', 'Gói', 'Thời gian', 'Buổi', 'Khuyến mại', 'Trạng thái', 'Thao tác'], state.subscriptions.map((s) => `
     <tr><td>${memberCell(s.member_name, s.member_code, s.member_avatar)}</td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
-    <td><div class="actions"><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button></div></td></tr>`));
+    <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${s.member_id})">Hồ sơ</button><button class="secondary small-btn" onclick="quickPaySubscription(${s.id})">Thu tiền</button><button class="secondary small-btn" onclick="quickCheckinMember(${s.member_id})">Check-in/out</button><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button></div></td></tr>`));
 }
 
 function renderPayments() {
-  table($('#invoicesTable'), ['Hội viên', 'Gói', 'Tổng', 'Giảm', 'Đã thu', 'Công nợ', 'Trạng thái'], state.invoices.map((i) => `
-    <tr><td>${memberCell(i.member_name, i.member_code, i.member_avatar)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}</td><td>${badge(i.status)}</td></tr>`));
+  table($('#invoicesTable'), ['Hội viên', 'Gói', 'Tổng', 'Giảm', 'Đã thu', 'Công nợ', 'Trạng thái', 'Thao tác'], state.invoices.map((i) => `
+    <tr><td>${memberCell(i.member_name, i.member_code, i.member_avatar)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}</td><td>${badge(i.status)}</td><td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${i.member_id})">Hồ sơ</button>${i.debt_vnd > 0 ? `<button class="primary small-btn" onclick="newPayment(${i.id})">Thu tiền</button>` : ''}</div></td></tr>`));
   table($('#paymentsTable'), ['Hội viên', 'Số tiền', 'Phương thức', 'Thời gian'], state.payments.map((p) => `
     <tr><td>${memberCell(p.member_name, p.member_code, p.member_avatar)}</td><td>${money(p.amount_vnd)}</td><td>${p.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}</td><td>${esc(p.paid_at)}</td></tr>`));
 }
@@ -171,7 +171,7 @@ function renderPayments() {
 function renderCheckins() {
   table($('#checkinsTable'), ['Hội viên', 'Gói', 'Vào', 'Ra', 'Nguồn', 'Thao tác'], state.checkins.map((c) => `
     <tr><td>${memberCell(c.member_name, c.member_code, c.member_avatar)}</td><td>${esc(c.plan_name || '')}</td><td>${esc(c.checkin_at)}</td><td>${esc(c.checkout_at || 'Đang trong phòng')}</td><td>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</td>
-    <td>${c.checkout_at ? '' : `<button class="secondary small-btn" onclick="checkout(${c.id})">Check-out</button>`}</td></tr>`));
+    <td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${c.member_id})">Hồ sơ</button>${c.checkout_at ? '' : `<button class="primary small-btn" onclick="checkout(${c.id})">Check-out</button>`}</div></td></tr>`));
 }
 
 function initials(name) {
@@ -295,8 +295,8 @@ function openModal(title, fieldsHtml, onSubmit) {
 function closeModal() { $('#modal').classList.add('hidden'); }
 function memberOptions(selected = '') { return state.members.map((m) => `<option value="${m.id}" ${String(m.id) === String(selected) ? 'selected' : ''}>${esc(m.full_name)} (${esc(m.code)})</option>`).join(''); }
 function planOptions(selected = '') { return state.plans.filter((p) => p.is_active).map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${money(p.price_vnd)}</option>`).join(''); }
-function invoiceOptions() { return state.invoices.filter((i) => i.debt_vnd > 0).map((i) => `<option value="${i.id}">${esc(i.member_name)} - còn nợ ${money(i.debt_vnd)}</option>`).join(''); }
-function promotionOptions() { return `<option value="">Không áp dụng</option>` + state.promotions.filter((p) => p.status === 'active').map((p) => `<option value="${p.id}">${esc(p.name)} - ${esc(promotionBenefit(p))}</option>`).join(''); }
+function invoiceOptions(selected = '') { return state.invoices.filter((i) => i.debt_vnd > 0).map((i) => `<option value="${i.id}" ${String(i.id) === String(selected) ? 'selected' : ''}>${esc(i.member_name)} - còn nợ ${money(i.debt_vnd)}</option>`).join(''); }
+function promotionOptions(selected = '') { return `<option value="">Không áp dụng</option>` + state.promotions.filter((p) => p.status === 'active').map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${esc(promotionBenefit(p))}</option>`).join(''); }
 function planOptionsWithAll(selected = '') { return `<option value="">Tất cả gói</option>` + state.plans.map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)}</option>`).join(''); }
 
 function memberForm(member = {}) {
@@ -382,17 +382,97 @@ function newPromotion() { openModal('Thêm khuyến mại', promotionForm(), (da
 function editPromotion(id) { const p = state.promotions.find((x) => x.id === id); openModal('Sửa khuyến mại', promotionForm(p), (data) => api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(normalizePromotion(data)) })); }
 async function deletePromotion(id) { if (!confirm('Xóa chương trình khuyến mại này?')) return; await api(`/api/promotions/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 
-function newSubscription() {
-  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id">${memberOptions()}</select></label><label>Gói tập<select name="plan_id">${planOptions()}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" /></label><label>Khuyến mại<select name="promotion_id">${promotionOptions()}</select></label>`, (data) => api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }));
+function newSubscription(memberId = '', planId = '', promotionId = '') {
+  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" /></label><label>Khuyến mại<select name="promotion_id">${promotionOptions(promotionId)}</select></label>`, async (data) => {
+    const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) });
+    setTimeout(() => openMemberDetail(created.member_id), 350);
+    return created;
+  });
 }
 function renewSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id">${planOptions(s.plan_id)}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions()}</select></label>`, (data) => api(`/api/subscriptions/${id}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) })); }
 function changeSubscription(id) { openModal('Đổi gói', `<label>Gói mới<select name="plan_id">${planOptions()}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions()}</select></label>`, (data) => api(`/api/subscriptions/${id}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) })); }
 
-function newPayment() {
-  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions()}</select></label><label>Số tiền<input name="amount_vnd" type="number" min="1" required /></label><label>Phương thức<select name="method"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản</option></select></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) }));
+function newPayment(invoiceId = '') {
+  const invoice = state.invoices.find((item) => item.id === Number(invoiceId));
+  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="number" min="1" value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản</option></select></label><label>Ghi chú<input name="note" /></label>`, async (data) => {
+    const payment = await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) });
+    const paidInvoice = state.invoices.find((item) => item.id === Number(data.invoice_id));
+    if (paidInvoice) setTimeout(() => openMemberDetail(paidInvoice.member_id), 350);
+    return payment;
+  });
 }
-function newCheckin() { openModal('Check-in', `<label>Hội viên<select name="member_id">${memberOptions()}</select></label><label>Nguồn<select name="source"><option value="manual">Thủ công</option><option value="face">Quét mặt</option></select></label>`, (data) => api('/api/checkins', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), source: data.source }) })); }
+function newCheckin(memberId = '') {
+  openModal('Check-in', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Nguồn<select name="source"><option value="manual">Thủ công</option><option value="face">Quét mặt</option></select></label>`, async (data) => {
+    const checkin = await api('/api/checkins', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), source: data.source }) });
+    setTimeout(() => openMemberDetail(checkin.member_id), 350);
+    return checkin;
+  });
+}
 async function checkout(id) { await api(`/api/checkins/${id}/checkout`, { method: 'POST', body: '{}' }); await loadAll(); toast('Đã check-out'); }
+
+function setMemberFilter(filter) {
+  state.memberFilter = filter;
+  document.querySelectorAll('#memberFilters button').forEach((item) => item.classList.toggle('active', item.dataset.filter === filter));
+  showPage('members');
+  renderMembers();
+}
+
+function memberDebtInvoice(memberId) {
+  return state.invoices.find((invoice) => invoice.member_id === memberId && invoice.debt_vnd > 0);
+}
+
+function subscriptionDebtInvoice(subscriptionId) {
+  return state.invoices.find((invoice) => invoice.subscription_id === subscriptionId && invoice.debt_vnd > 0);
+}
+
+function quickPayMember(memberId) {
+  const invoice = memberDebtInvoice(memberId);
+  if (!invoice) { toast('Hội viên không còn công nợ'); return; }
+  newPayment(invoice.id);
+}
+
+function quickPaySubscription(subscriptionId) {
+  const invoice = subscriptionDebtInvoice(subscriptionId);
+  if (!invoice) { toast('Đăng ký này không còn công nợ'); return; }
+  newPayment(invoice.id);
+}
+
+function quickCheckinMember(memberId) {
+  const open = state.checkins.find((checkin) => checkin.member_id === memberId && !checkin.checkout_at);
+  if (open) checkout(open.id);
+  else newCheckin(memberId);
+}
+
+async function openMemberDetail(memberId) {
+  const detail = await api(`/api/members/${memberId}/detail`);
+  const m = detail.member;
+  const sub = m.active_subscription;
+  const debtInvoice = detail.invoices.find((invoice) => invoice.debt_vnd > 0);
+  const recentCheckins = detail.checkins.slice(0, 5).map((c) => `<div class="list-item"><span>${esc(c.checkin_at)} → ${esc(c.checkout_at || 'Đang trong phòng')}</span><span>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</span></div>`).join('') || '<p>Chưa có lịch sử ra vào.</p>';
+  const recentPayments = detail.payments.slice(0, 5).map((p) => `<div class="list-item"><span>${esc(p.paid_at)}</span><strong>${money(p.amount_vnd)}</strong></div>`).join('') || '<p>Chưa có thanh toán.</p>';
+  openModal('Hồ sơ hội viên', `
+    <div class="member-detail full">
+      <div class="member-detail-head">
+        ${avatarHtml(m.full_name, m.avatar_path, 'member-avatar large')}
+        <div>
+          <strong>${esc(m.full_name)}</strong>
+          <p>${esc(m.code)} · ${esc(m.phone)} · ${esc(m.face_status)}</p>
+          <p>${sub ? `${esc(sub.plan_name)} · còn ${esc(memberRemaining(m))} · hết hạn ${esc(sub.end_date)}` : 'Chưa có gói hợp lệ'} · Công nợ ${money(m.debt_vnd || 0)}</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="primary small-btn" type="button" onclick="closeModal(); newSubscription(${m.id})">Đăng ký / gia hạn gói</button>
+        <button class="secondary small-btn" type="button" onclick="closeModal(); ${debtInvoice ? `newPayment(${debtInvoice.id})` : `toast('Hội viên không còn công nợ')`}">Thu tiền</button>
+        <button class="secondary small-btn" type="button" onclick="closeModal(); ${detail.open_checkin ? `checkout(${detail.open_checkin.id})` : `newCheckin(${m.id})`}">${detail.open_checkin ? 'Check-out' : 'Check-in'}</button>
+        <button class="secondary small-btn" type="button" onclick="showFaceEnroll(state.members.find((x) => x.id === ${m.id}))">Đăng ký mặt</button>
+        <button class="secondary small-btn" type="button" onclick="editMember(${m.id})">Sửa hồ sơ</button>
+      </div>
+      <div class="grid two">
+        <div><h4>Ra vào gần đây</h4><div class="list">${recentCheckins}</div></div>
+        <div><h4>Thanh toán gần đây</h4><div class="list">${recentPayments}</div></div>
+      </div>
+    </div>`, async () => {});
+}
 
 function enterApp() {
   $('#loginView').classList.add('hidden');

@@ -259,6 +259,51 @@ def set_member_face_code(conn: sqlite3.Connection, member_id: int, payload: dict
     return get_member(conn, int(member["id"]))
 
 
+def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
+    member = get_member(conn, member_id)
+    subscriptions = list_subscriptions(conn, member_id)
+    invoices = list_invoices(conn, member_id)
+    payments = [item for item in list_payments(conn) if int(item["member_id"]) == member_id]
+    checkins = rows_to_dicts(
+        conn.execute(
+            """
+            SELECT c.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name
+            FROM checkins c
+            JOIN members m ON m.id = c.member_id
+            LEFT JOIN subscriptions s ON s.id = c.subscription_id
+            LEFT JOIN plans p ON p.id = s.plan_id
+            WHERE c.member_id = ?
+            ORDER BY c.checkin_at DESC, c.id DESC
+            LIMIT 30
+            """,
+            (member_id,),
+        ).fetchall()
+    )
+    face_events = rows_to_dicts(
+        conn.execute(
+            """
+            SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+            FROM face_events e
+            LEFT JOIN members m ON m.id = e.member_id
+            WHERE e.member_id = ?
+            ORDER BY e.occurred_at DESC, e.id DESC
+            LIMIT 20
+            """,
+            (member_id,),
+        ).fetchall()
+    )
+    open_checkin = next((item for item in checkins if not item.get("checkout_at")), None)
+    return {
+        "member": member,
+        "subscriptions": subscriptions,
+        "invoices": invoices,
+        "payments": payments[:30],
+        "checkins": checkins,
+        "face_events": face_events,
+        "open_checkin": open_checkin,
+    }
+
+
 def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:
     get_member(conn, member_id)
     conn.execute(
@@ -1233,7 +1278,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     ).fetchall()
     popular_plans = conn.execute(
         """
-        SELECT p.name, COUNT(s.id) AS total
+        SELECT p.id, p.name, COUNT(s.id) AS total
         FROM plans p LEFT JOIN subscriptions s ON s.plan_id = p.id
         WHERE p.deleted_at IS NULL
         GROUP BY p.id ORDER BY total DESC, p.name LIMIT 5
