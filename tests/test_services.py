@@ -295,6 +295,53 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(user["role"], "staff")
         self.assertEqual(services.authenticate(self.conn, "staff1", "staff123")["username"], "staff1")
 
+    def test_business_scenarios(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Kịch Bản", "phone": "0900000030"})
+        plan = services.create_plan(self.conn, {"name": "1 tháng 2 buổi", "price_vnd": 500000, "duration_months": 1, "session_limit": 2})
+        first = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        # Mua thêm khi gói cũ còn hạn: gói mới xếp hàng sau gói cũ, không chồng chéo.
+        second = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        self.assertEqual(second["start_date"], (services.parse_date(first["end_date"]) + services.timedelta(days=1)).isoformat())
+        # Xóa hội viên còn gói/công nợ bị chặn.
+        with self.assertRaises(services.GymError):
+            services.delete_member(self.conn, member["id"])
+        # Quên check-out hôm trước: quét hôm nay tự đóng lượt cũ và check-in mới.
+        checkin = services.check_in(self.conn, {"member_id": member["id"]})
+        self.assertIn("warning", checkin)
+        self.conn.execute("UPDATE checkins SET checkin_at = datetime('now', '-1 day') WHERE id = ?", (checkin["id"],))
+        self.conn.commit()
+        scan = services.face_scan(self.conn, {"identifier": member["code"]})
+        self.assertTrue(scan["accepted"])
+        self.assertEqual(scan["action"], "checkin")
+        old = services.get_checkin(self.conn, checkin["id"])
+        self.assertTrue(old["checkout_at"].endswith("23:59:59"))
+        services.check_out(self.conn, scan["checkin"]["id"])
+        # Hết buổi: lý do từ chối rõ ràng.
+        rejected = services.face_scan(self.conn, {"identifier": member["code"]})
+        self.assertFalse(rejected["accepted"])
+        self.assertIn("hết buổi", rejected["message"])
+        # Đổi sang cùng gói và gia hạn gói đã hủy bị chặn.
+        with self.assertRaises(services.GymError):
+            services.change_subscription(self.conn, first["id"], {"plan_id": plan["id"]})
+        services.cancel_subscription(self.conn, second["id"], {"reason": "test"})
+        with self.assertRaises(services.GymError):
+            services.renew_subscription(self.conn, second["id"], {})
+        # Thu tiền vào hóa đơn đã hủy bị chặn.
+        cancelled_invoice = services.list_invoices(self.conn, member["id"])[0]
+        with self.assertRaises(services.GymError):
+            services.record_payment(self.conn, {"invoice_id": cancelled_invoice["id"], "amount_vnd": 1000, "method": "cash"}, received_by=1)
+        # Mã mặt trùng hội viên khác bị chặn.
+        other = services.create_member(self.conn, {"full_name": "Người Khác", "phone": "0900000031"})
+        with self.assertRaises(services.GymError):
+            services.set_member_face_code(self.conn, other["id"], {"external_member_id": member["code"]})
+        # PT trùng lịch và hạ quyền admin cuối cùng bị chặn.
+        trainer = services.create_trainer(self.conn, {"full_name": "PT Trùng", "commission_percent": 10})
+        services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": "2026-12-07 18:00", "price_vnd": 100000})
+        with self.assertRaises(services.GymError):
+            services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": other["id"], "scheduled_at": "2026-12-07 18:30", "price_vnd": 100000})
+        with self.assertRaises(services.GymError):
+            services.update_user(self.conn, 1, {"role": "staff"}, user_id=1)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

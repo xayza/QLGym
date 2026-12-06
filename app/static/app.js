@@ -236,7 +236,7 @@ function showScanToast(event) {
   const action = member
     ? `<button class="secondary small-btn" onclick="openMemberDetail(${member.id})">Hồ sơ</button>${!accepted ? `<button class="primary small-btn" onclick="newSubscription(${member.id})">Đăng ký/gia hạn</button>` : ''}`
     : `<button class="primary small-btn" onclick="showPage('checkins')">Gắn hội viên</button>`;
-  el.innerHTML = `<div class="scan-avatar">${avatar}</div><div><strong>${esc(title)}</strong><span>${esc(member?.full_name || event.member_name || 'Người lạ')}${member?.code || event.member_code ? ` · ${esc(member?.code || event.member_code)}` : ''}</span><small>${sub ? `${esc(sub.plan_name)} · đến ${esc(sub.end_date)}` : accepted ? 'Đã ghi nhận điểm danh' : 'Kiểm tra lại đăng ký mặt/gói tập'}</small><div class="actions">${action}</div></div>`;
+  el.innerHTML = `<div class="scan-avatar">${avatar}</div><div><strong>${esc(title)}</strong><span>${esc(member?.full_name || event.member_name || 'Người lạ')}${member?.code || event.member_code ? ` · ${esc(member?.code || event.member_code)}` : ''}</span><small>${sub ? `${esc(sub.plan_name)} · đến ${esc(sub.end_date)}${member?.debt_vnd > 0 ? ` · Còn nợ ${money(member.debt_vnd)}` : ''}` : accepted ? 'Đã ghi nhận điểm danh' : esc(event.reason || 'Kiểm tra lại đăng ký mặt/gói tập')}</small><div class="actions">${action}</div></div>`;
   clearTimeout(state.scanToastTimer);
   state.scanToastTimer = setTimeout(() => el.classList.add('hidden'), 8000);
 }
