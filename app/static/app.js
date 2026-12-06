@@ -661,7 +661,13 @@ function showFaceEnroll(member) {
     </div>`, async () => {});
 }
 function latestUnknownFace() {
-  return state.faceEvents.find((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
+  const cutoff = Date.now() - 120000;
+  return state.faceEvents.find((event) => {
+    if (event.result !== 'rejected' || event.member_id || !event.external_member_id) return false;
+    if (state.consumedFaceEvents?.has(event.id)) return false;
+    const when = Date.parse(String(event.occurred_at || event.created_at || '').replace(' ', 'T'));
+    return Number.isFinite(when) && when >= cutoff;
+  });
 }
 async function createMemberWithPlan(data) {
   const planId = data.plan_id;
@@ -686,6 +692,8 @@ function newMemberFromFace(eventId) {
     const member = await createMemberWithPlan(data);
     if (event?.external_member_id) {
       await api(`/api/members/${member.id}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: event.external_member_id }) });
+      state.consumedFaceEvents = state.consumedFaceEvents || new Set();
+      state.consumedFaceEvents.add(event.id);
       toast('Đã gắn ảnh và mã mặt từ máy quét cho hội viên');
     }
     return member;
