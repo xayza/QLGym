@@ -319,15 +319,16 @@ function renderKiosk() {
     $('#dahahiStatus').textContent = settings.last_status || (settings.last_sync_at ? `Đồng bộ gần nhất: ${settings.last_sync_at}` : 'Chưa đồng bộ DAHAHI.');
   }
   const simulateEl = $('#simulateMember');
-  if (simulateEl) simulateEl.innerHTML = memberOptions();
+  if (simulateEl) simulateEl.innerHTML = state.members.length ? memberOptions() : '<option value="">Chưa có hội viên, quét như khách mới</option>';
   const unknownEl = $('#unknownFaces');
   if (unknownEl) {
     const unknown = state.faceEvents.filter((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
     unknownEl.innerHTML = unknown.length ? unknown.map((event) => `
       <div class="list-item unknown-face-item">
         <div><strong>Mã mặt: ${esc(event.external_member_id)}</strong><br><small>${esc(event.occurred_at)}</small></div>
-        <select id="unknownMember-${event.id}">${memberOptions()}</select>
-        <button class="primary small-btn" onclick="assignFaceCode(${event.id}, '${esc(event.external_member_id)}')">Gắn hội viên</button>
+        <select id="unknownMember-${event.id}">${state.members.length ? memberOptions() : '<option value="">Chưa có hội viên</option>'}</select>
+        <button class="primary small-btn" onclick="newMemberFromFace(${event.id})">Thêm hội viên</button>
+        <button class="secondary small-btn" onclick="assignFaceCode(${event.id}, '${esc(event.external_member_id)}')">Gắn hội viên</button>
       </div>`).join('') : '<p>Không có mặt mới cần gắn.</p>';
   }
 }
@@ -957,6 +958,35 @@ $('#simulateUnknownBtn').addEventListener('click', async () => {
   state.lastFaceEventId = null;
   await loadAll();
   toast('Đã gửi mặt lạ giả lập');
+});
+let cameraStream = null;
+$('#openCameraBtn').addEventListener('click', async () => {
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: true });
+    $('#cameraVideo').srcObject = cameraStream;
+    $('#cameraBox').classList.remove('hidden');
+  } catch {
+    toast('Không mở được camera. Kiểm tra quyền camera của trình duyệt.');
+  }
+});
+$('#closeCameraBtn').addEventListener('click', () => {
+  cameraStream?.getTracks().forEach((track) => track.stop());
+  cameraStream = null;
+  $('#cameraBox').classList.add('hidden');
+});
+$('#captureScanBtn').addEventListener('click', async () => {
+  const video = $('#cameraVideo');
+  if (!video.videoWidth) { toast('Camera chưa sẵn sàng'); return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = 320; canvas.height = 240;
+  canvas.getContext('2d').drawImage(video, 0, 0, 320, 240);
+  const image = canvas.toDataURL('image/jpeg', 0.8);
+  const member = state.members.find((m) => m.id === Number($('#simulateMember').value));
+  const code = member ? (member.face_code || member.code) : `FACE-${Math.floor(1000 + Math.random() * 9000)}`;
+  await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code, attenImage: image }) });
+  state.lastFaceEventId = null;
+  await loadAll();
+  toast(member ? 'Đã quét bằng camera laptop' : 'Đã nhận mặt từ camera, bấm Thêm hội viên để nhập tên');
 });
 $('#dahahiSyncBtn').addEventListener('click', async () => {
   try {

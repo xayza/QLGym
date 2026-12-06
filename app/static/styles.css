@@ -253,3 +253,5 @@ tbody tr:hover { background: #f0f9ff; }
 .topbar-logo-img { width: 150px; height: 36px; }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 20px 14px; }
 .card-head h3 { margin: 0; padding: 0; }
+.camera-box { margin-top: 14px; }
+.camera-box video { width: min(420px, 100%); border-radius: 16px; background: #0f172a; }

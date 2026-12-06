@@ -188,6 +188,14 @@
             <select id="simulateMember"></select>
             <button class="primary" id="simulateScanBtn" type="button">Quét mặt giả lập</button>
             <button class="secondary" id="simulateUnknownBtn" type="button">Mặt lạ giả lập</button>
+            <button class="secondary" id="openCameraBtn" type="button">Mở camera laptop</button>
+          </div>
+          <div id="cameraBox" class="camera-box hidden">
+            <video id="cameraVideo" autoplay playsinline muted></video>
+            <div class="actions">
+              <button class="primary" id="captureScanBtn" type="button">Chụp mặt &amp; quét thử</button>
+              <button class="secondary" id="closeCameraBtn" type="button">Tắt camera</button>
+            </div>
           </div>
         </article>
         <article class="card unknown-face-card">
