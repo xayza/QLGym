@@ -407,6 +407,15 @@ def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:
     ).fetchone()
     if future_pt is not None:
         raise GymError("Hội viên còn lịch PT sắp tới, hủy lịch trước khi xóa")
+    future_class = conn.execute(
+        """
+        SELECT b.id FROM class_bookings b JOIN class_sessions s ON s.id = b.session_id
+        WHERE b.member_id = ? AND b.status != 'cancelled' AND s.starts_at >= datetime('now') LIMIT 1
+        """,
+        (member_id,),
+    ).fetchone()
+    if future_class is not None:
+        raise GymError("Hội viên còn đặt chỗ lớp sắp tới, hủy đặt chỗ trước khi xóa")
     conn.execute(
         "UPDATE members SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (member_id,),
@@ -2143,8 +2152,10 @@ def book_class(conn: sqlite3.Connection, session_id: int, member_id: int) -> dic
         raise GymError("Hội viên đang bị tạm khóa")
     if str(session["starts_at"])[:16] < datetime.now().strftime("%Y-%m-%d %H:%M"):
         raise GymError("Lớp học đã qua, không đặt chỗ được")
-    if active_subscription(conn, member_id) is None and member["status"] != "trial":
-        raise GymError(subscription_block_reason(conn, member_id))
+    session_day = parse_date(str(session["starts_at"])[:10])
+    trial_covers = bool(member.get("trial_until")) and str(member["trial_until"]) >= session_day.isoformat()
+    if active_subscription(conn, member_id, session_day) is None and not trial_covers:
+        raise GymError(subscription_block_reason(conn, member_id, session_day))
     duplicate = conn.execute(
         "SELECT id FROM class_bookings WHERE session_id = ? AND member_id = ? AND status != 'cancelled' LIMIT 1",
         (session_id, member_id),
@@ -2171,13 +2182,23 @@ def cancel_class_booking(conn: sqlite3.Connection, booking_id: int) -> dict:
     conn.execute("UPDATE class_bookings SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (booking_id,))
     promoted = None
     if was_booked:
-        waiting = conn.execute(
-            "SELECT * FROM class_bookings WHERE session_id = ? AND status = 'waitlist' ORDER BY id LIMIT 1",
+        session = get_class_session(conn, int(row["session_id"]))
+        session_day = parse_date(str(session["starts_at"])[:10])
+        waiting_rows = conn.execute(
+            "SELECT * FROM class_bookings WHERE session_id = ? AND status = 'waitlist' ORDER BY id",
             (row["session_id"],),
-        ).fetchone()
-        if waiting:
+        ).fetchall()
+        for waiting in waiting_rows:
+            try:
+                candidate = get_member(conn, int(waiting["member_id"]))
+            except GymError:
+                continue
+            trial_covers = bool(candidate.get("trial_until")) and str(candidate["trial_until"]) >= session_day.isoformat()
+            if candidate["is_locked"] or (active_subscription(conn, int(waiting["member_id"]), session_day) is None and not trial_covers):
+                continue
             conn.execute("UPDATE class_bookings SET status = 'booked', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (waiting["id"],))
             promoted = int(waiting["member_id"])
+            break
     conn.commit()
     return {"id": booking_id, "status": "cancelled", "promoted_member_id": promoted}
 

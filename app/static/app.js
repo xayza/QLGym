@@ -208,7 +208,7 @@ function renderMembers() {
 function renderPlans() {
   table($('#plansTable'), ['Gói tập', 'Giá', 'Thời hạn', 'Số buổi', 'Thao tác'], state.plans.map((p) => `
     <tr><td><strong>${esc(p.name)}</strong></td><td>${money(p.price_vnd)}</td><td>${p.duration_months} tháng</td><td>${p.session_limit || 'Không giới hạn'}</td>
-    <td><div class="actions"><button class="primary small-btn" onclick="newSubscription('', ${p.id})">Đăng ký</button><button class="secondary small-btn" onclick="openPlanMembers(${p.id})">Hội viên</button><button class="secondary small-btn" onclick="editPlan(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePlan(${p.id})">Xóa</button></div></td></tr>`));
+    <td><div class="actions"><button class="secondary small-btn" onclick="openPlanMembers(${p.id})">Hội viên</button><button class="secondary small-btn" onclick="editPlan(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePlan(${p.id})">Xóa</button></div></td></tr>`));
 }
 
 function renderPromotions() {
@@ -635,7 +635,7 @@ function memberForm(member = {}) {
       <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
       <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
     </div></details>
-    ${member.id ? '' : '<label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>'}
+    ${member.id ? '' : `<label>Gói tập<select name="plan_id"><option value="">Chưa chọn gói</option>${planOptions()}</select></label><label>Thu tiền ngay<input name="paid_amount" data-money inputmode="numeric" placeholder="0" /></label><label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>`}
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${member.is_locked ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
 }
 function previewAvatar(input) {
@@ -663,11 +663,27 @@ function showFaceEnroll(member) {
 function latestUnknownFace() {
   return state.faceEvents.find((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
 }
+async function createMemberWithPlan(data) {
+  const planId = data.plan_id;
+  const paidAmount = Number(String(data.paid_amount || '0').replace(/\D/g, '')) || 0;
+  delete data.plan_id;
+  delete data.paid_amount;
+  const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
+  if (planId) {
+    const subscription = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: member.id, plan_id: Number(planId) }) });
+    if (paidAmount > 0) {
+      await loadAll();
+      const invoice = state.invoices.find((item) => item.subscription_id === subscription.id);
+      if (invoice) await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: invoice.id, amount_vnd: paidAmount }) });
+    }
+  }
+  return member;
+}
 function newMemberFromFace(eventId) {
   const event = state.faceEvents.find((item) => item.id === eventId) || latestUnknownFace();
   const image = event ? faceEventImage(event) : '';
   openModal('Thêm hội viên', memberForm({ avatar_path: image }), async (data) => {
-    const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
+    const member = await createMemberWithPlan(data);
     if (event?.external_member_id) {
       await api(`/api/members/${member.id}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: event.external_member_id }) });
       toast('Đã gắn ảnh và mã mặt từ máy quét cho hội viên');
@@ -740,7 +756,7 @@ async function showCameraEnroll() {
 function skipCameraEnroll() {
   stopEnrollCamera();
   openModal('Thêm hội viên', memberForm(), async (data) => {
-    const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
+    const member = await createMemberWithPlan(data);
     setTimeout(() => showFaceEnroll(member), 350);
     return member;
   });

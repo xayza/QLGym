@@ -394,7 +394,7 @@ class ServiceTest(unittest.TestCase):
         second = services.create_member(self.conn, {"full_name": "Lớp Hai", "phone": "0900000052"})
         for member in (first, second):
             services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
-        session = services.create_class_session(self.conn, {"title": "Yoga", "starts_at": "2999-01-01 18:00", "capacity": 1})
+        session = services.create_class_session(self.conn, {"title": "Yoga", "starts_at": f"{(services.today() + services.timedelta(days=1)).isoformat()} 18:00", "capacity": 1})
         booking1 = services.book_class(self.conn, session["id"], first["id"])
         booking2 = services.book_class(self.conn, session["id"], second["id"])
         self.assertEqual(booking1["status"], "booked")
@@ -486,7 +486,7 @@ class ServiceTest(unittest.TestCase):
         services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": payer["id"], "scheduled_at": f"{tomorrow} 11:00"})
         # Lớp: khách tập thử đặt được; hủy chỗ chờ không tự lên chỗ.
         trial = services.create_member(self.conn, {"full_name": "Thử Lớp", "phone": "0900000074", "trial_days": 2})
-        session = services.create_class_session(self.conn, {"title": "Zumba", "starts_at": "2999-01-01 18:00", "capacity": 1})
+        session = services.create_class_session(self.conn, {"title": "Zumba", "starts_at": f"{(services.today() + services.timedelta(days=1)).isoformat()} 18:00", "capacity": 1})
         booking = services.book_class(self.conn, session["id"], trial["id"])
         self.assertEqual(booking["status"], "booked")
         waiting = services.book_class(self.conn, session["id"], payer["id"])
@@ -536,7 +536,7 @@ class ServiceTest(unittest.TestCase):
         past_class = services.create_class_session(self.conn, {"title": "Lớp qua", "starts_at": "2020-01-01 18:00", "capacity": 5})
         with self.assertRaises(services.GymError):
             services.book_class(self.conn, past_class["id"], busy["id"])
-        session = services.create_class_session(self.conn, {"title": "Yoga", "starts_at": "2999-01-01 18:00", "capacity": 1})
+        session = services.create_class_session(self.conn, {"title": "Yoga", "starts_at": f"{(services.today() + services.timedelta(days=1)).isoformat()} 18:00", "capacity": 1})
         first_booking = services.book_class(self.conn, session["id"], busy["id"])
         waiter = services.create_member(self.conn, {"full_name": "Chờ Lớp", "phone": "0900000084"})
         services.create_subscription(self.conn, {"member_id": waiter["id"], "plan_id": plan["id"]})
@@ -598,7 +598,7 @@ class ServiceTest(unittest.TestCase):
         second_import = services.import_dahahi_records(self.conn, records)
         self.assertEqual(second_import["skipped"], 1)
         # Đặt lớp trùng bị chặn.
-        session = services.create_class_session(self.conn, {"title": "Spin", "starts_at": "2999-01-01 18:00", "capacity": 5})
+        session = services.create_class_session(self.conn, {"title": "Spin", "starts_at": f"{(services.today() + services.timedelta(days=1)).isoformat()} 18:00", "capacity": 5})
         services.book_class(self.conn, session["id"], member["id"])
         with self.assertRaises(services.GymError):
             services.book_class(self.conn, session["id"], member["id"])
@@ -607,6 +607,36 @@ class ServiceTest(unittest.TestCase):
         services.create_sale(self.conn, {"product_id": product["id"], "quantity": 2})
         report = services.report_summary(self.conn)
         self.assertEqual(report["pos_revenue_vnd"], 30000)
+
+    def test_scenario_batch_four_linkage(self) -> None:
+        plan = services.create_plan(self.conn, {"price_vnd": 100000, "duration_months": 1})
+        member = services.create_member(self.conn, {"full_name": "Hết Hạn Lớp", "phone": "0900000100"})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        # Gói hết hạn trước ngày lớp thì không đặt được lớp tương lai xa.
+        far_class = services.create_class_session(self.conn, {"title": "Lớp xa", "starts_at": "2999-01-01 18:00", "capacity": 5})
+        with self.assertRaises(services.GymError):
+            services.book_class(self.conn, far_class["id"], member["id"])
+        # Xóa hội viên còn đặt lớp sắp tới bị chặn.
+        near_day = (services.today() + services.timedelta(days=2)).isoformat()
+        near_class = services.create_class_session(self.conn, {"title": "Lớp gần", "starts_at": f"{near_day} 18:00", "capacity": 1})
+        booking = services.book_class(self.conn, near_class["id"], member["id"])
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 100000})
+        sub = services.list_subscriptions(self.conn, member["id"])[0]
+        services.cancel_subscription(self.conn, sub["id"], {})
+        with self.assertRaises(services.GymError):
+            services.delete_member(self.conn, member["id"])
+        services.cancel_class_booking(self.conn, booking["id"])
+        # Danh sách chờ: người chờ bị khóa thì không được lên chỗ.
+        holder = services.create_member(self.conn, {"full_name": "Giữ Chỗ", "phone": "0900000101"})
+        services.create_subscription(self.conn, {"member_id": holder["id"], "plan_id": plan["id"]})
+        waiter = services.create_member(self.conn, {"full_name": "Chờ Bị Khóa", "phone": "0900000102"})
+        services.create_subscription(self.conn, {"member_id": waiter["id"], "plan_id": plan["id"]})
+        first = services.book_class(self.conn, near_class["id"], holder["id"])
+        services.book_class(self.conn, near_class["id"], waiter["id"])
+        services.update_member(self.conn, waiter["id"], {"is_locked": 1})
+        result = services.cancel_class_booking(self.conn, first["id"])
+        self.assertIsNone(result["promoted_member_id"])
 
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
