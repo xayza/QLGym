@@ -126,6 +126,10 @@ class QLGymHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             payload = self.read_json() if method in {"POST", "PUT"} else {}
+            if path == "/api/logout" and method == "POST":
+                TOKENS.pop(self.headers.get("Authorization", "").removeprefix("Bearer ").strip(), None)
+                self.send_json({"ok": True})
+                return
             if path == "/api/login" and method == "POST":
                 with init_db() as conn:
                     user = services.authenticate(conn, str(payload.get("username", "")), str(payload.get("password", "")))

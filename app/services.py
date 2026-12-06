@@ -202,12 +202,13 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
 
 
 def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
-    q = f"%{query.strip()}%"
+    escaped = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    q = f"%{escaped}%"
     rows = conn.execute(
         """
         SELECT * FROM members
         WHERE deleted_at IS NULL
-          AND (? = '%%' OR full_name LIKE ? OR phone LIKE ? OR code LIKE ?)
+          AND (? = '%%' OR full_name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\')
         ORDER BY full_name COLLATE NOCASE
         """,
         (q, q, q, q),
@@ -474,8 +475,10 @@ def create_plan(conn: sqlite3.Connection, payload: dict) -> dict:
     months = int(payload.get("duration_months", 0))
     sessions = payload.get("session_limit")
     sessions = int(sessions) if sessions not in (None, "") else None
-    if price < 0 or months <= 0:
+    if price <= 0 or months <= 0:
         raise GymError("Gói tập cần giá hợp lệ và thời hạn lớn hơn 0")
+    if sessions is not None and sessions <= 0:
+        raise GymError("Số buổi phải lớn hơn 0 hoặc để trống")
     name = name or f"{months} tháng"
     duplicate = conn.execute(
         "SELECT id FROM plans WHERE deleted_at IS NULL AND duration_months = ? AND COALESCE(session_limit, -1) = COALESCE(?, -1) LIMIT 1",
@@ -508,8 +511,10 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict) -> dict:
     months = int(payload.get("duration_months", current["duration_months"]))
     sessions = payload.get("session_limit", current["session_limit"])
     sessions = int(sessions) if sessions not in (None, "") else None
-    if price < 0 or months <= 0:
+    if price <= 0 or months <= 0:
         raise GymError("Gói tập cần giá hợp lệ và thời hạn lớn hơn 0")
+    if sessions is not None and sessions <= 0:
+        raise GymError("Số buổi phải lớn hơn 0 hoặc để trống")
     name = name or f"{months} tháng"
     duplicate = conn.execute(
         "SELECT id FROM plans WHERE deleted_at IS NULL AND duration_months = ? AND COALESCE(session_limit, -1) = COALESCE(?, -1) AND id != ? LIMIT 1",
@@ -1100,7 +1105,7 @@ def list_checkins(conn: sqlite3.Connection, query: str = "", day: str = "") -> l
         JOIN members m ON m.id = c.member_id
         LEFT JOIN subscriptions s ON s.id = c.subscription_id
         LEFT JOIN plans p ON p.id = s.plan_id
-        WHERE (? = '%%' OR m.full_name LIKE ? OR m.phone LIKE ? OR m.code LIKE ?)
+        WHERE (? = '%%' OR m.full_name LIKE ? ESCAPE '\\' OR m.phone LIKE ? ESCAPE '\\' OR m.code LIKE ? ESCAPE '\\')
           AND (? = '' OR date(c.checkin_at) = ?)
         ORDER BY c.checkin_at DESC, c.id DESC
         LIMIT 300
@@ -1940,6 +1945,8 @@ def update_pt_session_status(conn: sqlite3.Connection, session_id: int, payload:
     if status not in {"scheduled", "completed", "cancelled", "no_show"}:
         raise GymError("Trạng thái buổi PT không hợp lệ")
     session = get_pt_session(conn, session_id)
+    if session["status"] == "completed" and status == "cancelled":
+        raise GymError("Buổi PT đã hoàn thành không hủy được, hoa hồng đã ghi nhận")
     commission = 0
     if status == "completed":
         trainer = conn.execute("SELECT * FROM trainers WHERE id = ?", (session["trainer_id"],)).fetchone()
@@ -2261,8 +2268,8 @@ def create_product(conn: sqlite3.Connection, payload: dict) -> dict:
     stock = int(payload.get("stock") or 0)
     if not name:
         raise GymError("Sản phẩm cần tên")
-    if price < 0 or stock < 0:
-        raise GymError("Giá và tồn kho không được âm")
+    if price <= 0 or stock < 0:
+        raise GymError("Giá bán phải lớn hơn 0 và tồn kho không được âm")
     cur = conn.execute("INSERT INTO products(name, price_vnd, stock) VALUES (?, ?, ?)", (name, price, stock))
     conn.commit()
     return get_product(conn, int(cur.lastrowid))

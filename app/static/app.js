@@ -526,7 +526,7 @@ function transferSubscription(id) {
 }
 
 function renderAll() {
-  renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk(); renderPt(); renderClasses(); renderPos(); renderReports(); renderUsers();
+  renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk();  renderPos(); renderReports(); renderUsers();
   if (state.page === 'dashboard') renderDashboard().catch((e) => toast(e.message, true));
 }
 
