@@ -251,3 +251,5 @@ tbody tr:hover { background: #f0f9ff; }
 .topbar-logo { background: #0f172a; border-radius: 14px; padding: 7px 12px; display: inline-flex; align-items: center; }
 .topbar-logo img { height: 36px; width: auto; display: block; }
 .topbar-logo-img { width: 150px; height: 36px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 20px 14px; }
+.card-head h3 { margin: 0; padding: 0; }
