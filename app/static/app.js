@@ -13,6 +13,7 @@ const state = {
   deviceInfo: null,
   dahahiSettings: null,
   memberFilter: 'all',
+  pendingFaceMemberId: null,
   lastFaceEventId: null,
   scanToastTimer: null,
 };
@@ -130,7 +131,7 @@ function renderMembers() {
   });
   table($('#membersTable'), ['Hội viên', 'Điện thoại', 'Dịch vụ', 'Còn lại', 'Ngày bắt đầu', 'Hết hạn', 'Công nợ', 'Trạng thái', 'Thao tác'], members.map((m) => `
     <tr>
-      <td>${memberCell(m.full_name, m.code, m.avatar_path, m.face_external_id ? `Mặt: ${m.face_external_id}` : '')}</td>
+      <td>${memberCell(m.full_name, m.code, m.avatar_path, `Mặt: ${m.face_code || m.code} · ${m.face_status || 'Chờ quét mặt'}`)}</td>
       <td>${esc(m.phone)}<br><small>${esc(m.email || '')}</small></td>
       <td>${m.active_subscription ? esc(m.active_subscription.plan_name) : 'Chưa có gói'}</td>
       <td>${esc(memberRemaining(m))}</td>
@@ -204,6 +205,11 @@ async function pollFaceEvents() {
     state.lastFaceEventId = latest.id;
     await loadAll();
     showScanToast(latest);
+    if (state.pendingFaceMemberId && latest.member_id === state.pendingFaceMemberId && latest.result !== 'rejected') {
+      toast('Đã nhận mặt hội viên, từ giờ quét là app tự điểm danh');
+      state.pendingFaceMemberId = null;
+      closeModal();
+    }
   }
 }
 
@@ -226,6 +232,25 @@ function renderKiosk() {
     form.elements.enabled.checked = Boolean(settings.enabled);
     $('#dahahiStatus').textContent = settings.last_status || (settings.last_sync_at ? `Đồng bộ gần nhất: ${settings.last_sync_at}` : 'Chưa đồng bộ DAHAHI.');
   }
+  const unknownEl = $('#unknownFaces');
+  if (unknownEl) {
+    const unknown = state.faceEvents.filter((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
+    unknownEl.innerHTML = unknown.length ? unknown.map((event) => `
+      <div class="list-item unknown-face-item">
+        <div><strong>Mã mặt: ${esc(event.external_member_id)}</strong><br><small>${esc(event.occurred_at)}</small></div>
+        <select id="unknownMember-${event.id}">${memberOptions()}</select>
+        <button class="primary small-btn" onclick="assignFaceCode(${event.id}, '${esc(event.external_member_id)}')">Gắn hội viên</button>
+      </div>`).join('') : '<p>Không có mặt mới cần gắn.</p>';
+  }
+}
+
+async function assignFaceCode(eventId, externalId) {
+  const memberId = Number($(`#unknownMember-${eventId}`)?.value || 0);
+  if (!memberId) return;
+  await api(`/api/members/${memberId}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: externalId }) });
+  await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: externalId }) });
+  await loadAll();
+  toast('Đã gắn mặt, từ giờ quét là app tự nhận');
 }
 
 function renderAll() {
@@ -286,7 +311,7 @@ function memberForm(member = {}) {
       <label>Ảnh mặt hội viên<input name="avatar_file" type="file" accept="image/*" capture="user" onchange="previewAvatar(this)" /><small>Ảnh hiện ở danh sách hội viên và thông báo khi quét mặt.</small></label>
       <input name="avatar_path" type="hidden" value="${esc(member.avatar_path || '')}" />
     </div>
-    <label>Mã trên máy quét mặt<input name="face_external_id" value="${esc(member.face_external_id || '')}" placeholder="Để trống nếu dùng mã hội viên" /></label>
+    <label>Mã đăng ký mặt DAH-1017<input name="face_external_id" value="${esc(member.face_code || member.face_external_id || member.code || '')}" placeholder="Tự dùng mã hội viên khi lưu" /></label>
     <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
     <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${member.is_locked ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
@@ -301,7 +326,25 @@ function previewAvatar(input) {
   };
   reader.readAsDataURL(file);
 }
-function newMember() { openModal('Thêm hội viên', memberForm(), (data) => api('/api/members', { method: 'POST', body: JSON.stringify(data) })); }
+function showFaceEnroll(member) {
+  state.pendingFaceMemberId = member.id;
+  openModal('Đăng ký mặt DAH-1017', `
+    <div class="face-enroll full">
+      ${avatarHtml(member.full_name, member.avatar_path, 'member-avatar large')}
+      <div>
+        <strong>${esc(member.full_name)}</strong>
+        <p>Bảo hội viên đưa mặt vào máy DAH-1017 và đăng ký với mã <b>${esc(member.face_code || member.code)}</b>.</p>
+        <p>Đăng ký xong cho hội viên quét thử một lần. App đang chờ và sẽ tự nhận diện, tự điểm danh.</p>
+      </div>
+    </div>`, async () => {});
+}
+function newMember() {
+  openModal('Thêm hội viên', memberForm(), async (data) => {
+    const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
+    setTimeout(() => showFaceEnroll(member), 350);
+    return member;
+  });
+}
 function editMember(id) { const m = state.members.find((x) => x.id === id); openModal('Sửa hội viên', memberForm(m), (data) => api(`/api/members/${id}`, { method: 'PUT', body: JSON.stringify(data) })); }
 async function deleteMember(id) { if (!confirm('Xóa hội viên này? Lịch sử vẫn được giữ.')) return; await api(`/api/members/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 

@@ -145,6 +145,19 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(checkins[0]["member_avatar"], "https://example.com/face.jpg")
         self.assertEqual(checkins[0]["checkout_at"], "2026-12-06 09:00:00")
 
+    def test_new_member_face_code_and_assign_unknown_face(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Hội Viên Mới", "phone": "0900000007"})
+        self.assertEqual(member["face_code"], member["code"])
+        self.assertEqual(member["face_status"], "Chờ quét mặt")
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        unknown = services.face_scan(self.conn, {"external_member_id": "DAH-NEW-1"})
+        self.assertFalse(unknown["accepted"])
+        services.set_member_face_code(self.conn, member["id"], {"external_member_id": "DAH-NEW-1"})
+        accepted = services.face_scan(self.conn, {"external_member_id": "DAH-NEW-1"})
+        self.assertTrue(accepted["accepted"])
+        self.assertEqual(accepted["member"]["face_status"], "Đã nhận mặt")
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

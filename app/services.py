@@ -145,7 +145,19 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
         (int(member["id"]),),
     ).fetchone()
     data["debt_vnd"] = int(debt_row["debt"] or 0)
-    data["face_external_id"] = get_face_external_id(conn, int(member["id"]))
+    face_external_id = get_face_external_id(conn, int(member["id"]))
+    data["face_external_id"] = face_external_id
+    data["face_code"] = face_external_id or str(member["code"])
+    face_seen = conn.execute(
+        """
+        SELECT id FROM face_events
+        WHERE member_id = ? AND result IN ('checkin', 'checkout', 'duplicate')
+        ORDER BY id DESC LIMIT 1
+        """,
+        (int(member["id"]),),
+    ).fetchone()
+    data["face_seen"] = face_seen is not None
+    data["face_status"] = "Đã nhận mặt" if face_seen is not None else "Chờ quét mặt"
     return data
 
 
@@ -192,8 +204,7 @@ def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
     except sqlite3.IntegrityError as exc:
         raise GymError("Mã hội viên hoặc số điện thoại đã tồn tại") from exc
     member_id = int(cur.lastrowid)
-    if "face_external_id" in payload:
-        upsert_face_enrollment(conn, member_id, payload.get("face_external_id"))
+    upsert_face_enrollment(conn, member_id, str(payload.get("face_external_id", "")).strip() or code)
     return get_member(conn, member_id)
 
 
@@ -235,8 +246,17 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
     except sqlite3.IntegrityError as exc:
         raise GymError("Số điện thoại đã tồn tại") from exc
     if "face_external_id" in payload:
-        upsert_face_enrollment(conn, member_id, payload.get("face_external_id"))
+        upsert_face_enrollment(conn, member_id, str(payload.get("face_external_id", "")).strip() or current["code"])
     return get_member(conn, member_id)
+
+
+def set_member_face_code(conn: sqlite3.Connection, member_id: int, payload: dict) -> dict:
+    member = get_member(conn, member_id)
+    external_id = str(payload.get("external_member_id") or payload.get("face_external_id") or "").strip()
+    if not external_id:
+        raise GymError("Thiếu mã mặt từ máy DAHAHI")
+    upsert_face_enrollment(conn, member_id, external_id)
+    return get_member(conn, int(member["id"]))
 
 
 def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:

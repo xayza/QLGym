@@ -179,6 +179,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
     def route_write(self, conn, method: str, path: str, payload: dict, user: dict) -> object:
         member_match = re.fullmatch(r"/api/members/(\d+)", path)
+        member_face_match = re.fullmatch(r"/api/members/(\d+)/face-code", path)
         plan_match = re.fullmatch(r"/api/plans/(\d+)", path)
         promotion_match = re.fullmatch(r"/api/promotions/(\d+)", path)
         renew_match = re.fullmatch(r"/api/subscriptions/(\d+)/renew", path)
@@ -191,6 +192,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.update_member(conn, int(member_match.group(1)), payload)
         if member_match and method == "DELETE":
             return services.delete_member(conn, int(member_match.group(1)))
+        if member_face_match and method == "POST":
+            return services.set_member_face_code(conn, int(member_face_match.group(1)), payload)
         if path == "/api/plans" and method == "POST":
             return services.create_plan(conn, payload)
         if plan_match and method == "PUT":

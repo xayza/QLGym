@@ -117,8 +117,8 @@
         <p id="deviceInfo" class="device-info"></p>
         <article class="card dahahi-card">
           <div>
-            <h3>Kết nối máy quét mặt DAHAHI</h3>
-            <p>Nhập website DAHAHI, API Secret Key và mã thiết bị. Mã chấm công trên DAHAHI phải trùng mã hội viên, hoặc điền vào ô “Mã trên máy quét mặt” của hội viên.</p>
+            <h3>Kết nối máy quét mặt DAHAHI DAH-1017</h3>
+            <p>Cắm máy DAH-1017 vào LAN cùng mạng với máy tính chạy QLGym. Nhập website DAHAHI, API Secret Key và mã thiết bị. Mã chấm công trên DAHAHI phải trùng mã hội viên, hoặc điền vào ô “Mã trên máy quét mặt” của hội viên.</p>
           </div>
           <form id="dahahiForm" class="dahahi-form">
             <label>Website DAHAHI<input name="domain" placeholder="https://..." /></label>
@@ -134,6 +134,11 @@
             </div>
             <p id="dahahiStatus" class="device-info"></p>
           </form>
+        </article>
+        <article class="card unknown-face-card">
+          <h3>Mặt mới chưa gắn hội viên</h3>
+          <p>Nếu hội viên đã đưa mặt vào DAH-1017 nhưng mã trên máy khác mã hội viên, gắn mã đó một lần ở đây. Sau đó app tự nhận các lần quét tiếp theo.</p>
+          <div id="unknownFaces" class="list"></div>
         </article>
         <div class="card table-card"><table id="checkinsTable"></table></div>
       </section>

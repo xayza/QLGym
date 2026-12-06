@@ -23,7 +23,7 @@ GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện t�
 
 ## Kết nối máy quét mặt DAHAHI
 
-Máy quét mặt của phòng là DAHAHI. Cách nối chính: vào trang **Điểm danh** trong QLGym, nhập website DAHAHI, App key/API Secret Key và mã thiết bị lấy từ tài khoản DAHAHI, bật **Tự đồng bộ DAHAHI**. App sẽ lấy lượt quét từ DAHAHI, đối chiếu mã chấm công với mã hội viên hoặc ô **Mã trên máy quét mặt**, tự check-in/check-out và hiện thông báo hội viên vừa đến ở mọi trang.
+Máy quét mặt của phòng là DAHAHI DAH-1017. Cắm máy vào LAN cùng mạng với máy tính chạy QLGym (WiFi là tùy chọn theo cấu hình máy). Cách nối chính: vào trang **Điểm danh** trong QLGym, nhập website DAHAHI, App key/API Secret Key và mã thiết bị lấy từ tài khoản DAHAHI, bật **Tự đồng bộ DAHAHI**. App sẽ lấy lượt quét từ DAHAHI, đối chiếu mã chấm công với mã hội viên hoặc ô **Mã trên máy quét mặt**, tự check-in/check-out và hiện thông báo hội viên vừa đến ở mọi trang.
 
 Nếu nhà cung cấp DAHAHI cấp API URL riêng, nhập vào ô **API URL**. Nếu máy/đầu đọc gửi webhook trực tiếp trong LAN, QLGym vẫn nhận sự kiện tại:
 
