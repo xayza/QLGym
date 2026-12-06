@@ -571,7 +571,14 @@ function openModal(title, fieldsHtml, onSubmit) {
   };
 }
 
-function closeModal() { $('#modal').classList.add('hidden'); }
+let enrollStream = null;
+let enrollTimer = null;
+function stopEnrollCamera() {
+  enrollStream?.getTracks().forEach((track) => track.stop());
+  enrollStream = null;
+  if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
+}
+function closeModal() { stopEnrollCamera(); $('#modal').classList.add('hidden'); }
 function memberOptions(selected = '') { return state.members.map((m) => `<option value="${m.id}" ${String(m.id) === String(selected) ? 'selected' : ''}>${esc(m.full_name)} (${esc(m.code)})</option>`).join(''); }
 function planOptions(selected = '') { return state.plans.filter((p) => p.is_active).map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${money(p.price_vnd)}</option>`).join(''); }
 function invoiceOptions(selected = '') { return state.invoices.filter((i) => i.debt_vnd > 0).map((i) => `<option value="${i.id}" ${String(i.id) === String(selected) ? 'selected' : ''}>${esc(i.member_name)} - còn nợ ${money(i.debt_vnd)}</option>`).join(''); }
@@ -668,14 +675,80 @@ function newMemberFromFace(eventId) {
     return member;
   });
 }
-function newMember() {
-  const unknown = latestUnknownFace();
-  if (unknown) { newMemberFromFace(unknown.id); return; }
+function frameQuality(video) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 160; canvas.height = 120;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0, 160, 120);
+  const pixels = ctx.getImageData(0, 0, 160, 120).data;
+  let brightness = 0; let edges = 0; let count = 0;
+  for (let y = 0; y < 120; y += 2) {
+    for (let x = 0; x < 160; x += 2) {
+      const i = (y * 160 + x) * 4;
+      const gray = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+      brightness += gray; count += 1;
+      if (x + 2 < 160) {
+        const j = (y * 160 + x + 2) * 4;
+        edges += Math.abs(gray - (pixels[j] + pixels[j + 1] + pixels[j + 2]) / 3);
+      }
+    }
+  }
+  brightness /= count;
+  const sharpness = edges / count;
+  if (brightness < 55) return { ok: false, message: 'Thiếu sáng, đưa mặt ra chỗ sáng hơn' };
+  if (brightness > 225) return { ok: false, message: 'Quá sáng, tránh ngược sáng' };
+  if (sharpness < 6) return { ok: false, message: 'Mặt chưa nét, đưa mặt gần camera hơn và giữ yên' };
+  return { ok: true, message: 'Mặt đã nét, đang chụp…' };
+}
+async function showCameraEnroll() {
+  openModal('Quét mặt hội viên mới', `
+    <div class="full">
+      <video id="enrollVideo" autoplay playsinline muted style="width:100%;border-radius:16px;background:#0f172a"></video>
+      <p id="enrollStatus">Đang mở camera… Đưa mặt vào giữa khung, đủ sáng và giữ yên để ảnh nét, sau này máy mới nhận diện đúng.</p>
+      <div class="actions"><button class="secondary" type="button" onclick="skipCameraEnroll()">Nhập tay không quét</button></div>
+    </div>`, async () => {});
+  const video = $('#enrollVideo');
+  const status = $('#enrollStatus');
+  try {
+    enrollStream = await navigator.mediaDevices.getUserMedia({ video: true });
+    video.srcObject = enrollStream;
+  } catch {
+    status.textContent = 'Không mở được camera. Bấm Nhập tay không quét, hoặc bảo khách đưa mặt vào máy DAH-1017.';
+    return;
+  }
+  let goodFrames = 0;
+  enrollTimer = setInterval(async () => {
+    if (!video.videoWidth) return;
+    const quality = frameQuality(video);
+    status.textContent = quality.message;
+    goodFrames = quality.ok ? goodFrames + 1 : 0;
+    if (goodFrames >= 3) {
+      stopEnrollCamera();
+      const canvas = document.createElement('canvas');
+      canvas.width = 480; canvas.height = 360;
+      canvas.getContext('2d').drawImage(video, 0, 0, 480, 360);
+      const image = canvas.toDataURL('image/jpeg', 0.85);
+      const code = `FACE-${Math.floor(1000 + Math.random() * 9000)}`;
+      await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code, attenImage: image }) }).catch(() => null);
+      state.lastFaceEventId = null;
+      await loadAll();
+      const event = latestUnknownFace();
+      if (event) newMemberFromFace(event.id);
+    }
+  }, 500);
+}
+function skipCameraEnroll() {
+  stopEnrollCamera();
   openModal('Thêm hội viên', memberForm(), async (data) => {
     const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
     setTimeout(() => showFaceEnroll(member), 350);
     return member;
   });
+}
+function newMember() {
+  const unknown = latestUnknownFace();
+  if (unknown) { newMemberFromFace(unknown.id); return; }
+  showCameraEnroll();
 }
 function editMember(id) { const m = state.members.find((x) => x.id === id); openModal('Sửa hội viên', memberForm(m), (data) => api(`/api/members/${id}`, { method: 'PUT', body: JSON.stringify(data) })); }
 async function deleteMember(id) { if (!confirm('Xóa hội viên này? Lịch sử vẫn được giữ.')) return; await api(`/api/members/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
