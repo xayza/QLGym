@@ -25,8 +25,7 @@
     <aside class="sidebar">
       <div><div class="brand-logo sidebar-logo" role="img" aria-label="Club Gym Bắc Cường"></div><small>Quản lý phòng gym</small></div>
       <nav>
-        <button data-page="kiosk" class="nav active"><span>Quét mặt</span><small>Tự động</small></button>
-        <button data-page="dashboard" class="nav"><span>Tổng quan</span><small>Hôm nay</small></button>
+        <button data-page="dashboard" class="nav active"><span>Tổng quan</span><small>Hôm nay</small></button>
         <button data-page="members" class="nav"><span>Hội viên</span><small>Hồ sơ</small></button>
         <button data-page="plans" class="nav"><span>Gói tập</span><small>Giá & hạn</small></button>
         <button data-page="promotions" class="nav"><span>Khuyến mại</span><small>Ưu đãi</small></button>
@@ -43,8 +42,8 @@
     <main class="main">
       <header class="topbar">
         <div>
-          <h2 id="pageTitle">Điểm danh tự động</h2>
-          <p id="pageSubtitle">Hội viên đến quét mặt là xong, màn hình hiện đúng người và thông tin.</p>
+          <h2 id="pageTitle">Tổng quan</h2>
+          <p id="pageSubtitle">Theo dõi nhanh tình hình phòng tập hôm nay.</p>
         </div>
         <div class="top-actions">
           <button id="quickMemberBtn" class="secondary">+ Hội viên</button>
@@ -54,28 +53,7 @@
         </div>
       </header>
 
-      <section id="kioskPage" class="page">
-        <div class="kiosk-grid">
-          <article class="card kiosk-main">
-            <div class="brand-logo kiosk-logo" role="img" aria-label="Club Gym Bắc Cường"></div>
-            <div id="kioskClock" class="kiosk-clock"></div>
-            <h3>Mời quét mặt</h3>
-            <p>Hệ thống tự check-in/check-out và hiện đúng hội viên vừa quét.</p>
-            <div class="kiosk-chips"><span>Sẵn sàng nhận quét</span><span>Tự vào / ra</span><span>Hiện đúng người</span></div>
-            <form id="faceScanForm">
-              <input id="faceIdentifier" class="scan-input" placeholder="Máy quét gửi mã tại đây, hoặc nhập mã/SĐT rồi Enter" autocomplete="off" />
-            </form>
-            <div id="scanResult" class="scan-result waiting">Đang chờ quét mặt...</div>
-            <p id="deviceInfo" class="device-info"></p>
-          </article>
-          <article class="card">
-            <h3>Lượt ra vào gần nhất</h3>
-            <div id="kioskRecent" class="list"></div>
-          </article>
-        </div>
-      </section>
-
-      <section id="dashboardPage" class="page hidden">
+      <section id="dashboardPage" class="page">
         <div id="statGrid" class="stat-grid"></div>
         <div class="grid two">
           <article class="card">
@@ -129,6 +107,7 @@
           <input id="checkinSearch" placeholder="Tìm lịch sử theo tên, SĐT, mã" />
           <button id="newCheckinBtn" class="primary">+ Check-in</button>
         </div>
+        <p id="deviceInfo" class="device-info"></p>
         <div class="card table-card"><table id="checkinsTable"></table></div>
       </section>
     </main>
@@ -140,6 +119,7 @@
       <form id="modalForm"></form>
     </div>
   </div>
+  <div id="scanToast" class="scan-toast hidden"></div>
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
 </body>

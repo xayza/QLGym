@@ -43,7 +43,7 @@ Payload thực tế tùy model/API của máy; QLGym nhận các khóa mã ngư�
 - Khuyến mại: set chương trình từ ngày đến ngày, giảm theo %/tiền cố định hoặc tặng thêm ngày tập cho người mới đăng ký.
 - Đăng ký gói: đăng ký, gia hạn, đổi gói, áp dụng khuyến mại, lịch sử, cảnh báo sắp hết hạn.
 - Thanh toán: hóa đơn, thu tiền mặt/chuyển khoản, công nợ, lịch sử.
-- Điểm danh tự động: màn hình kiosk luôn chờ quét mặt, quét xong tự check-in/check-out và hiện đúng hội viên/thông tin; vẫn có điểm danh thủ công dự phòng.
+- Điểm danh tự động: app nhận quét mặt ở mọi trang, quét xong tự check-in/check-out và hiện thông báo đúng hội viên/thông tin trên màn hình; vẫn có điểm danh thủ công dự phòng.
 - Tổng quan: hội viên, doanh thu, check-in hôm nay, gói phổ biến.
 
 ## Kiểm thử

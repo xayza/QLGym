@@ -1,7 +1,7 @@
 const state = {
   token: localStorage.getItem('qlgym_token') || '',
   user: JSON.parse(localStorage.getItem('qlgym_user') || 'null'),
-  page: 'kiosk',
+  page: 'dashboard',
   members: [],
   plans: [],
   promotions: [],
@@ -11,7 +11,8 @@ const state = {
   checkins: [],
   faceEvents: [],
   deviceInfo: null,
-  lastScan: null,
+  lastFaceEventId: null,
+  scanToastTimer: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -81,6 +82,7 @@ async function loadAll() {
     api('/api/device-info'),
   ]);
   Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo });
+  if (state.lastFaceEventId === null) state.lastFaceEventId = faceEvents[0]?.id || 0;
   renderAll();
 }
 
@@ -148,41 +150,42 @@ function initials(name) {
   return String(name || '?').trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toUpperCase();
 }
 
-function renderScanResult() {
-  const el = $('#scanResult');
+function showScanToast(event) {
+  const el = $('#scanToast');
   if (!el) return;
-  const result = state.lastScan;
-  if (!result) {
-    el.className = 'scan-result waiting';
-    el.textContent = 'Đang chờ quét mặt...';
+  const member = state.members.find((m) => m.id === event.member_id || m.code === event.member_code);
+  const accepted = event.result !== 'rejected';
+  const title = event.result === 'checkout' ? 'Đã check-out' : event.result === 'duplicate' ? 'Vừa điểm danh xong' : accepted ? 'Hội viên vừa đến' : 'Không nhận diện được';
+  const sub = member?.active_subscription;
+  const avatar = member?.avatar_path ? `<img src="${esc(member.avatar_path)}" alt="" />` : esc(initials(member?.full_name || event.member_name || '?'));
+  el.className = `scan-toast ${accepted ? 'accepted' : 'rejected'}`;
+  el.innerHTML = `<div class="scan-avatar">${avatar}</div><div><strong>${esc(title)}</strong><span>${esc(member?.full_name || event.member_name || 'Người lạ')}${member?.code || event.member_code ? ` · ${esc(member?.code || event.member_code)}` : ''}</span><small>${sub ? `${esc(sub.plan_name)} · đến ${esc(sub.end_date)}` : accepted ? 'Đã ghi nhận điểm danh' : 'Kiểm tra lại đăng ký mặt/gói tập'}</small></div>`;
+  clearTimeout(state.scanToastTimer);
+  state.scanToastTimer = setTimeout(() => el.classList.add('hidden'), 8000);
+}
+
+async function pollFaceEvents() {
+  if (!state.token) return;
+  const events = await api('/api/face-events');
+  const latest = events[0];
+  if (!latest) return;
+  if (state.lastFaceEventId === null) {
+    state.lastFaceEventId = latest.id;
     return;
   }
-  const member = result.member;
-  el.className = `scan-result ${result.accepted ? 'accepted' : 'rejected'}`;
-  if (!member) {
-    el.textContent = result.message;
-    return;
+  if (latest.id > state.lastFaceEventId) {
+    state.lastFaceEventId = latest.id;
+    await loadAll();
+    showScanToast(latest);
   }
-  const sub = member.active_subscription;
-  const avatar = member.avatar_path ? `<img src="${esc(member.avatar_path)}" alt="" />` : esc(initials(member.full_name));
-  el.innerHTML = `<div class="scan-person"><div class="scan-avatar">${avatar}</div><div>${esc(result.message)}<small>${esc(member.full_name)} · ${esc(member.code)} · ${esc(member.phone)}</small><small>${sub ? `${esc(sub.plan_name)} · đến ${esc(sub.end_date)}` : 'Không có gói hợp lệ'} · ${esc(statusText[member.status] || member.status)}</small></div></div>`;
 }
 
 function renderKiosk() {
-  const clock = $('#kioskClock');
-  if (clock) clock.textContent = new Date().toLocaleString('vi-VN');
-  renderScanResult();
-  const recent = $('#kioskRecent');
-  if (recent) {
-    recent.innerHTML = state.checkins.slice(0, 10).length ? state.checkins.slice(0, 10).map((c) => `<div class="list-item"><div><strong>${esc(c.member_name)}</strong><br><small>${esc(c.member_code)} · ${esc(c.plan_name || '')}</small></div><span>${c.checkout_at ? 'Đã ra' : 'Đang tập'}<br><small>${esc(c.checkin_at)}</small></span></div>`).join('') : '<p>Chưa có lượt ra vào.</p>';
-  }
   const info = $('#deviceInfo');
   if (info) {
     const url = state.deviceInfo?.webhook_urls?.[0] || '';
     info.textContent = url ? `Máy quét cùng LAN gửi về: ${url}` : '';
   }
-  const input = $('#faceIdentifier');
-  if (input && state.page === 'kiosk' && document.activeElement !== input) input.focus();
 }
 
 function renderAll() {
@@ -198,7 +201,6 @@ function showPage(page) {
   $('#pageTitle').textContent = pageMeta[page][0];
   $('#pageSubtitle').textContent = pageMeta[page][1];
   if (page === 'dashboard') renderDashboard().catch((e) => toast(e.message, true));
-  if (page === 'kiosk') renderKiosk();
 }
 
 function openModal(title, fieldsHtml, onSubmit) {
@@ -289,7 +291,7 @@ function enterApp() {
   $('#loginView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   $('#userInfo').textContent = state.user ? `${state.user.full_name || state.user.username} · ${state.user.role}` : '';
-  showPage('kiosk');
+  showPage('dashboard');
   loadAll().catch((error) => { toast(error.message, true); logout(); });
 }
 function logout() { state.token = ''; state.user = null; localStorage.removeItem('qlgym_token'); localStorage.removeItem('qlgym_user'); $('#appView').classList.add('hidden'); $('#loginView').classList.remove('hidden'); }
@@ -320,26 +322,5 @@ $('#newPromotionBtn').addEventListener('click', newPromotion);
 $('#newSubscriptionBtn').addEventListener('click', newSubscription);
 $('#newPaymentBtn').addEventListener('click', newPayment);
 $('#newCheckinBtn').addEventListener('click', newCheckin);
-$('#faceScanForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const input = $('#faceIdentifier');
-  const identifier = input.value.trim();
-  if (!identifier) return;
-  try {
-    state.lastScan = await api('/api/face-events', { method: 'POST', body: JSON.stringify({ identifier }) });
-    input.value = '';
-    await loadAll();
-    renderKiosk();
-  } catch (error) {
-    state.lastScan = { accepted: false, message: error.message, member: null };
-    renderKiosk();
-  }
-});
-setInterval(() => {
-  if (!state.token) return;
-  if (state.page === 'kiosk') {
-    renderKiosk();
-    loadAll().catch(() => {});
-  }
-}, 3000);
+setInterval(() => { pollFaceEvents().catch(() => {}); }, 2500);
 if (state.token) enterApp();
