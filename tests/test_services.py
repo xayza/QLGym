@@ -285,7 +285,7 @@ class ServiceTest(unittest.TestCase):
         trainer = services.create_trainer(self.conn, {"full_name": "PT Một", "specialty": "Tăng cơ", "commission_percent": 30})
         session = services.create_pt_session(
             self.conn,
-            {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": f"{services.today().isoformat()} 18:00", "price_vnd": 300000},
+            {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": f"{(services.today() + services.timedelta(days=1)).isoformat()} 18:00", "price_vnd": 300000},
         )
         completed = services.update_pt_session_status(self.conn, session["id"], {"status": "completed"})
         self.assertEqual(completed["commission_vnd"], 90000)
@@ -443,6 +443,62 @@ class ServiceTest(unittest.TestCase):
         session = services.create_class_session(self.conn, {"title": "Lớp qua rồi", "starts_at": "2020-01-01 08:00", "capacity": 5})
         with self.assertRaises(services.GymError):
             services.book_class(self.conn, session["id"], member["id"])
+
+    def test_more_scenarios(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Kịch Bản", "phone": "0900000070"})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Trùng SĐT", "phone": "0900000070"})
+        other = services.create_member(self.conn, {"full_name": "Người Khác", "phone": "0900000071"})
+        with self.assertRaises(services.GymError):
+            services.update_member(self.conn, other["id"], {"phone": "0900000070"})
+        plan = services.create_plan(self.conn, {"price_vnd": 200000, "duration_months": 2, "session_limit": 1})
+        promo = services.create_promotion(self.conn, {"name": "Giảm quá giá", "start_date": "2020-01-01", "end_date": "2999-12-31", "benefit_type": "discount_fixed", "discount_value": 999999, "applies_to": "all"})
+        sub = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": promo["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        self.assertEqual(invoice["debt_vnd"], 0)
+        with self.assertRaises(services.GymError):
+            services.delete_plan(self.conn, plan["id"])
+        first = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, first["id"])
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": member["id"]})
+        # Gói bắt đầu tương lai: trạng thái sắp bắt đầu, chưa check-in được.
+        future_member = services.create_member(self.conn, {"full_name": "Tương Lai", "phone": "0900000072"})
+        services.create_subscription(self.conn, {"member_id": future_member["id"], "plan_id": plan["id"], "start_date": "2999-01-01"})
+        self.assertEqual(services.get_member(self.conn, future_member["id"])["status"], "pending")
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": future_member["id"]})
+        # Thu tiền một phần rồi thu vượt nợ bị chặn; trả đủ thì hết quá hạn.
+        payer = services.create_member(self.conn, {"full_name": "Trả Góp", "phone": "0900000073"})
+        services.create_subscription(self.conn, {"member_id": payer["id"], "plan_id": plan["id"]})
+        payer_invoice = services.list_invoices(self.conn, payer["id"])[0]
+        services.record_payment(self.conn, {"invoice_id": payer_invoice["id"], "amount_vnd": 50000})
+        with self.assertRaises(services.GymError):
+            services.record_payment(self.conn, {"invoice_id": payer_invoice["id"], "amount_vnd": 999999})
+        services.record_payment(self.conn, {"invoice_id": payer_invoice["id"], "amount_vnd": 150000})
+        self.assertFalse(services.list_invoices(self.conn, payer["id"])[0]["overdue"])
+        # PT: lịch quá khứ bị chặn, cách đúng 60 phút thì được.
+        trainer = services.create_trainer(self.conn, {"full_name": "PT Kịch Bản"})
+        with self.assertRaises(services.GymError):
+            services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": payer["id"], "scheduled_at": "2020-01-01 10:00"})
+        tomorrow = (services.today() + services.timedelta(days=1)).isoformat()
+        services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": payer["id"], "scheduled_at": f"{tomorrow} 10:00"})
+        services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": payer["id"], "scheduled_at": f"{tomorrow} 11:00"})
+        # Lớp: khách tập thử đặt được; hủy chỗ chờ không tự lên chỗ.
+        trial = services.create_member(self.conn, {"full_name": "Thử Lớp", "phone": "0900000074", "trial_days": 2})
+        session = services.create_class_session(self.conn, {"title": "Zumba", "starts_at": "2999-01-01 18:00", "capacity": 1})
+        booking = services.book_class(self.conn, session["id"], trial["id"])
+        self.assertEqual(booking["status"], "booked")
+        waiting = services.book_class(self.conn, session["id"], payer["id"])
+        self.assertEqual(waiting["status"], "waitlist")
+        result = services.cancel_class_booking(self.conn, waiting["id"])
+        self.assertIsNone(result["promoted_member_id"])
+        with self.assertRaises(services.GymError):
+            services.add_measurement(self.conn, member["id"], {"measured_on": "2999-01-01", "weight_kg": 70})
+        with self.assertRaises(services.GymError):
+            services.create_user(self.conn, {"username": "admin", "password": "secret123", "role": "staff"})
+        with self.assertRaises(services.GymError):
+            services.create_expense(self.conn, {"category": "Điện", "amount_vnd": -1000, "spent_on": "2026-12-06"})
 
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})

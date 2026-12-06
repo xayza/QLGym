@@ -485,6 +485,12 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict) -> dict:
 
 def delete_plan(conn: sqlite3.Connection, plan_id: int) -> dict:
     get_plan(conn, plan_id)
+    in_use = conn.execute(
+        "SELECT id FROM subscriptions WHERE plan_id = ? AND status = 'active' AND end_date >= date('now') LIMIT 1",
+        (plan_id,),
+    ).fetchone()
+    if in_use:
+        raise GymError("Gói đang có hội viên tập, không xóa được")
     conn.execute(
         "UPDATE plans SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (plan_id,),
@@ -1801,6 +1807,8 @@ def create_pt_session(conn: sqlite3.Connection, payload: dict, user_id: int | No
     if not scheduled_at:
         raise GymError("Buổi PT cần thời gian")
     session_day = parse_date(scheduled_at[:10])
+    if scheduled_at[:16] < datetime.now().strftime("%Y-%m-%d %H:%M"):
+        raise GymError("Không đặt lịch PT vào thời gian đã qua")
     if member["is_locked"]:
         raise GymError("Hội viên đang bị tạm khóa")
     covering = conn.execute(
@@ -2247,7 +2255,8 @@ def list_sales(conn: sqlite3.Connection) -> list[dict]:
 def add_measurement(conn: sqlite3.Connection, member_id: int, payload: dict) -> dict:
     get_member(conn, member_id)
     measured_on = str(payload.get("measured_on") or today().isoformat())
-    parse_date(measured_on)
+    if parse_date(measured_on) > today():
+        raise GymError("Ngày đo không được ở tương lai")
     weight = payload.get("weight_kg")
     height = payload.get("height_cm")
     body_fat = payload.get("body_fat_percent")

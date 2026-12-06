@@ -247,3 +247,7 @@ tbody tr:hover { background: #f0f9ff; }
 .report-toolbar .primary { padding: 10px 16px; }
 .report-presets, .report-exports { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .report-exports { margin-left: auto; }
+.topbar-title { display: flex; align-items: center; gap: 14px; }
+.topbar-logo { background: #0f172a; border-radius: 14px; padding: 7px 12px; display: inline-flex; align-items: center; }
+.topbar-logo img { height: 36px; width: auto; display: block; }
+.topbar-logo-img { width: 150px; height: 36px; }
