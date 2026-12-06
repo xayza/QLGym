@@ -46,8 +46,13 @@
           <p id="pageSubtitle">Theo dõi nhanh tình hình phòng tập hôm nay.</p>
         </div>
         <div class="top-actions">
+          <div class="global-search">
+            <input id="globalSearch" placeholder="Tìm hội viên: tên, SĐT, mã" autocomplete="off" />
+            <div id="globalSearchResults" class="global-search-results hidden"></div>
+          </div>
           <button id="quickMemberBtn" class="secondary">+ Hội viên</button>
           <button id="quickSubscriptionBtn" class="secondary">+ Đăng ký</button>
+          <button id="quickCheckinBtn" class="secondary">Check-in</button>
           <button id="quickPaymentBtn" class="primary">Thu tiền</button>
           <button id="refreshBtn" class="secondary">Làm mới</button>
         </div>
@@ -68,6 +73,10 @@
             <h3>Khuyến mại đang chạy</h3>
             <div id="activePromotions" class="list"></div>
           </article>
+          <article class="card">
+            <h3>Cần xử lý</h3>
+            <div id="actionList" class="list"></div>
+          </article>
         </div>
       </section>
 
@@ -82,6 +91,8 @@
           <button class="secondary small-btn" data-filter="expired">Hết hạn</button>
           <button class="secondary small-btn" data-filter="locked">Tạm khóa</button>
           <button class="secondary small-btn" data-filter="debt">Còn nợ</button>
+          <button class="secondary small-btn" data-filter="face_pending">Chờ quét mặt</button>
+          <button class="secondary small-btn" data-filter="face_seen">Đã nhận mặt</button>
         </div>
         <div class="card table-card"><table id="membersTable"></table></div>
       </section>
@@ -113,6 +124,13 @@
         <div class="toolbar">
           <input id="checkinSearch" placeholder="Tìm lịch sử theo tên, SĐT, mã" />
           <button id="newCheckinBtn" class="primary">+ Check-in</button>
+        </div>
+        <div class="member-filters" id="checkinFilters">
+          <button class="secondary small-btn active" data-filter="all">Tất cả</button>
+          <button class="secondary small-btn" data-filter="today">Hôm nay</button>
+          <button class="secondary small-btn" data-filter="inside">Đang trong phòng</button>
+          <button class="secondary small-btn" data-filter="face">Quét mặt</button>
+          <button class="secondary small-btn" data-filter="manual">Thủ công</button>
         </div>
         <p id="deviceInfo" class="device-info"></p>
         <article class="card dahahi-card">
