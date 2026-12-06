@@ -57,7 +57,7 @@ function promotionBadge(status) {
 function promotionBenefit(promotion) {
   if (promotion.benefit_type === 'discount_percent') return `Giảm ${promotion.discount_value}%`;
   if (promotion.benefit_type === 'discount_fixed') return `Giảm ${money(promotion.discount_value)}`;
-  return `Tặng gói ${promotion.gift_plan_name || ''} (${promotion.gift_start_mode === 'same_day' ? 'cùng ngày' : 'sau gói chính'})`;
+  return `Tặng thêm ${promotion.bonus_days} ngày cho người mới`;
 }
 
 function table(el, headers, rows) {
@@ -121,7 +121,7 @@ function renderPromotions() {
 
 function renderSubscriptions() {
   table($('#subscriptionsTable'), ['Hội viên', 'Gói', 'Thời gian', 'Buổi', 'Khuyến mại', 'Trạng thái', 'Thao tác'], state.subscriptions.map((s) => `
-    <tr><td><strong>${esc(s.member_name)}</strong><br><small>${esc(s.member_code)}</small></td><td>${esc(s.plan_name)}${s.bonus_from_subscription_id ? '<br><small>Gói tặng</small>' : ''}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
+    <tr><td><strong>${esc(s.member_name)}</strong><br><small>${esc(s.member_code)}</small></td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
     <td><div class="actions"><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button></div></td></tr>`));
 }
 
@@ -213,14 +213,13 @@ function promotionForm(promotion = {}) {
     <label>Loại ưu đãi<select name="benefit_type">
       <option value="discount_percent" ${promotion.benefit_type === 'discount_percent' ? 'selected' : ''}>Giảm theo %</option>
       <option value="discount_fixed" ${promotion.benefit_type === 'discount_fixed' ? 'selected' : ''}>Giảm tiền cố định</option>
-      <option value="gift_plan" ${promotion.benefit_type === 'gift_plan' ? 'selected' : ''}>Tặng thêm gói tập</option>
+      <option value="bonus_days" ${promotion.benefit_type === 'bonus_days' ? 'selected' : ''}>Tặng thêm ngày tập</option>
     </select></label>
     <label>Giá trị giảm (% hoặc VNĐ)<input name="discount_value" type="number" min="0" value="${esc(promotion.discount_value || '')}" /></label>
-    <label>Gói tặng<select name="gift_plan_id"><option value="">Không tặng gói</option>${planOptions(promotion.gift_plan_id || '')}</select></label>
-    <label>Gói tặng bắt đầu<select name="gift_start_mode"><option value="after_main" ${promotion.gift_start_mode !== 'same_day' ? 'selected' : ''}>Sau gói chính</option><option value="same_day" ${promotion.gift_start_mode === 'same_day' ? 'selected' : ''}>Cùng ngày</option></select></label>
+    <label>Số ngày tặng thêm<input name="bonus_days" type="number" min="0" value="${esc(promotion.bonus_days || '')}" /></label>
     <label class="checkbox full"><input name="is_active" type="checkbox" ${promotion.is_active === 0 ? '' : 'checked'} /> Bật chương trình</label>`;
 }
-function normalizePromotion(data) { data.plan_id = data.plan_id === '' ? null : Number(data.plan_id); data.gift_plan_id = data.gift_plan_id === '' ? null : Number(data.gift_plan_id); data.discount_value = Number(data.discount_value || 0); return data; }
+function normalizePromotion(data) { data.plan_id = data.plan_id === '' ? null : Number(data.plan_id); data.discount_value = Number(data.discount_value || 0); data.bonus_days = Number(data.bonus_days || 0); return data; }
 function newPromotion() { openModal('Thêm khuyến mại', promotionForm(), (data) => api('/api/promotions', { method: 'POST', body: JSON.stringify(normalizePromotion(data)) })); }
 function editPromotion(id) { const p = state.promotions.find((x) => x.id === id); openModal('Sửa khuyến mại', promotionForm(p), (data) => api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(normalizePromotion(data)) })); }
 async function deletePromotion(id) { if (!confirm('Xóa chương trình khuyến mại này?')) return; await api(`/api/promotions/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }

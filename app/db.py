@@ -77,10 +77,9 @@ CREATE TABLE IF NOT EXISTS promotions (
     start_date TEXT NOT NULL,
     end_date TEXT NOT NULL,
     plan_id INTEGER REFERENCES plans(id),
-    benefit_type TEXT NOT NULL CHECK (benefit_type IN ('discount_percent', 'discount_fixed', 'gift_plan')),
+    benefit_type TEXT NOT NULL CHECK (benefit_type IN ('discount_percent', 'discount_fixed', 'bonus_days')),
     discount_value INTEGER NOT NULL DEFAULT 0,
-    gift_plan_id INTEGER REFERENCES plans(id),
-    gift_start_mode TEXT NOT NULL CHECK (gift_start_mode IN ('after_main', 'same_day')) DEFAULT 'after_main',
+    bonus_days INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -206,6 +205,39 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
     _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")
+    _add_column_if_missing(conn, "promotions", "bonus_days", "INTEGER NOT NULL DEFAULT 0")
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'promotions'").fetchone()
+    table_sql = row[0] if row else ""
+    if "'bonus_days'" not in table_sql:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.executescript(
+            """
+            CREATE TABLE promotions_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                plan_id INTEGER REFERENCES plans(id),
+                benefit_type TEXT NOT NULL CHECK (benefit_type IN ('discount_percent', 'discount_fixed', 'bonus_days')),
+                discount_value INTEGER NOT NULL DEFAULT 0,
+                bonus_days INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at TEXT
+            );
+            INSERT INTO promotions_new(id, name, start_date, end_date, plan_id, benefit_type, discount_value, bonus_days, is_active, created_at, updated_at, deleted_at)
+            SELECT id, name, start_date, end_date, plan_id,
+                   CASE WHEN benefit_type = 'gift_plan' THEN 'bonus_days' ELSE benefit_type END,
+                   CASE WHEN benefit_type = 'gift_plan' THEN 0 ELSE discount_value END,
+                   CASE WHEN benefit_type = 'gift_plan' THEN COALESCE((SELECT duration_months * 30 FROM plans WHERE plans.id = promotions.gift_plan_id), 0) ELSE bonus_days END,
+                   is_active, created_at, updated_at, deleted_at
+            FROM promotions;
+            DROP TABLE promotions;
+            ALTER TABLE promotions_new RENAME TO promotions;
+            """
+        )
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:

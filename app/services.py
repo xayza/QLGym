@@ -260,10 +260,9 @@ def enrich_promotion(promotion: dict) -> dict:
 def list_promotions(conn: sqlite3.Connection, active_only: bool = False, plan_id: int | None = None) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT pr.*, p.name AS plan_name, gp.name AS gift_plan_name
+        SELECT pr.*, p.name AS plan_name
         FROM promotions pr
         LEFT JOIN plans p ON p.id = pr.plan_id
-        LEFT JOIN plans gp ON gp.id = pr.gift_plan_id
         WHERE pr.deleted_at IS NULL
         ORDER BY pr.start_date DESC, pr.id DESC
         """
@@ -279,10 +278,9 @@ def list_promotions(conn: sqlite3.Connection, active_only: bool = False, plan_id
 def get_promotion(conn: sqlite3.Connection, promotion_id: int) -> dict:
     row = conn.execute(
         """
-        SELECT pr.*, p.name AS plan_name, gp.name AS gift_plan_name
+        SELECT pr.*, p.name AS plan_name
         FROM promotions pr
         LEFT JOIN plans p ON p.id = pr.plan_id
-        LEFT JOIN plans gp ON gp.id = pr.gift_plan_id
         WHERE pr.id = ? AND pr.deleted_at IS NULL
         """,
         (promotion_id,),
@@ -305,25 +303,21 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
     if plan_id is not None:
         get_plan(conn, plan_id)
     benefit_type = str(payload.get("benefit_type", current.get("benefit_type", "discount_percent")))
-    if benefit_type not in {"discount_percent", "discount_fixed", "gift_plan"}:
+    if benefit_type not in {"discount_percent", "discount_fixed", "bonus_days"}:
         raise GymError("Loại khuyến mại không hợp lệ")
     discount_value = int(payload.get("discount_value", current.get("discount_value", 0)) or 0)
-    gift_plan_id = _optional_int(payload.get("gift_plan_id", current.get("gift_plan_id")))
-    gift_start_mode = str(payload.get("gift_start_mode", current.get("gift_start_mode", "after_main")))
-    if gift_start_mode not in {"after_main", "same_day"}:
-        raise GymError("Cách bắt đầu gói tặng không hợp lệ")
+    bonus_days = int(payload.get("bonus_days", current.get("bonus_days", 0)) or 0)
     if benefit_type == "discount_percent":
         if discount_value < 1 or discount_value > 100:
             raise GymError("Giảm theo phần trăm phải từ 1 đến 100")
-        gift_plan_id = None
+        bonus_days = 0
     elif benefit_type == "discount_fixed":
         if discount_value <= 0:
             raise GymError("Số tiền giảm phải lớn hơn 0")
-        gift_plan_id = None
+        bonus_days = 0
     else:
-        if gift_plan_id is None:
-            raise GymError("Khuyến mại tặng gói cần chọn gói tặng")
-        get_plan(conn, gift_plan_id)
+        if bonus_days <= 0:
+            raise GymError("Số ngày tặng thêm phải lớn hơn 0")
         discount_value = 0
     return {
         "name": name,
@@ -332,8 +326,7 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
         "plan_id": plan_id,
         "benefit_type": benefit_type,
         "discount_value": discount_value,
-        "gift_plan_id": gift_plan_id,
-        "gift_start_mode": gift_start_mode,
+        "bonus_days": bonus_days,
         "is_active": 1 if payload.get("is_active", current.get("is_active", 1)) else 0,
     }
 
@@ -342,10 +335,10 @@ def create_promotion(conn: sqlite3.Connection, payload: dict) -> dict:
     data = validate_promotion_payload(conn, payload)
     cur = conn.execute(
         """
-        INSERT INTO promotions(name, start_date, end_date, plan_id, benefit_type, discount_value, gift_plan_id, gift_start_mode, is_active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO promotions(name, start_date, end_date, plan_id, benefit_type, discount_value, bonus_days, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["gift_plan_id"], data["gift_start_mode"], data["is_active"]),
+        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["is_active"]),
     )
     conn.commit()
     return get_promotion(conn, int(cur.lastrowid))
@@ -357,10 +350,10 @@ def update_promotion(conn: sqlite3.Connection, promotion_id: int, payload: dict)
     conn.execute(
         """
         UPDATE promotions SET name = ?, start_date = ?, end_date = ?, plan_id = ?, benefit_type = ?,
-            discount_value = ?, gift_plan_id = ?, gift_start_mode = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+            discount_value = ?, bonus_days = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
         """,
-        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["gift_plan_id"], data["gift_start_mode"], data["is_active"], promotion_id),
+        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["is_active"], promotion_id),
     )
     conn.commit()
     return get_promotion(conn, promotion_id)
@@ -386,7 +379,7 @@ def promotion_discount(promotion: dict | None, price_vnd: int) -> int:
     return 0
 
 
-def validate_promotion_for_subscription(conn: sqlite3.Connection, promotion_id: object, plan_id: int) -> dict | None:
+def validate_promotion_for_subscription(conn: sqlite3.Connection, promotion_id: object, plan_id: int, member_id: int) -> dict | None:
     if promotion_id in (None, ""):
         return None
     promotion = get_promotion(conn, int(promotion_id))
@@ -394,6 +387,10 @@ def validate_promotion_for_subscription(conn: sqlite3.Connection, promotion_id: 
         raise GymError("Khuyến mại không còn hiệu lực")
     if promotion["plan_id"] is not None and int(promotion["plan_id"]) != plan_id:
         raise GymError("Khuyến mại không áp dụng cho gói này")
+    if promotion["benefit_type"] == "bonus_days":
+        previous = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE member_id = ?", (member_id,)).fetchone()["total"]
+        if int(previous) > 0:
+            raise GymError("Khuyến mại tặng ngày chỉ áp dụng cho người mới đăng ký")
     return promotion
 
 
@@ -455,9 +452,11 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
     plan = get_plan(conn, plan_id)
     if not plan["is_active"]:
         raise GymError("Gói tập đang ngừng bán")
-    promotion = validate_promotion_for_subscription(conn, payload.get("promotion_id"), plan_id)
+    promotion = validate_promotion_for_subscription(conn, payload.get("promotion_id"), plan_id, member_id)
     start = parse_date(payload.get("start_date"))
     end = subscription_end(start, int(plan["duration_months"]))
+    if promotion and promotion["benefit_type"] == "bonus_days":
+        end += timedelta(days=int(promotion["bonus_days"]))
     cur = conn.execute(
         """
         INSERT INTO subscriptions(member_id, plan_id, promotion_id, start_date, end_date, sessions_total, renewed_from_id)
@@ -475,24 +474,6 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
         """,
         (member_id, subscription_id, promotion["id"] if promotion else None, int(plan["price_vnd"]), discount, invoice_status, f"Khuyến mại: {promotion['name']}" if promotion else ""),
     )
-    if promotion and promotion["benefit_type"] == "gift_plan":
-        gift_plan = get_plan(conn, int(promotion["gift_plan_id"]))
-        gift_start = end + timedelta(days=1) if promotion["gift_start_mode"] == "after_main" else start
-        gift_end = subscription_end(gift_start, int(gift_plan["duration_months"]))
-        gift_cur = conn.execute(
-            """
-            INSERT INTO subscriptions(member_id, plan_id, promotion_id, bonus_from_subscription_id, start_date, end_date, sessions_total)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (member_id, gift_plan["id"], promotion["id"], subscription_id, gift_start.isoformat(), gift_end.isoformat(), gift_plan["session_limit"]),
-        )
-        conn.execute(
-            """
-            INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, paid_vnd, status, note)
-            VALUES (?, ?, ?, 0, 0, 0, 'paid', ?)
-            """,
-            (member_id, int(gift_cur.lastrowid), promotion["id"], f"Gói tặng khuyến mại: {promotion['name']}"),
-        )
     conn.commit()
     return get_subscription(conn, subscription_id)
 
