@@ -25,14 +25,14 @@
     <aside class="sidebar">
       <div><div class="brand-logo sidebar-logo" role="img" aria-label="Club Gym Bắc Cường"></div><small>Quản lý phòng gym</small></div>
       <nav>
-        <button data-page="kiosk" class="nav active">Điểm danh tự động</button>
-        <button data-page="dashboard" class="nav">Tổng quan</button>
-        <button data-page="members" class="nav">Hội viên</button>
-        <button data-page="plans" class="nav">Gói tập</button>
-        <button data-page="promotions" class="nav">Khuyến mại</button>
-        <button data-page="subscriptions" class="nav">Đăng ký gói</button>
-        <button data-page="payments" class="nav">Thanh toán</button>
-        <button data-page="checkins" class="nav">Điểm danh</button>
+        <button data-page="kiosk" class="nav active"><span>Quét mặt</span><small>Tự động</small></button>
+        <button data-page="dashboard" class="nav"><span>Tổng quan</span><small>Hôm nay</small></button>
+        <button data-page="members" class="nav"><span>Hội viên</span><small>Hồ sơ</small></button>
+        <button data-page="plans" class="nav"><span>Gói tập</span><small>Giá & hạn</small></button>
+        <button data-page="promotions" class="nav"><span>Khuyến mại</span><small>Ưu đãi</small></button>
+        <button data-page="subscriptions" class="nav"><span>Đăng ký gói</span><small>Gia hạn</small></button>
+        <button data-page="payments" class="nav"><span>Thanh toán</span><small>Công nợ</small></button>
+        <button data-page="checkins" class="nav"><span>Lịch sử ra vào</span><small>Tra cứu</small></button>
       </nav>
       <div class="sidebar-foot">
         <div id="userInfo"></div>
@@ -46,7 +46,12 @@
           <h2 id="pageTitle">Điểm danh tự động</h2>
           <p id="pageSubtitle">Hội viên đến quét mặt là xong, màn hình hiện đúng người và thông tin.</p>
         </div>
-        <button id="refreshBtn" class="secondary">Làm mới</button>
+        <div class="top-actions">
+          <button id="quickMemberBtn" class="secondary">+ Hội viên</button>
+          <button id="quickSubscriptionBtn" class="secondary">+ Đăng ký</button>
+          <button id="quickPaymentBtn" class="primary">Thu tiền</button>
+          <button id="refreshBtn" class="secondary">Làm mới</button>
+        </div>
       </header>
 
       <section id="kioskPage" class="page">
@@ -56,6 +61,7 @@
             <div id="kioskClock" class="kiosk-clock"></div>
             <h3>Mời quét mặt</h3>
             <p>Hệ thống tự check-in/check-out và hiện đúng hội viên vừa quét.</p>
+            <div class="kiosk-chips"><span>Sẵn sàng nhận quét</span><span>Tự vào / ra</span><span>Hiện đúng người</span></div>
             <form id="faceScanForm">
               <input id="faceIdentifier" class="scan-input" placeholder="Máy quét gửi mã tại đây, hoặc nhập mã/SĐT rồi Enter" autocomplete="off" />
             </form>
