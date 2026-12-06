@@ -417,6 +417,33 @@ class ServiceTest(unittest.TestCase):
         detail = services.member_detail(self.conn, first["id"])
         self.assertEqual(detail["measurements"][0]["bmi"], 22.9)
 
+    def test_audit_fixes(self) -> None:
+        plan = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 6})
+        self.assertEqual(plan["name"], "6 tháng")
+        with self.assertRaises(services.GymError):
+            services.create_plan(self.conn, {"price_vnd": 350000, "duration_months": 6})
+        member = services.create_member(self.conn, {"full_name": "Kiểm Tra", "phone": "0900000060"})
+        trainer = services.create_trainer(self.conn, {"full_name": "PT Kiểm Tra"})
+        with self.assertRaises(services.GymError):
+            services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": "2999-01-01 10:00"})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        product = services.create_product(self.conn, {"name": "Nước", "price_vnd": 10000, "stock": 3})
+        services.create_sale(self.conn, {"product_id": product["id"], "quantity": 1})
+        dashboard = services.dashboard(self.conn)
+        self.assertGreaterEqual(dashboard["revenue_today_vnd"], 10000)
+        self.conn.execute("UPDATE products SET is_active = 0 WHERE id = ?", (product["id"],))
+        self.conn.commit()
+        with self.assertRaises(services.GymError):
+            services.create_sale(self.conn, {"product_id": product["id"], "quantity": 1})
+        with self.assertRaises(services.GymError):
+            services.add_measurement(self.conn, member["id"], {"weight_kg": -5})
+        locked = services.create_member(self.conn, {"full_name": "Khóa Thử", "phone": "0900000061", "is_locked": True})
+        with self.assertRaises(services.GymError):
+            services.start_trial(self.conn, locked["id"], 1)
+        session = services.create_class_session(self.conn, {"title": "Lớp qua rồi", "starts_at": "2020-01-01 08:00", "capacity": 5})
+        with self.assertRaises(services.GymError):
+            services.book_class(self.conn, session["id"], member["id"])
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

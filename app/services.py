@@ -240,6 +240,8 @@ def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
 
 def start_trial(conn: sqlite3.Connection, member_id: int, days: int = 1) -> dict:
     member = get_member(conn, member_id)
+    if member["is_locked"]:
+        raise GymError("Hội viên đang bị tạm khóa, không cho tập thử được")
     if days < 1 or days > 30:
         raise GymError("Số ngày tập thử phải từ 1 đến 30")
     if active_subscription(conn, member_id) is not None:
@@ -429,6 +431,12 @@ def create_plan(conn: sqlite3.Connection, payload: dict) -> dict:
     if price < 0 or months <= 0:
         raise GymError("Gói tập cần giá hợp lệ và thời hạn lớn hơn 0")
     name = name or f"{months} tháng"
+    duplicate = conn.execute(
+        "SELECT id FROM plans WHERE deleted_at IS NULL AND duration_months = ? AND COALESCE(session_limit, -1) = COALESCE(?, -1) LIMIT 1",
+        (months, sessions),
+    ).fetchone()
+    if duplicate:
+        raise GymError("Đã có gói cùng thời hạn và số buổi, hãy sửa gói cũ thay vì tạo trùng")
     cur = conn.execute(
         """
         INSERT INTO plans(name, price_vnd, duration_months, session_limit, description, is_active)
@@ -457,6 +465,12 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict) -> dict:
     if price < 0 or months <= 0:
         raise GymError("Gói tập cần giá hợp lệ và thời hạn lớn hơn 0")
     name = name or f"{months} tháng"
+    duplicate = conn.execute(
+        "SELECT id FROM plans WHERE deleted_at IS NULL AND duration_months = ? AND COALESCE(session_limit, -1) = COALESCE(?, -1) AND id != ? LIMIT 1",
+        (months, sessions, plan_id),
+    ).fetchone()
+    if duplicate:
+        raise GymError("Đã có gói khác cùng thời hạn và số buổi")
     conn.execute(
         """
         UPDATE plans SET name = ?, price_vnd = ?, duration_months = ?, session_limit = ?,
@@ -1782,10 +1796,19 @@ def create_pt_session(conn: sqlite3.Connection, payload: dict, user_id: int | No
     trainer = conn.execute("SELECT * FROM trainers WHERE id = ? AND deleted_at IS NULL", (trainer_id,)).fetchone()
     if trainer is None:
         raise GymError("Không tìm thấy PT")
-    get_member(conn, member_id)
+    member = get_member(conn, member_id)
     scheduled_at = str(payload.get("scheduled_at", "")).strip()
     if not scheduled_at:
         raise GymError("Buổi PT cần thời gian")
+    session_day = parse_date(scheduled_at[:10])
+    if member["is_locked"]:
+        raise GymError("Hội viên đang bị tạm khóa")
+    covering = conn.execute(
+        "SELECT id FROM subscriptions WHERE member_id = ? AND status = 'active' AND start_date <= ? AND end_date >= ? LIMIT 1",
+        (member_id, session_day.isoformat(), session_day.isoformat()),
+    ).fetchone()
+    if covering is None and not (member.get("trial_until") and member["trial_until"] >= session_day.isoformat()):
+        raise GymError(subscription_block_reason(conn, member_id, session_day))
     overlap = conn.execute(
         """
         SELECT id FROM pt_sessions
@@ -1914,12 +1937,18 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     year_prefix = today().strftime("%Y")
     revenue_today = conn.execute(
         "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE date(paid_at) = ?", (day,)
+    ).fetchone()["total"] + conn.execute(
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE date(created_at) = ?", (day,)
     ).fetchone()["total"]
     revenue_month = conn.execute(
         "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE strftime('%Y-%m', paid_at) = ?", (month_prefix,)
+    ).fetchone()["total"] + conn.execute(
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE strftime('%Y-%m', created_at) = ?", (month_prefix,)
     ).fetchone()["total"]
     revenue_year = conn.execute(
         "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE strftime('%Y', paid_at) = ?", (year_prefix,)
+    ).fetchone()["total"] + conn.execute(
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE strftime('%Y', created_at) = ?", (year_prefix,)
     ).fetchone()["total"]
     checkins_today = conn.execute(
         "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at) = ? AND result = 'accepted'", (day,)
@@ -2091,7 +2120,7 @@ def book_class(conn: sqlite3.Connection, session_id: int, member_id: int) -> dic
     member = get_member(conn, member_id)
     if member["is_locked"]:
         raise GymError("Hội viên đang bị tạm khóa")
-    if str(session["starts_at"])[:10] < today().isoformat():
+    if str(session["starts_at"])[:16] < datetime.now().strftime("%Y-%m-%d %H:%M"):
         raise GymError("Lớp học đã qua, không đặt chỗ được")
     if active_subscription(conn, member_id) is None and member["status"] != "trial":
         raise GymError(subscription_block_reason(conn, member_id))
@@ -2181,6 +2210,8 @@ def delete_product(conn: sqlite3.Connection, product_id: int) -> dict:
 
 def create_sale(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
     product = get_product(conn, int(payload.get("product_id") or 0))
+    if not product["is_active"]:
+        raise GymError("Sản phẩm đang ngừng bán")
     quantity = int(payload.get("quantity") or 1)
     method = str(payload.get("method", "cash"))
     if quantity < 1:
@@ -2222,6 +2253,9 @@ def add_measurement(conn: sqlite3.Connection, member_id: int, payload: dict) -> 
     body_fat = payload.get("body_fat_percent")
     if weight in ("", None) and height in ("", None) and body_fat in ("", None):
         raise GymError("Cần nhập ít nhất một chỉ số")
+    for value in (weight, height, body_fat):
+        if value not in ("", None) and float(value) <= 0:
+            raise GymError("Chỉ số cơ thể phải lớn hơn 0")
     cur = conn.execute(
         "INSERT INTO member_measurements(member_id, measured_on, weight_kg, height_cm, body_fat_percent, note) VALUES (?, ?, ?, ?, ?, ?)",
         (member_id, measured_on, float(weight) if weight not in ("", None) else None, float(height) if height not in ("", None) else None, float(body_fat) if body_fat not in ("", None) else None, str(payload.get("note", "")).strip()),
