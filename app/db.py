@@ -177,10 +177,17 @@ CREATE TABLE IF NOT EXISTS face_events (
     device_id INTEGER REFERENCES face_devices(id),
     member_id INTEGER REFERENCES members(id),
     external_member_id TEXT NOT NULL DEFAULT '',
+    external_event_id TEXT NOT NULL DEFAULT '',
     match_score REAL,
     result TEXT NOT NULL DEFAULT '',
     occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     raw_payload TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 """
 
@@ -206,6 +213,16 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
     _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "promotions", "bonus_days", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "face_events", "external_event_id", "TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'promotions'").fetchone()
     table_sql = row[0] if row else ""
     if "'bonus_days'" not in table_sql:

@@ -106,6 +106,45 @@ class ServiceTest(unittest.TestCase):
                 {"member_id": new_member["id"], "plan_id": main_plan["id"], "promotion_id": bonus["id"]},
             )
 
+    def test_dahahi_import_settings_and_member_face(self) -> None:
+        member = services.create_member(
+            self.conn,
+            {"full_name": "Hội Viên DAHAHI", "phone": "0900000006", "face_external_id": "DAH-001"},
+        )
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "start_date": "2026-12-01"})
+        settings = services.update_dahahi_settings(
+            self.conn,
+            {
+                "enabled": True,
+                "domain": "https://dahahi.example",
+                "app_key": "app",
+                "secret_key": "secret",
+                "device_code": "DEV1",
+                "poll_minutes": 5,
+            },
+        )
+        self.assertTrue(settings["secret_set"])
+        self.assertEqual(settings["secret_key"], "")
+        result = services.import_dahahi_records(
+            self.conn,
+            [
+                {"attenId": "A1", "personcode": "DAH-001", "attenTime": "2026-12-06 08:00:00", "attenImage": "https://example.com/face.jpg"},
+                {"attenId": "A2", "personcode": "DAH-001", "attenTime": "2026-12-06 09:00:00"},
+                {"attenId": "A1", "personcode": "DAH-001", "attenTime": "2026-12-06 08:00:00"},
+            ],
+            "DEV1",
+        )
+        self.assertEqual(result["checkin"], 1)
+        self.assertEqual(result["checkout"], 1)
+        self.assertEqual(result["skipped"], 1)
+        updated = services.get_member(self.conn, member["id"])
+        self.assertEqual(updated["avatar_path"], "https://example.com/face.jpg")
+        self.assertIn("days_remaining", updated["active_subscription"])
+        checkins = services.list_checkins(self.conn)
+        self.assertEqual(checkins[0]["member_avatar"], "https://example.com/face.jpg")
+        self.assertEqual(checkins[0]["checkout_at"], "2026-12-06 09:00:00")
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

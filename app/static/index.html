@@ -76,6 +76,13 @@
           <input id="memberSearch" placeholder="Tìm theo tên, SĐT, mã hội viên" />
           <button id="newMemberBtn" class="primary">+ Hội viên</button>
         </div>
+        <div class="member-filters" id="memberFilters">
+          <button class="secondary small-btn active" data-filter="all">Tất cả</button>
+          <button class="secondary small-btn" data-filter="active">Đang tập</button>
+          <button class="secondary small-btn" data-filter="expired">Hết hạn</button>
+          <button class="secondary small-btn" data-filter="locked">Tạm khóa</button>
+          <button class="secondary small-btn" data-filter="debt">Còn nợ</button>
+        </div>
         <div class="card table-card"><table id="membersTable"></table></div>
       </section>
 
@@ -108,6 +115,26 @@
           <button id="newCheckinBtn" class="primary">+ Check-in</button>
         </div>
         <p id="deviceInfo" class="device-info"></p>
+        <article class="card dahahi-card">
+          <div>
+            <h3>Kết nối máy quét mặt DAHAHI</h3>
+            <p>Nhập website DAHAHI, API Secret Key và mã thiết bị. Mã chấm công trên DAHAHI phải trùng mã hội viên, hoặc điền vào ô “Mã trên máy quét mặt” của hội viên.</p>
+          </div>
+          <form id="dahahiForm" class="dahahi-form">
+            <label>Website DAHAHI<input name="domain" placeholder="https://..." /></label>
+            <label>API URL (nếu hãng cấp riêng)<input name="api_url" placeholder="Để trống nếu dùng website" /></label>
+            <label>App key<input name="app_key" /></label>
+            <label>API Secret Key<input name="secret_key" type="password" placeholder="Đã lưu thì để trống" /></label>
+            <label>Mã thiết bị<input name="device_code" /></label>
+            <label>Đồng bộ mỗi (phút)<input name="poll_minutes" type="number" min="1" /></label>
+            <label class="checkbox"><input name="enabled" type="checkbox" /> Tự đồng bộ DAHAHI</label>
+            <div class="actions">
+              <button class="primary" type="submit">Lưu kết nối</button>
+              <button class="secondary" id="dahahiSyncBtn" type="button">Đồng bộ ngay</button>
+            </div>
+            <p id="dahahiStatus" class="device-info"></p>
+          </form>
+        </article>
         <div class="card table-card"><table id="checkinsTable"></table></div>
       </section>
     </main>

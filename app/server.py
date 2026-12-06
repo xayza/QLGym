@@ -7,6 +7,9 @@ import os
 import socket
 import re
 import secrets
+import threading
+import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -161,6 +164,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
             elif path == "/api/face-events":
                 result = services.list_face_events(conn)
+            elif path == "/api/settings/dahahi":
+                result = services.get_dahahi_settings(conn)
             elif path == "/api/device-info":
                 port = self.server.server_address[1]
                 result = {
@@ -212,6 +217,16 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.check_out(conn, int(checkout_match.group(1)))
         if path == "/api/face-events" and method == "POST":
             return services.face_scan(conn, payload)
+        if path == "/api/settings/dahahi" and method == "PUT":
+            return services.update_dahahi_settings(conn, payload)
+        if path == "/api/dahahi/sync" and method == "POST":
+            return services.sync_dahahi(conn)
+        if path == "/api/dahahi/import" and method == "POST":
+            records = payload.get("records", [])
+            if not isinstance(records, list):
+                raise services.GymError("Dữ liệu DAHAHI phải là danh sách")
+            settings = services.get_dahahi_settings(conn)
+            return services.import_dahahi_records(conn, records, settings["device_code"])
         raise services.GymError("Không tìm thấy API")
 
     def serve_static(self, path: str) -> None:
@@ -236,8 +251,29 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def dahahi_poll_loop() -> None:
+    while True:
+        try:
+            with init_db() as conn:
+                settings = services.get_dahahi_settings(conn)
+                if settings["enabled"] and (settings["domain"] or settings["api_url"]):
+                    last_sync = settings["last_sync_at"]
+                    due = True
+                    if last_sync:
+                        try:
+                            due = datetime.strptime(last_sync[:19], "%Y-%m-%d %H:%M:%S") + timedelta(minutes=int(settings["poll_minutes"])) <= datetime.now()
+                        except ValueError:
+                            due = True
+                    if due:
+                        services.sync_dahahi(conn)
+        except Exception:
+            pass
+        time.sleep(30)
+
+
 def run(host: str = "127.0.0.1", port: int = 8765) -> None:
     init_db().close()
+    threading.Thread(target=dahahi_poll_loop, daemon=True).start()
     server = ThreadingHTTPServer((host, port), QLGymHandler)
     print(f"QLGym đang chạy tại http://127.0.0.1:{port}")
     print(f"Máy quét mặt trong LAN gọi webhook tới http://<IP-may-tinh>:{port}/api/face-events")

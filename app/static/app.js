@@ -11,6 +11,8 @@ const state = {
   checkins: [],
   faceEvents: [],
   deviceInfo: null,
+  dahahiSettings: null,
+  memberFilter: 'all',
   lastFaceEventId: null,
   scanToastTimer: null,
 };
@@ -69,8 +71,23 @@ function table(el, headers, rows) {
   el.innerHTML = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${headers.length}">Chưa có dữ liệu</td></tr>`}</tbody>`;
 }
 
+function avatarHtml(name, avatar, cls = 'member-avatar') {
+  return `<span class="${cls}">${avatar ? `<img src="${esc(avatar)}" alt="" />` : esc(initials(name || '?'))}</span>`;
+}
+
+function memberCell(name, code, avatar, extra = '') {
+  return `<div class="member-cell">${avatarHtml(name, avatar)}<div><strong>${esc(name || '')}</strong><br><small>${esc(code || '')}${extra ? ` · ${esc(extra)}` : ''}</small></div></div>`;
+}
+
+function memberRemaining(member) {
+  const sub = member.active_subscription;
+  if (!sub) return 'Chưa có gói';
+  if (sub.sessions_total) return `${sub.sessions_remaining}/${sub.sessions_total} buổi`;
+  return `${sub.days_remaining}/${sub.total_days} ngày`;
+}
+
 async function loadAll() {
-  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo] = await Promise.all([
+  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings] = await Promise.all([
     api(`/api/members?q=${encodeURIComponent($('#memberSearch')?.value || '')}`),
     api('/api/plans'),
     api('/api/promotions'),
@@ -80,8 +97,9 @@ async function loadAll() {
     api(`/api/checkins?q=${encodeURIComponent($('#checkinSearch')?.value || '')}`),
     api('/api/face-events'),
     api('/api/device-info'),
+    api('/api/settings/dahahi'),
   ]);
-  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo });
+  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings });
   if (state.lastFaceEventId === null) state.lastFaceEventId = faceEvents[0]?.id || 0;
   renderAll();
 }
@@ -99,18 +117,27 @@ async function renderDashboard() {
     ['Tạm khóa', data.locked_members],
   ];
   $('#statGrid').innerHTML = stats.map(([label, value]) => `<article class="stat"><span>${label}</span><strong>${value}</strong></article>`).join('');
-  $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item"><div><strong>${esc(item.member_name)}</strong><br><small>${esc(item.member_code)} · ${esc(item.plan_name)}</small></div><span>${esc(item.end_date)}</span></div>`).join('') : '<p>Không có gói sắp hết hạn trong 7 ngày.</p>';
+  $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, item.plan_name)}<span>${esc(item.end_date)}</span></div>`).join('') : '<p>Không có gói sắp hết hạn trong 7 ngày.</p>';
   $('#popularPlans').innerHTML = data.popular_plans.length ? data.popular_plans.map((item) => `<div class="list-item"><strong>${esc(item.name)}</strong><span>${item.total} lượt đăng ký</span></div>`).join('') : '<p>Chưa có gói tập.</p>';
   $('#activePromotions').innerHTML = data.active_promotions.length ? data.active_promotions.map((item) => `<div class="list-item"><div><strong>${esc(item.name)}</strong><br><small>${esc(item.start_date)} → ${esc(item.end_date)}</small></div><span>${esc(promotionBenefit(item))}</span></div>`).join('') : '<p>Không có khuyến mại đang chạy.</p>';
 }
 
 function renderMembers() {
-  table($('#membersTable'), ['Hội viên', 'Liên hệ', 'Trạng thái', 'Gói hiện tại', 'Thao tác'], state.members.map((m) => `
+  const members = state.members.filter((m) => {
+    if (state.memberFilter === 'debt') return Number(m.debt_vnd || 0) > 0;
+    if (state.memberFilter === 'all') return true;
+    return m.status === state.memberFilter;
+  });
+  table($('#membersTable'), ['Hội viên', 'Điện thoại', 'Dịch vụ', 'Còn lại', 'Ngày bắt đầu', 'Hết hạn', 'Công nợ', 'Trạng thái', 'Thao tác'], members.map((m) => `
     <tr>
-      <td><strong>${esc(m.full_name)}</strong><br><small>${esc(m.code)}</small></td>
-      <td>${esc(m.phone)}<br><small>${esc(m.email || '')}${m.face_external_id ? ` · Mặt: ${esc(m.face_external_id)}` : ''}</small></td>
+      <td>${memberCell(m.full_name, m.code, m.avatar_path, m.face_external_id ? `Mặt: ${m.face_external_id}` : '')}</td>
+      <td>${esc(m.phone)}<br><small>${esc(m.email || '')}</small></td>
+      <td>${m.active_subscription ? esc(m.active_subscription.plan_name) : 'Chưa có gói'}</td>
+      <td>${esc(memberRemaining(m))}</td>
+      <td>${esc(m.active_subscription?.start_date || '')}</td>
+      <td>${esc(m.active_subscription?.end_date || '')}</td>
+      <td>${money(m.debt_vnd || 0)}</td>
       <td>${badge(m.status)}</td>
-      <td>${m.active_subscription ? `${esc(m.active_subscription.plan_name)}<br><small>đến ${esc(m.active_subscription.end_date)}</small>` : 'Chưa có gói hợp lệ'}</td>
       <td><div class="actions"><button class="secondary small-btn" onclick="editMember(${m.id})">Sửa</button><button class="danger small-btn" onclick="deleteMember(${m.id})">Xóa</button></div></td>
     </tr>`));
 }
@@ -129,20 +156,20 @@ function renderPromotions() {
 
 function renderSubscriptions() {
   table($('#subscriptionsTable'), ['Hội viên', 'Gói', 'Thời gian', 'Buổi', 'Khuyến mại', 'Trạng thái', 'Thao tác'], state.subscriptions.map((s) => `
-    <tr><td><strong>${esc(s.member_name)}</strong><br><small>${esc(s.member_code)}</small></td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
+    <tr><td>${memberCell(s.member_name, s.member_code, s.member_avatar)}</td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
     <td><div class="actions"><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button></div></td></tr>`));
 }
 
 function renderPayments() {
   table($('#invoicesTable'), ['Hội viên', 'Gói', 'Tổng', 'Giảm', 'Đã thu', 'Công nợ', 'Trạng thái'], state.invoices.map((i) => `
-    <tr><td><strong>${esc(i.member_name)}</strong><br><small>${esc(i.member_code)}</small></td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}</td><td>${badge(i.status)}</td></tr>`));
+    <tr><td>${memberCell(i.member_name, i.member_code, i.member_avatar)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}</td><td>${badge(i.status)}</td></tr>`));
   table($('#paymentsTable'), ['Hội viên', 'Số tiền', 'Phương thức', 'Thời gian'], state.payments.map((p) => `
-    <tr><td><strong>${esc(p.member_name)}</strong><br><small>${esc(p.member_code)}</small></td><td>${money(p.amount_vnd)}</td><td>${p.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}</td><td>${esc(p.paid_at)}</td></tr>`));
+    <tr><td>${memberCell(p.member_name, p.member_code, p.member_avatar)}</td><td>${money(p.amount_vnd)}</td><td>${p.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}</td><td>${esc(p.paid_at)}</td></tr>`));
 }
 
 function renderCheckins() {
   table($('#checkinsTable'), ['Hội viên', 'Gói', 'Vào', 'Ra', 'Nguồn', 'Thao tác'], state.checkins.map((c) => `
-    <tr><td><strong>${esc(c.member_name)}</strong><br><small>${esc(c.member_code)}</small></td><td>${esc(c.plan_name || '')}</td><td>${esc(c.checkin_at)}</td><td>${esc(c.checkout_at || 'Đang trong phòng')}</td><td>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</td>
+    <tr><td>${memberCell(c.member_name, c.member_code, c.member_avatar)}</td><td>${esc(c.plan_name || '')}</td><td>${esc(c.checkin_at)}</td><td>${esc(c.checkout_at || 'Đang trong phòng')}</td><td>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</td>
     <td>${c.checkout_at ? '' : `<button class="secondary small-btn" onclick="checkout(${c.id})">Check-out</button>`}</td></tr>`));
 }
 
@@ -186,6 +213,19 @@ function renderKiosk() {
     const url = state.deviceInfo?.webhook_urls?.[0] || '';
     info.textContent = url ? `Máy quét cùng LAN gửi về: ${url}` : '';
   }
+  const form = $('#dahahiForm');
+  const settings = state.dahahiSettings;
+  if (form && settings) {
+    form.elements.domain.value = settings.domain || '';
+    form.elements.api_url.value = settings.api_url || '';
+    form.elements.app_key.value = settings.app_key || '';
+    form.elements.secret_key.value = '';
+    form.elements.secret_key.placeholder = settings.secret_set ? 'Đã lưu Secret Key, để trống nếu không đổi' : 'Nhập API Secret Key';
+    form.elements.device_code.value = settings.device_code || '';
+    form.elements.poll_minutes.value = settings.poll_minutes || 10;
+    form.elements.enabled.checked = Boolean(settings.enabled);
+    $('#dahahiStatus').textContent = settings.last_status || (settings.last_sync_at ? `Đồng bộ gần nhất: ${settings.last_sync_at}` : 'Chưa đồng bộ DAHAHI.');
+  }
 }
 
 function renderAll() {
@@ -212,6 +252,16 @@ function openModal(title, fieldsHtml, onSubmit) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form).entries());
     document.querySelectorAll('#modalForm input[type="checkbox"]').forEach((input) => { data[input.name] = input.checked; });
+    const avatarFile = form.elements.avatar_file?.files?.[0];
+    delete data.avatar_file;
+    if (avatarFile) {
+      data.avatar_path = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(avatarFile);
+      });
+    }
     try { await onSubmit(data); closeModal(); await loadAll(); toast('Đã lưu'); }
     catch (error) { toast(error.message, true); }
   };
@@ -231,11 +281,25 @@ function memberForm(member = {}) {
     <label>Email<input name="email" value="${esc(member.email || '')}" /></label>
     <label>Giới tính<input name="gender" value="${esc(member.gender || '')}" placeholder="Nam/Nữ" /></label>
     <label>Ngày sinh<input name="birth_date" type="date" value="${esc(member.birth_date || '')}" /></label>
-    <label>Ảnh đại diện (đường dẫn)<input name="avatar_path" value="${esc(member.avatar_path || '')}" /></label>
+    <div class="avatar-field full">
+      ${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}
+      <label>Ảnh mặt hội viên<input name="avatar_file" type="file" accept="image/*" capture="user" onchange="previewAvatar(this)" /><small>Ảnh hiện ở danh sách hội viên và thông báo khi quét mặt.</small></label>
+      <input name="avatar_path" type="hidden" value="${esc(member.avatar_path || '')}" />
+    </div>
     <label>Mã trên máy quét mặt<input name="face_external_id" value="${esc(member.face_external_id || '')}" placeholder="Để trống nếu dùng mã hội viên" /></label>
     <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
     <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${member.is_locked ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
+}
+function previewAvatar(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const avatar = input.closest('.avatar-field')?.querySelector('.member-avatar');
+    if (avatar) avatar.innerHTML = `<img src="${reader.result}" alt="" />`;
+  };
+  reader.readAsDataURL(file);
 }
 function newMember() { openModal('Thêm hội viên', memberForm(), (data) => api('/api/members', { method: 'POST', body: JSON.stringify(data) })); }
 function editMember(id) { const m = state.members.find((x) => x.id === id); openModal('Sửa hội viên', memberForm(m), (data) => api(`/api/members/${id}`, { method: 'PUT', body: JSON.stringify(data) })); }
@@ -315,6 +379,30 @@ $('#logoutBtn').addEventListener('click', logout);
 $('#modalClose').addEventListener('click', closeModal);
 $('#modal').addEventListener('click', (event) => { if (event.target.id === 'modal') closeModal(); });
 $('#memberSearch').addEventListener('input', () => loadAll().catch((e) => toast(e.message, true)));
+document.querySelectorAll('#memberFilters button').forEach((btn) => btn.addEventListener('click', () => {
+  state.memberFilter = btn.dataset.filter;
+  document.querySelectorAll('#memberFilters button').forEach((item) => item.classList.toggle('active', item === btn));
+  renderMembers();
+}));
+$('#dahahiForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = Object.fromEntries(new FormData(form).entries());
+  data.enabled = form.elements.enabled.checked;
+  data.poll_minutes = Number(data.poll_minutes || 10);
+  try {
+    state.dahahiSettings = await api('/api/settings/dahahi', { method: 'PUT', body: JSON.stringify(data) });
+    renderKiosk();
+    toast('Đã lưu kết nối DAHAHI');
+  } catch (error) { toast(error.message, true); }
+});
+$('#dahahiSyncBtn').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/dahahi/sync', { method: 'POST', body: '{}' });
+    await loadAll();
+    toast(result.status || 'Đã đồng bộ DAHAHI');
+  } catch (error) { toast(error.message, true); }
+});
 $('#checkinSearch').addEventListener('input', () => loadAll().catch((e) => toast(e.message, true)));
 $('#newMemberBtn').addEventListener('click', newMember);
 $('#newPlanBtn').addEventListener('click', newPlan);

@@ -3,6 +3,9 @@ from __future__ import annotations
 import calendar
 import json
 import sqlite3
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta
 
 from .db import verify_password
@@ -126,7 +129,22 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     data = dict(member)
     data["status"] = member_status(conn, member)
     active = active_subscription(conn, int(member["id"]))
+    if active:
+        start_day = parse_date(active["start_date"])
+        end_day = parse_date(active["end_date"])
+        active["total_days"] = max((end_day - start_day).days + 1, 0)
+        active["days_remaining"] = max((end_day - today()).days + 1, 0)
+        if active.get("sessions_total") is not None:
+            active["sessions_remaining"] = max(int(active["sessions_total"]) - int(active["sessions_used"]), 0)
     data["active_subscription"] = active
+    debt_row = conn.execute(
+        """
+        SELECT COALESCE(SUM(MAX(total_vnd - discount_vnd - paid_vnd, 0)), 0) AS debt
+        FROM invoices WHERE member_id = ?
+        """,
+        (int(member["id"]),),
+    ).fetchone()
+    data["debt_vnd"] = int(debt_row["debt"] or 0)
     data["face_external_id"] = get_face_external_id(conn, int(member["id"]))
     return data
 
@@ -475,7 +493,7 @@ def active_subscription(conn: sqlite3.Connection, member_id: int, on: date | Non
 def get_subscription(conn: sqlite3.Connection, subscription_id: int) -> dict:
     row = conn.execute(
         """
-        SELECT s.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name, pr.name AS promotion_name
+        SELECT s.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name, pr.name AS promotion_name
         FROM subscriptions s
         JOIN members m ON m.id = s.member_id
         JOIN plans p ON p.id = s.plan_id
@@ -491,7 +509,7 @@ def get_subscription(conn: sqlite3.Connection, subscription_id: int) -> dict:
 
 def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -> list[dict]:
     sql = """
-        SELECT s.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name, pr.name AS promotion_name
+        SELECT s.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name, pr.name AS promotion_name
         FROM subscriptions s
         JOIN members m ON m.id = s.member_id
         JOIN plans p ON p.id = s.plan_id
@@ -576,7 +594,7 @@ def invoice_debt(invoice: dict) -> int:
 
 def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> list[dict]:
     sql = """
-        SELECT i.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name, pr.name AS promotion_name
+        SELECT i.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name, pr.name AS promotion_name
         FROM invoices i
         JOIN members m ON m.id = i.member_id
         LEFT JOIN subscriptions s ON s.id = i.subscription_id
@@ -622,7 +640,7 @@ def record_payment(conn: sqlite3.Connection, payload: dict, received_by: int | N
 def list_payments(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT pay.*, i.member_id, m.full_name AS member_name, m.code AS member_code
+        SELECT pay.*, i.member_id, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
         FROM payments pay
         JOIN invoices i ON i.id = pay.invoice_id
         JOIN members m ON m.id = i.member_id
@@ -646,16 +664,27 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
     ).fetchone()
     if open_row is not None:
         raise GymError("Hội viên đang trong phòng tập, cần check-out trước")
-    subscription = active_subscription(conn, member_id)
+    occurred_at = str(payload.get("occurred_at") or payload.get("checkin_at") or "").strip()
+    event_day = parse_date(occurred_at[:10]) if occurred_at else None
+    subscription = active_subscription(conn, member_id, event_day)
     if subscription is None:
         raise GymError("Hội viên không có gói tập hợp lệ")
-    cur = conn.execute(
-        """
-        INSERT INTO checkins(member_id, subscription_id, source, device_id, match_score, result, note)
-        VALUES (?, ?, ?, ?, ?, 'accepted', ?)
-        """,
-        (member_id, subscription["id"], source, payload.get("device_id"), payload.get("match_score"), str(payload.get("note", "")).strip()),
-    )
+    if occurred_at:
+        cur = conn.execute(
+            """
+            INSERT INTO checkins(member_id, subscription_id, source, device_id, match_score, result, note, checkin_at)
+            VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?)
+            """,
+            (member_id, subscription["id"], source, payload.get("device_id"), payload.get("match_score"), str(payload.get("note", "")).strip(), occurred_at),
+        )
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO checkins(member_id, subscription_id, source, device_id, match_score, result, note)
+            VALUES (?, ?, ?, ?, ?, 'accepted', ?)
+            """,
+            (member_id, subscription["id"], source, payload.get("device_id"), payload.get("match_score"), str(payload.get("note", "")).strip()),
+        )
     if subscription["sessions_total"] is not None:
         conn.execute(
             "UPDATE subscriptions SET sessions_used = sessions_used + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -665,13 +694,16 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
     return get_checkin(conn, int(cur.lastrowid))
 
 
-def check_out(conn: sqlite3.Connection, checkin_id: int) -> dict:
+def check_out(conn: sqlite3.Connection, checkin_id: int, checkout_at: str | None = None) -> dict:
     row = conn.execute("SELECT * FROM checkins WHERE id = ?", (checkin_id,)).fetchone()
     if row is None:
         raise GymError("Không tìm thấy lượt điểm danh")
     if row["checkout_at"]:
         raise GymError("Lượt điểm danh đã check-out")
-    conn.execute("UPDATE checkins SET checkout_at = CURRENT_TIMESTAMP WHERE id = ?", (checkin_id,))
+    if checkout_at:
+        conn.execute("UPDATE checkins SET checkout_at = ? WHERE id = ?", (checkout_at, checkin_id))
+    else:
+        conn.execute("UPDATE checkins SET checkout_at = CURRENT_TIMESTAMP WHERE id = ?", (checkin_id,))
     conn.commit()
     return get_checkin(conn, checkin_id)
 
@@ -679,7 +711,7 @@ def check_out(conn: sqlite3.Connection, checkin_id: int) -> dict:
 def get_checkin(conn: sqlite3.Connection, checkin_id: int) -> dict:
     row = conn.execute(
         """
-        SELECT c.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name
+        SELECT c.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name
         FROM checkins c
         JOIN members m ON m.id = c.member_id
         LEFT JOIN subscriptions s ON s.id = c.subscription_id
@@ -697,7 +729,7 @@ def list_checkins(conn: sqlite3.Connection, query: str = "", day: str = "") -> l
     q = f"%{query.strip()}%"
     rows = conn.execute(
         """
-        SELECT c.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name
+        SELECT c.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name
         FROM checkins c
         JOIN members m ON m.id = c.member_id
         LEFT JOIN subscriptions s ON s.id = c.subscription_id
@@ -768,20 +800,48 @@ def resolve_face_member(conn: sqlite3.Connection, payload: dict) -> dict:
 
 
 def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | None, result: str) -> None:
-    conn.execute(
-        """
-        INSERT INTO face_events(device_id, member_id, external_member_id, match_score, result, raw_payload)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (
-            _optional_int(payload.get("device_id")),
-            member_id,
-            _extract_face_identifier(payload),
-            payload.get("match_score"),
-            result,
-            json.dumps(payload, ensure_ascii=False),
-        ),
-    )
+    external_event_id = str(
+        payload.get("external_event_id")
+        or payload.get("event_id")
+        or payload.get("attenId")
+        or payload.get("log_id")
+        or payload.get("record_id")
+        or ""
+    ).strip()
+    occurred_at = str(payload.get("occurred_at") or payload.get("event_time") or "").strip()
+    if occurred_at:
+        conn.execute(
+            """
+            INSERT INTO face_events(device_id, member_id, external_member_id, external_event_id, match_score, result, occurred_at, raw_payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                _optional_int(payload.get("device_id")),
+                member_id,
+                _extract_face_identifier(payload),
+                external_event_id,
+                payload.get("match_score"),
+                result,
+                occurred_at,
+                json.dumps(payload, ensure_ascii=False),
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO face_events(device_id, member_id, external_member_id, external_event_id, match_score, result, raw_payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                _optional_int(payload.get("device_id")),
+                member_id,
+                _extract_face_identifier(payload),
+                external_event_id,
+                payload.get("match_score"),
+                result,
+                json.dumps(payload, ensure_ascii=False),
+            ),
+        )
     conn.commit()
 
 
@@ -834,7 +894,7 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
 def list_face_events(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT e.*, m.full_name AS member_name, m.code AS member_code
+        SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
         FROM face_events e
         LEFT JOIN members m ON m.id = e.member_id
         ORDER BY e.occurred_at DESC, e.id DESC
@@ -842,6 +902,285 @@ def list_face_events(conn: sqlite3.Connection) -> list[dict]:
         """
     ).fetchall()
     return rows_to_dicts(rows)
+
+
+def get_setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: object) -> None:
+    conn.execute(
+        """
+        INSERT INTO app_settings(key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+        """,
+        (key, "" if value is None else str(value)),
+    )
+
+
+DAHAHI_SETTING_KEYS = {
+    "enabled": "dahahi_enabled",
+    "domain": "dahahi_domain",
+    "api_url": "dahahi_api_url",
+    "app_key": "dahahi_app_key",
+    "secret_key": "dahahi_secret_key",
+    "device_code": "dahahi_device_code",
+    "poll_minutes": "dahahi_poll_minutes",
+    "last_sync_at": "dahahi_last_sync_at",
+    "last_status": "dahahi_last_status",
+}
+
+
+def get_dahahi_settings(conn: sqlite3.Connection, include_secret: bool = False) -> dict:
+    settings = {name: get_setting(conn, key) for name, key in DAHAHI_SETTING_KEYS.items()}
+    settings["enabled"] = settings["enabled"] == "1"
+    try:
+        settings["poll_minutes"] = max(int(settings["poll_minutes"] or 10), 1)
+    except ValueError:
+        settings["poll_minutes"] = 10
+    settings["secret_set"] = bool(settings["secret_key"])
+    if not include_secret:
+        settings["secret_key"] = ""
+    return settings
+
+
+def update_dahahi_settings(conn: sqlite3.Connection, payload: dict) -> dict:
+    current = get_dahahi_settings(conn, include_secret=True)
+    set_setting(conn, DAHAHI_SETTING_KEYS["enabled"], "1" if payload.get("enabled") else "0")
+    set_setting(conn, DAHAHI_SETTING_KEYS["domain"], str(payload.get("domain", current["domain"])).strip())
+    set_setting(conn, DAHAHI_SETTING_KEYS["api_url"], str(payload.get("api_url", current["api_url"])).strip())
+    set_setting(conn, DAHAHI_SETTING_KEYS["app_key"], str(payload.get("app_key", current["app_key"])).strip())
+    secret = str(payload.get("secret_key", "")).strip()
+    if secret:
+        set_setting(conn, DAHAHI_SETTING_KEYS["secret_key"], secret)
+    set_setting(conn, DAHAHI_SETTING_KEYS["device_code"], str(payload.get("device_code", current["device_code"])).strip())
+    try:
+        poll_minutes = max(int(payload.get("poll_minutes", current["poll_minutes"])), 1)
+    except (TypeError, ValueError):
+        poll_minutes = 10
+    set_setting(conn, DAHAHI_SETTING_KEYS["poll_minutes"], poll_minutes)
+    conn.commit()
+    return get_dahahi_settings(conn)
+
+
+def _first_value(record: dict, keys: tuple[str, ...]) -> object:
+    for key in keys:
+        value = record.get(key)
+        if value not in (None, ""):
+            return value
+    return ""
+
+
+def _parse_event_datetime(value: object) -> datetime | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        timestamp = float(value)
+        if timestamp > 10_000_000_000:
+            timestamp /= 1000
+        return datetime.fromtimestamp(timestamp)
+    text = str(value).strip()
+    if text.isdigit():
+        return _parse_event_datetime(int(text))
+    normalized = text.replace("T", " ").replace("Z", "").strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%Y/%m/%d %H:%M:%S"):
+        try:
+            return datetime.strptime(normalized[:19], fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _dahahi_identifier(record: dict) -> str:
+    value = _first_value(
+        record,
+        (
+            "employee_code",
+            "personcode",
+            "personCode",
+            "member_code",
+            "external_member_id",
+            "person_id",
+            "personId",
+            "user_id",
+            "userId",
+            "employee_id",
+            "employeeId",
+            "staff_id",
+            "face_id",
+            "faceId",
+            "code",
+        ),
+    )
+    if value not in (None, ""):
+        return str(value).strip()
+    return _extract_face_identifier(record)
+
+
+def _dahahi_event_time(record: dict) -> datetime | None:
+    return _parse_event_datetime(
+        _first_value(
+            record,
+            ("attenTime", "attendance_time", "check_time", "checkTime", "time", "timestamp", "created_at", "datetime", "dateTime", "occurred_at"),
+        )
+    )
+
+
+def _dahahi_event_id(record: dict, identifier: str, event_time: datetime | None, device_code: str) -> str:
+    value = _first_value(record, ("attenId", "event_id", "log_id", "record_id", "id"))
+    if value not in (None, ""):
+        return f"dahahi:{device_code}:{value}" if device_code else f"dahahi:{value}"
+    time_text = event_time.isoformat(sep=" ") if event_time else ""
+    return f"dahahi:{device_code}:{identifier}:{time_text}"
+
+
+def _dahahi_image(record: dict) -> str:
+    value = str(_first_value(record, ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")) or "").strip()
+    if not value:
+        return ""
+    if value.startswith(("http://", "https://", "data:image/")):
+        return value
+    if len(value) > 100 and all(char.isalnum() or char in "+/=" for char in value[:200]):
+        return f"data:image/jpeg;base64,{value}"
+    return ""
+
+
+def import_dahahi_records(conn: sqlite3.Connection, records: list[dict], device_code: str = "") -> dict:
+    normalized: list[tuple[datetime, dict, str, str]] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        identifier = _dahahi_identifier(record)
+        event_time = _dahahi_event_time(record)
+        if not identifier or event_time is None:
+            continue
+        normalized.append((event_time, record, identifier, _dahahi_event_id(record, identifier, event_time, device_code)))
+    normalized.sort(key=lambda item: item[0])
+    summary = {"total": len(normalized), "checkin": 0, "checkout": 0, "duplicate": 0, "rejected": 0, "skipped": 0}
+    for event_time, record, identifier, event_id in normalized:
+        exists = conn.execute("SELECT id FROM face_events WHERE external_event_id = ? LIMIT 1", (event_id,)).fetchone()
+        if exists is not None:
+            summary["skipped"] += 1
+            continue
+        occurred_at = event_time.strftime("%Y-%m-%d %H:%M:%S")
+        payload = dict(record)
+        payload.update({"external_member_id": identifier, "external_event_id": event_id, "occurred_at": occurred_at, "source": "dahahi"})
+        try:
+            member = resolve_face_member(conn, payload)
+        except GymError:
+            record_face_event(conn, payload, None, "rejected")
+            summary["rejected"] += 1
+            continue
+        member_id = int(member["id"])
+        image = _dahahi_image(record)
+        if image and not member.get("avatar_path"):
+            conn.execute("UPDATE members SET avatar_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (image, member_id))
+            conn.commit()
+        open_row = conn.execute(
+            """
+            SELECT *, (julianday(?) - julianday(checkin_at)) * 86400 AS seconds_ago
+            FROM checkins
+            WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted'
+            ORDER BY id DESC LIMIT 1
+            """,
+            (occurred_at, member_id),
+        ).fetchone()
+        try:
+            if open_row is not None and float(open_row["seconds_ago"] or 0) < 30:
+                record_face_event(conn, payload, member_id, "duplicate")
+                summary["duplicate"] += 1
+            elif open_row is not None:
+                check_out(conn, int(open_row["id"]), occurred_at)
+                record_face_event(conn, payload, member_id, "checkout")
+                summary["checkout"] += 1
+            else:
+                check_in(conn, {"member_id": member_id, "source": "face", "occurred_at": occurred_at, "note": "DAHAHI"})
+                record_face_event(conn, payload, member_id, "checkin")
+                summary["checkin"] += 1
+        except GymError:
+            record_face_event(conn, payload, member_id, "rejected")
+            summary["rejected"] += 1
+    return summary
+
+
+def _extract_dahahi_records(data: object) -> list[dict]:
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for key in ("data", "items", "records", "attenList", "attendance", "logs", "result"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+            if isinstance(value, dict):
+                nested = _extract_dahahi_records(value)
+                if nested:
+                    return nested
+    return []
+
+
+def _fetch_dahahi_json(url: str, headers: dict, params: dict) -> object:
+    full_url = url
+    if params:
+        full_url = f"{url}{'&' if '?' in url else '?'}{urllib.parse.urlencode(params)}"
+    request = urllib.request.Request(full_url, headers=headers, method="GET")
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8") or "{}")
+
+
+def sync_dahahi(conn: sqlite3.Connection, fetcher=None) -> dict:
+    settings = get_dahahi_settings(conn, include_secret=True)
+    domain = settings["domain"].strip().rstrip("/")
+    api_url = settings["api_url"].strip()
+    if not domain and not api_url:
+        raise GymError("Chưa nhập website DAHAHI hoặc API URL")
+    if not settings["secret_key"]:
+        raise GymError("Chưa nhập API Secret Key DAHAHI")
+    if domain and not domain.startswith(("http://", "https://")):
+        domain = f"https://{domain}"
+    urls = [api_url] if api_url else [f"{domain}{path}" for path in ("/api/attendance", "/api/attendances", "/api/checkin", "/api/timekeeping", "/api/logs")]
+    last_sync = settings["last_sync_at"] or (today() - timedelta(days=1)).isoformat()
+    params = {
+        "device_code": settings["device_code"],
+        "deviceId": settings["device_code"],
+        "from": last_sync,
+        "to": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "app_key": settings["app_key"],
+    }
+    params = {key: value for key, value in params.items() if value}
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {settings['secret_key']}",
+        "X-App-Key": settings["app_key"],
+        "X-Secret-Key": settings["secret_key"],
+        "X-Device-Code": settings["device_code"],
+    }
+    headers = {key: value for key, value in headers.items() if value}
+    errors: list[str] = []
+    for url in urls:
+        try:
+            data = fetcher(url, headers, params) if fetcher else _fetch_dahahi_json(url, headers, params)
+            records = _extract_dahahi_records(data)
+            result = import_dahahi_records(conn, records, settings["device_code"])
+            status = f"Đã đồng bộ {result['total']} lượt: vào {result['checkin']}, ra {result['checkout']}, bỏ qua {result['skipped']}, lỗi {result['rejected']}"
+            set_setting(conn, DAHAHI_SETTING_KEYS["last_sync_at"], datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            set_setting(conn, DAHAHI_SETTING_KEYS["last_status"], status)
+            conn.commit()
+            return {"ok": True, "url": url, "status": status, **result}
+        except urllib.error.HTTPError as exc:
+            errors.append(f"{url}: HTTP {exc.code}")
+            if exc.code not in {404, 405}:
+                break
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+            break
+    status = "Không đồng bộ được DAHAHI: " + "; ".join(errors)
+    set_setting(conn, DAHAHI_SETTING_KEYS["last_status"], status)
+    conn.commit()
+    raise GymError(status)
 
 
 def dashboard(conn: sqlite3.Connection) -> dict:
@@ -863,7 +1202,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     ).fetchone()["total"]
     expiring = conn.execute(
         """
-        SELECT s.*, m.full_name AS member_name, m.code AS member_code, m.phone, p.name AS plan_name
+        SELECT s.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, m.phone, p.name AS plan_name
         FROM subscriptions s
         JOIN members m ON m.id = s.member_id
         JOIN plans p ON p.id = s.plan_id
