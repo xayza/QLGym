@@ -207,15 +207,22 @@
       </section>
 
       <section id="reportsPage" class="page hidden">
-        <form id="reportForm" class="toolbar">
+        <form id="reportForm" class="toolbar report-toolbar">
           <label>Từ ngày<input name="from" type="date" /></label>
           <label>Đến ngày<input name="to" type="date" /></label>
           <button class="primary" type="submit">Xem báo cáo</button>
-          <button class="secondary" type="button" onclick="exportCsv('members')">Xuất hội viên</button>
-          <button class="secondary" type="button" onclick="exportCsv('payments')">Xuất thanh toán</button>
-          <button class="secondary" type="button" onclick="exportCsv('checkins')">Xuất ra vào</button>
-          <button class="secondary" type="button" onclick="exportCsv('subscriptions')">Xuất đăng ký</button>
-          <button class="secondary" type="button" onclick="downloadBackup()">Tải bản sao lưu</button>
+          <span class="report-presets">
+            <button class="secondary small-btn" type="button" onclick="setReportRange('today')">Hôm nay</button>
+            <button class="secondary small-btn" type="button" onclick="setReportRange('month')">Tháng này</button>
+            <button class="secondary small-btn" type="button" onclick="setReportRange('year')">Năm nay</button>
+          </span>
+          <span class="report-exports">
+            <button class="secondary small-btn" type="button" onclick="exportCsv('members')">Xuất hội viên</button>
+            <button class="secondary small-btn" type="button" onclick="exportCsv('payments')">Xuất thanh toán</button>
+            <button class="secondary small-btn" type="button" onclick="exportCsv('checkins')">Xuất ra vào</button>
+            <button class="secondary small-btn" type="button" onclick="exportCsv('subscriptions')">Xuất đăng ký</button>
+            <button class="secondary small-btn" type="button" onclick="downloadBackup()">Sao lưu</button>
+          </span>
         </form>
         <div id="reportStats" class="stat-grid"></div>
         <div class="grid two">

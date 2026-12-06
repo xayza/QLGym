@@ -347,6 +347,9 @@ function renderPos() {
 function renderReports() {
   const report = state.report;
   if (!report) return;
+  const form = $('#reportForm');
+  if (form && !form.elements.from.value) form.elements.from.value = report.from;
+  if (form && !form.elements.to.value) form.elements.to.value = report.to;
   const stats = [
     ['Doanh thu', money(report.revenue_vnd)],
     ['Doanh thu bán hàng', money(report.pos_revenue_vnd || 0)],
@@ -924,6 +927,15 @@ $('#newSaleBtn').addEventListener('click', () => newSale());
 $('#newPtSessionBtn').addEventListener('click', newPtSession);
 $('#newExpenseBtn').addEventListener('click', newExpense);
 $('#newUserBtn').addEventListener('click', newUser);
+function setReportRange(kind) {
+  const form = $('#reportForm');
+  const now = new Date();
+  const iso = (d) => d.toISOString().slice(0, 10);
+  if (kind === 'today') { form.elements.from.value = iso(now); form.elements.to.value = iso(now); }
+  if (kind === 'month') { form.elements.from.value = iso(new Date(now.getFullYear(), now.getMonth(), 1)); form.elements.to.value = iso(now); }
+  if (kind === 'year') { form.elements.from.value = iso(new Date(now.getFullYear(), 0, 1)); form.elements.to.value = iso(now); }
+  form.requestSubmit();
+}
 $('#reportForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.target).entries());

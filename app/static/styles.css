@@ -241,3 +241,9 @@ td:first-child { font-weight: 650; }
 tbody tr:hover { background: #f0f9ff; }
 .more-fields summary { cursor: pointer; font-weight: 700; color: #0369a1; padding: 6px 0; }
 .more-fields .form-grid { margin-top: 10px; }
+.report-toolbar { justify-content: flex-start; align-items: end; gap: 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 14px 16px; }
+.report-toolbar label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 700; color: #475569; }
+.report-toolbar input[type="date"] { width: 165px; padding: 9px 10px; }
+.report-toolbar .primary { padding: 10px 16px; }
+.report-presets, .report-exports { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.report-exports { margin-left: auto; }
