@@ -41,6 +41,50 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(dashboard["active_members"], 1)
         self.assertEqual(dashboard["revenue_today_vnd"], 200000)
 
+    def test_promotion_discount_and_gift_plan(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Lê Văn C", "phone": "0900000003"})
+        main_plan = services.create_plan(self.conn, {"name": "3 tháng", "price_vnd": 1200000, "duration_months": 3})
+        gift_plan = services.create_plan(self.conn, {"name": "Tặng 1 tháng", "price_vnd": 500000, "duration_months": 1})
+        discount = services.create_promotion(
+            self.conn,
+            {
+                "name": "Giảm 10%",
+                "start_date": "2020-01-01",
+                "end_date": "2999-12-31",
+                "benefit_type": "discount_percent",
+                "discount_value": 10,
+            },
+        )
+        subscription = services.create_subscription(
+            self.conn,
+            {"member_id": member["id"], "plan_id": main_plan["id"], "promotion_id": discount["id"]},
+        )
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        self.assertEqual(invoice["discount_vnd"], 120000)
+        self.assertEqual(invoice["debt_vnd"], 1080000)
+
+        gift = services.create_promotion(
+            self.conn,
+            {
+                "name": "Mua 3 tặng 1",
+                "start_date": "2020-01-01",
+                "end_date": "2999-12-31",
+                "plan_id": main_plan["id"],
+                "benefit_type": "gift_plan",
+                "gift_plan_id": gift_plan["id"],
+                "gift_start_mode": "after_main",
+            },
+        )
+        services.create_subscription(
+            self.conn,
+            {"member_id": member["id"], "plan_id": main_plan["id"], "promotion_id": gift["id"]},
+        )
+        subscriptions = services.list_subscriptions(self.conn, member["id"])
+        bonus = [item for item in subscriptions if item["bonus_from_subscription_id"]]
+        self.assertEqual(len(bonus), 1)
+        self.assertEqual(bonus[0]["plan_id"], gift_plan["id"])
+        self.assertEqual(subscription["promotion_id"], discount["id"])
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

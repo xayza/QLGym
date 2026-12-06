@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>QLGym</title>
+  <title>Club Gym Bắc Cường</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div id="loginView" class="login-shell">
     <section class="login-card">
-      <div class="brand-mark">QG</div>
-      <h1>QLGym</h1>
+      <div class="brand-logo login-logo" role="img" aria-label="Club Gym Bắc Cường"></div>
+      <h1>Club Gym Bắc Cường</h1>
       <p>Quản lý phòng gym local, dữ liệu lưu trên máy.</p>
       <form id="loginForm">
         <label>Tên đăng nhập<input name="username" value="admin" autocomplete="username" required /></label>
@@ -23,11 +23,12 @@
 
   <div id="appView" class="app-shell hidden">
     <aside class="sidebar">
-      <div class="logo"><span class="brand-mark small">QG</span><div><strong>QLGym</strong><small>Local Gym Manager</small></div></div>
+      <div><div class="brand-logo sidebar-logo" role="img" aria-label="Club Gym Bắc Cường"></div><small>Quản lý phòng gym</small></div>
       <nav>
         <button data-page="dashboard" class="nav active">Tổng quan</button>
         <button data-page="members" class="nav">Hội viên</button>
         <button data-page="plans" class="nav">Gói tập</button>
+        <button data-page="promotions" class="nav">Khuyến mại</button>
         <button data-page="subscriptions" class="nav">Đăng ký gói</button>
         <button data-page="payments" class="nav">Thanh toán</button>
         <button data-page="checkins" class="nav">Điểm danh</button>
@@ -58,6 +59,10 @@
             <h3>Gói phổ biến</h3>
             <div id="popularPlans" class="list"></div>
           </article>
+          <article class="card">
+            <h3>Khuyến mại đang chạy</h3>
+            <div id="activePromotions" class="list"></div>
+          </article>
         </div>
       </section>
 
@@ -72,6 +77,11 @@
       <section id="plansPage" class="page hidden">
         <div class="toolbar"><span></span><button id="newPlanBtn" class="primary">+ Gói tập</button></div>
         <div class="card table-card"><table id="plansTable"></table></div>
+      </section>
+
+      <section id="promotionsPage" class="page hidden">
+        <div class="toolbar"><span></span><button id="newPromotionBtn" class="primary">+ Khuyến mại</button></div>
+        <div class="card table-card"><table id="promotionsTable"></table></div>
       </section>
 
       <section id="subscriptionsPage" class="page hidden">

@@ -1,6 +1,6 @@
-# QLGym
+# Club Gym Bắc Cường
 
-QLGym là phần mềm quản lý phòng gym chạy local trên máy, dữ liệu lưu bằng SQLite.
+Club Gym Bắc Cường là phần mềm quản lý phòng gym chạy local trên máy, dữ liệu lưu bằng SQLite.
 
 ## Chạy bản Phase 1
 
@@ -26,7 +26,8 @@ GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện t�
 - Đăng nhập cơ bản.
 - Hội viên: thêm, sửa, xóa mềm, tìm kiếm, trạng thái.
 - Gói tập: thêm, sửa, xóa mềm, giá, thời hạn, số buổi.
-- Đăng ký gói: đăng ký, gia hạn, đổi gói, lịch sử, cảnh báo sắp hết hạn.
+- Khuyến mại: set chương trình từ ngày đến ngày, giảm theo %/tiền cố định hoặc tặng thêm gói tập.
+- Đăng ký gói: đăng ký, gia hạn, đổi gói, áp dụng khuyến mại, lịch sử, cảnh báo sắp hết hạn.
 - Thanh toán: hóa đơn, thu tiền mặt/chuyển khoản, công nợ, lịch sử.
 - Điểm danh: check-in/check-out thủ công, kiểm tra gói hợp lệ, điểm nối quét mặt.
 - Tổng quan: hội viên, doanh thu, check-in hôm nay, gói phổ biến.

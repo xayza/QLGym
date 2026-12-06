@@ -233,6 +233,170 @@ def delete_plan(conn: sqlite3.Connection, plan_id: int) -> dict:
     return {"ok": True}
 
 
+def _optional_int(value: object) -> int | None:
+    if value in (None, ""):
+        return None
+    return int(value)
+
+
+def promotion_status(promotion: dict, on: date | None = None) -> str:
+    day = on or today()
+    if promotion.get("deleted_at"):
+        return "deleted"
+    if not promotion.get("is_active"):
+        return "inactive"
+    if day < parse_date(promotion["start_date"]):
+        return "upcoming"
+    if day > parse_date(promotion["end_date"]):
+        return "expired"
+    return "active"
+
+
+def enrich_promotion(promotion: dict) -> dict:
+    promotion["status"] = promotion_status(promotion)
+    return promotion
+
+
+def list_promotions(conn: sqlite3.Connection, active_only: bool = False, plan_id: int | None = None) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT pr.*, p.name AS plan_name, gp.name AS gift_plan_name
+        FROM promotions pr
+        LEFT JOIN plans p ON p.id = pr.plan_id
+        LEFT JOIN plans gp ON gp.id = pr.gift_plan_id
+        WHERE pr.deleted_at IS NULL
+        ORDER BY pr.start_date DESC, pr.id DESC
+        """
+    ).fetchall()
+    data = [enrich_promotion(dict(row)) for row in rows]
+    if active_only:
+        data = [item for item in data if item["status"] == "active"]
+    if plan_id is not None:
+        data = [item for item in data if item["plan_id"] is None or int(item["plan_id"]) == plan_id]
+    return data
+
+
+def get_promotion(conn: sqlite3.Connection, promotion_id: int) -> dict:
+    row = conn.execute(
+        """
+        SELECT pr.*, p.name AS plan_name, gp.name AS gift_plan_name
+        FROM promotions pr
+        LEFT JOIN plans p ON p.id = pr.plan_id
+        LEFT JOIN plans gp ON gp.id = pr.gift_plan_id
+        WHERE pr.id = ? AND pr.deleted_at IS NULL
+        """,
+        (promotion_id,),
+    ).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy khuyến mại")
+    return enrich_promotion(dict(row))
+
+
+def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current: dict | None = None) -> dict:
+    current = current or {}
+    name = str(payload.get("name", current.get("name", ""))).strip()
+    start = parse_date(payload.get("start_date", current.get("start_date")))
+    end = parse_date(payload.get("end_date", current.get("end_date")))
+    if not name:
+        raise GymError("Khuyến mại cần tên chương trình")
+    if end < start:
+        raise GymError("Ngày kết thúc khuyến mại phải sau ngày bắt đầu")
+    plan_id = _optional_int(payload.get("plan_id", current.get("plan_id")))
+    if plan_id is not None:
+        get_plan(conn, plan_id)
+    benefit_type = str(payload.get("benefit_type", current.get("benefit_type", "discount_percent")))
+    if benefit_type not in {"discount_percent", "discount_fixed", "gift_plan"}:
+        raise GymError("Loại khuyến mại không hợp lệ")
+    discount_value = int(payload.get("discount_value", current.get("discount_value", 0)) or 0)
+    gift_plan_id = _optional_int(payload.get("gift_plan_id", current.get("gift_plan_id")))
+    gift_start_mode = str(payload.get("gift_start_mode", current.get("gift_start_mode", "after_main")))
+    if gift_start_mode not in {"after_main", "same_day"}:
+        raise GymError("Cách bắt đầu gói tặng không hợp lệ")
+    if benefit_type == "discount_percent":
+        if discount_value < 1 or discount_value > 100:
+            raise GymError("Giảm theo phần trăm phải từ 1 đến 100")
+        gift_plan_id = None
+    elif benefit_type == "discount_fixed":
+        if discount_value <= 0:
+            raise GymError("Số tiền giảm phải lớn hơn 0")
+        gift_plan_id = None
+    else:
+        if gift_plan_id is None:
+            raise GymError("Khuyến mại tặng gói cần chọn gói tặng")
+        get_plan(conn, gift_plan_id)
+        discount_value = 0
+    return {
+        "name": name,
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "plan_id": plan_id,
+        "benefit_type": benefit_type,
+        "discount_value": discount_value,
+        "gift_plan_id": gift_plan_id,
+        "gift_start_mode": gift_start_mode,
+        "is_active": 1 if payload.get("is_active", current.get("is_active", 1)) else 0,
+    }
+
+
+def create_promotion(conn: sqlite3.Connection, payload: dict) -> dict:
+    data = validate_promotion_payload(conn, payload)
+    cur = conn.execute(
+        """
+        INSERT INTO promotions(name, start_date, end_date, plan_id, benefit_type, discount_value, gift_plan_id, gift_start_mode, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["gift_plan_id"], data["gift_start_mode"], data["is_active"]),
+    )
+    conn.commit()
+    return get_promotion(conn, int(cur.lastrowid))
+
+
+def update_promotion(conn: sqlite3.Connection, promotion_id: int, payload: dict) -> dict:
+    current = get_promotion(conn, promotion_id)
+    data = validate_promotion_payload(conn, payload, current)
+    conn.execute(
+        """
+        UPDATE promotions SET name = ?, start_date = ?, end_date = ?, plan_id = ?, benefit_type = ?,
+            discount_value = ?, gift_plan_id = ?, gift_start_mode = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["gift_plan_id"], data["gift_start_mode"], data["is_active"], promotion_id),
+    )
+    conn.commit()
+    return get_promotion(conn, promotion_id)
+
+
+def delete_promotion(conn: sqlite3.Connection, promotion_id: int) -> dict:
+    get_promotion(conn, promotion_id)
+    conn.execute(
+        "UPDATE promotions SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (promotion_id,),
+    )
+    conn.commit()
+    return {"ok": True}
+
+
+def promotion_discount(promotion: dict | None, price_vnd: int) -> int:
+    if not promotion:
+        return 0
+    if promotion["benefit_type"] == "discount_percent":
+        return round(price_vnd * int(promotion["discount_value"]) / 100)
+    if promotion["benefit_type"] == "discount_fixed":
+        return min(int(promotion["discount_value"]), price_vnd)
+    return 0
+
+
+def validate_promotion_for_subscription(conn: sqlite3.Connection, promotion_id: object, plan_id: int) -> dict | None:
+    if promotion_id in (None, ""):
+        return None
+    promotion = get_promotion(conn, int(promotion_id))
+    if promotion["status"] != "active":
+        raise GymError("Khuyến mại không còn hiệu lực")
+    if promotion["plan_id"] is not None and int(promotion["plan_id"]) != plan_id:
+        raise GymError("Khuyến mại không áp dụng cho gói này")
+    return promotion
+
+
 def active_subscription(conn: sqlite3.Connection, member_id: int, on: date | None = None) -> dict | None:
     day = (on or today()).isoformat()
     row = conn.execute(
@@ -249,12 +413,30 @@ def active_subscription(conn: sqlite3.Connection, member_id: int, on: date | Non
     return row_to_dict(row)
 
 
-def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -> list[dict]:
-    sql = """
-        SELECT s.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name
+def get_subscription(conn: sqlite3.Connection, subscription_id: int) -> dict:
+    row = conn.execute(
+        """
+        SELECT s.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name, pr.name AS promotion_name
         FROM subscriptions s
         JOIN members m ON m.id = s.member_id
         JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN promotions pr ON pr.id = s.promotion_id
+        WHERE s.id = ?
+        """,
+        (subscription_id,),
+    ).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy đăng ký gói")
+    return dict(row)
+
+
+def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -> list[dict]:
+    sql = """
+        SELECT s.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name, pr.name AS promotion_name
+        FROM subscriptions s
+        JOIN members m ON m.id = s.member_id
+        JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN promotions pr ON pr.id = s.promotion_id
     """
     params: tuple = ()
     if member_id:
@@ -273,22 +455,46 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
     plan = get_plan(conn, plan_id)
     if not plan["is_active"]:
         raise GymError("Gói tập đang ngừng bán")
+    promotion = validate_promotion_for_subscription(conn, payload.get("promotion_id"), plan_id)
     start = parse_date(payload.get("start_date"))
     end = subscription_end(start, int(plan["duration_months"]))
     cur = conn.execute(
         """
-        INSERT INTO subscriptions(member_id, plan_id, start_date, end_date, sessions_total, renewed_from_id)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO subscriptions(member_id, plan_id, promotion_id, start_date, end_date, sessions_total, renewed_from_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (member_id, plan_id, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id),
+        (member_id, plan_id, promotion["id"] if promotion else None, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id),
     )
     subscription_id = int(cur.lastrowid)
+    discount = promotion_discount(promotion, int(plan["price_vnd"]))
+    invoice_status = "paid" if int(plan["price_vnd"]) - discount <= 0 else "unpaid"
     conn.execute(
-        "INSERT INTO invoices(member_id, subscription_id, total_vnd, status) VALUES (?, ?, ?, 'unpaid')",
-        (member_id, subscription_id, int(plan["price_vnd"])),
+        """
+        INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, status, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (member_id, subscription_id, promotion["id"] if promotion else None, int(plan["price_vnd"]), discount, invoice_status, f"Khuyến mại: {promotion['name']}" if promotion else ""),
     )
+    if promotion and promotion["benefit_type"] == "gift_plan":
+        gift_plan = get_plan(conn, int(promotion["gift_plan_id"]))
+        gift_start = end + timedelta(days=1) if promotion["gift_start_mode"] == "after_main" else start
+        gift_end = subscription_end(gift_start, int(gift_plan["duration_months"]))
+        gift_cur = conn.execute(
+            """
+            INSERT INTO subscriptions(member_id, plan_id, promotion_id, bonus_from_subscription_id, start_date, end_date, sessions_total)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (member_id, gift_plan["id"], promotion["id"], subscription_id, gift_start.isoformat(), gift_end.isoformat(), gift_plan["session_limit"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, paid_vnd, status, note)
+            VALUES (?, ?, ?, 0, 0, 0, 'paid', ?)
+            """,
+            (member_id, int(gift_cur.lastrowid), promotion["id"], f"Gói tặng khuyến mại: {promotion['name']}"),
+        )
     conn.commit()
-    return list_subscriptions(conn, member_id)[0]
+    return get_subscription(conn, subscription_id)
 
 
 def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict) -> dict:
@@ -299,7 +505,7 @@ def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: 
     start = max(today(), old_end + timedelta(days=1)) if old["status"] == "active" and old_end >= today() else today()
     return create_subscription(
         conn,
-        {"member_id": old["member_id"], "plan_id": payload.get("plan_id", old["plan_id"]), "start_date": start.isoformat()},
+        {"member_id": old["member_id"], "plan_id": payload.get("plan_id", old["plan_id"]), "start_date": start.isoformat(), "promotion_id": payload.get("promotion_id")},
         renewed_from_id=subscription_id,
     )
 
@@ -316,7 +522,7 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     conn.commit()
     return create_subscription(
         conn,
-        {"member_id": old["member_id"], "plan_id": payload.get("plan_id", old["plan_id"]), "start_date": today().isoformat()},
+        {"member_id": old["member_id"], "plan_id": payload.get("plan_id", old["plan_id"]), "start_date": today().isoformat(), "promotion_id": payload.get("promotion_id")},
         renewed_from_id=subscription_id,
     )
 
@@ -327,11 +533,12 @@ def invoice_debt(invoice: dict) -> int:
 
 def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> list[dict]:
     sql = """
-        SELECT i.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name
+        SELECT i.*, m.full_name AS member_name, m.code AS member_code, p.name AS plan_name, pr.name AS promotion_name
         FROM invoices i
         JOIN members m ON m.id = i.member_id
         LEFT JOIN subscriptions s ON s.id = i.subscription_id
         LEFT JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN promotions pr ON pr.id = i.promotion_id
     """
     params: tuple = ()
     if member_id:
@@ -509,6 +716,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         "revenue_month_vnd": int(revenue_month),
         "revenue_year_vnd": int(revenue_year),
         "expiring_soon": rows_to_dicts(expiring),
+        "active_promotions": list_promotions(conn, active_only=True),
         "popular_plans": rows_to_dicts(popular_plans),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     }

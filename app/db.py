@@ -71,10 +71,28 @@ CREATE TABLE IF NOT EXISTS plans (
     deleted_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS promotions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    plan_id INTEGER REFERENCES plans(id),
+    benefit_type TEXT NOT NULL CHECK (benefit_type IN ('discount_percent', 'discount_fixed', 'gift_plan')),
+    discount_value INTEGER NOT NULL DEFAULT 0,
+    gift_plan_id INTEGER REFERENCES plans(id),
+    gift_start_mode TEXT NOT NULL CHECK (gift_start_mode IN ('after_main', 'same_day')) DEFAULT 'after_main',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INTEGER NOT NULL REFERENCES members(id),
     plan_id INTEGER NOT NULL REFERENCES plans(id),
+    promotion_id INTEGER REFERENCES promotions(id),
+    bonus_from_subscription_id INTEGER REFERENCES subscriptions(id),
     start_date TEXT NOT NULL,
     end_date TEXT NOT NULL,
     sessions_total INTEGER,
@@ -90,6 +108,7 @@ CREATE TABLE IF NOT EXISTS invoices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INTEGER NOT NULL REFERENCES members(id),
     subscription_id INTEGER REFERENCES subscriptions(id),
+    promotion_id INTEGER REFERENCES promotions(id),
     total_vnd INTEGER NOT NULL CHECK (total_vnd >= 0),
     discount_vnd INTEGER NOT NULL DEFAULT 0 CHECK (discount_vnd >= 0),
     paid_vnd INTEGER NOT NULL DEFAULT 0 CHECK (paid_vnd >= 0),
@@ -177,9 +196,22 @@ def connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection
     return conn
 
 
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
+    _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
+    _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")
+
+
 def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     conn = connect(db_path)
     conn.executescript(SCHEMA)
+    migrate(conn)
     row = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()
     if row is None:
         conn.execute(

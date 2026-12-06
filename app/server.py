@@ -111,6 +111,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_members(conn, query.get("q", ""))
             elif path == "/api/plans":
                 result = services.list_plans(conn)
+            elif path == "/api/promotions":
+                result = services.list_promotions(conn)
             elif path == "/api/subscriptions":
                 member_id = int(query["member_id"]) if query.get("member_id") else None
                 result = services.list_subscriptions(conn, member_id)
@@ -129,6 +131,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
     def route_write(self, conn, method: str, path: str, payload: dict, user: dict) -> object:
         member_match = re.fullmatch(r"/api/members/(\d+)", path)
         plan_match = re.fullmatch(r"/api/plans/(\d+)", path)
+        promotion_match = re.fullmatch(r"/api/promotions/(\d+)", path)
         renew_match = re.fullmatch(r"/api/subscriptions/(\d+)/renew", path)
         change_match = re.fullmatch(r"/api/subscriptions/(\d+)/change", path)
         checkout_match = re.fullmatch(r"/api/checkins/(\d+)/checkout", path)
@@ -145,6 +148,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.update_plan(conn, int(plan_match.group(1)), payload)
         if plan_match and method == "DELETE":
             return services.delete_plan(conn, int(plan_match.group(1)))
+        if path == "/api/promotions" and method == "POST":
+            return services.create_promotion(conn, payload)
+        if promotion_match and method == "PUT":
+            return services.update_promotion(conn, int(promotion_match.group(1)), payload)
+        if promotion_match and method == "DELETE":
+            return services.delete_promotion(conn, int(promotion_match.group(1)))
         if path == "/api/subscriptions" and method == "POST":
             return services.create_subscription(conn, payload)
         if renew_match and method == "POST":
