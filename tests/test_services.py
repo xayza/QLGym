@@ -734,6 +734,67 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.authenticate(self.conn, "admin", "admin123")
 
+    def test_expiry_reminders_and_promotions_tc221_235(self) -> None:
+        plan = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 1})
+        promo = services.create_promotion(self.conn, {"name": "Tặng 7 ngày tháng 12", "start_date": "2026-12-01", "end_date": "2026-12-10", "benefit_type": "bonus_days", "bonus_days": 7, "applies_to": "all"})
+        # TC221/224: đăng ký đúng ngày đầu khuyến mại, hạn gốc 31/12 + 7 ngày = 07/01.
+        m1 = services.create_member(self.conn, {"full_name": "Ngày Đầu", "phone": "0900000301"})
+        sub1 = services.create_subscription(self.conn, {"member_id": m1["id"], "plan_id": plan["id"], "promotion_id": promo["id"], "start_date": "2026-12-01", "registration_date": "2026-12-01"})
+        self.assertEqual(sub1["end_date"], "2027-01-07")
+        self.assertEqual(sub1["bonus_days_applied"], 7)
+        # TC222: đăng ký đúng ngày cuối vẫn được áp dụng.
+        m2 = services.create_member(self.conn, {"full_name": "Ngày Cuối", "phone": "0900000302"})
+        sub2 = services.create_subscription(self.conn, {"member_id": m2["id"], "plan_id": plan["id"], "promotion_id": promo["id"], "start_date": "2026-12-10", "registration_date": "2026-12-10"})
+        self.assertEqual(sub2["bonus_days_applied"], 7)
+        # TC223: sau ngày kết thúc bị chặn.
+        m3 = services.create_member(self.conn, {"full_name": "Sau Hạn", "phone": "0900000303"})
+        with self.assertRaises(services.GymError):
+            services.create_subscription(self.conn, {"member_id": m3["id"], "plan_id": plan["id"], "promotion_id": promo["id"], "start_date": "2026-12-11", "registration_date": "2026-12-11"})
+        # TC225/226/227: nhắc hạn theo ngày hết hạn cuối, đúng các mốc 30/14/7/3/1.
+        today = services.today()
+        tiers = {}
+        for days_left in (30, 14, 7, 3, 1):
+            member = services.create_member(self.conn, {"full_name": f"Mốc {days_left}", "phone": f"09000004{days_left:02d}"})
+            end = today + services.timedelta(days=days_left)
+            start = services.add_months(end + services.timedelta(days=1), -1)
+            services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "start_date": start.isoformat()})
+            tiers[days_left] = member["id"]
+        expiring = {item["member_id"]: item for item in services.dashboard(self.conn)["expiring_soon"]}
+        for days_left, member_id in tiers.items():
+            self.assertIn(member_id, expiring)
+            self.assertEqual(expiring[member_id]["days_remaining"], days_left)
+        # TC228: đã gia hạn xếp hàng thì không nhắc gói cũ.
+        renewed_member = services.create_member(self.conn, {"full_name": "Đã Gia Hạn", "phone": "0900000310"})
+        old_start = services.add_months(today + services.timedelta(days=6), -1)
+        old_sub = services.create_subscription(self.conn, {"member_id": renewed_member["id"], "plan_id": plan["id"], "start_date": old_start.isoformat()})
+        services.create_subscription(self.conn, {"member_id": renewed_member["id"], "plan_id": plan["id"], "start_date": today.isoformat()})
+        expiring_ids = [item["member_id"] for item in services.dashboard(self.conn)["expiring_soon"]]
+        self.assertNotIn(renewed_member["id"], expiring_ids)
+        # TC230: khuyến mại chỉ thành viên mới không áp cho hội viên cũ.
+        new_only = services.create_promotion(self.conn, {"name": "Chỉ người mới", "start_date": "2020-01-01", "end_date": "2999-12-31", "benefit_type": "discount_percent", "discount_value": 20, "applies_to": "new_member"})
+        with self.assertRaises(services.GymError):
+            services.create_subscription(self.conn, {"member_id": renewed_member["id"], "plan_id": plan["id"], "promotion_id": new_only["id"]})
+        # TC231: tặng ngày cộng vào gói mới xếp hàng, không cộng gói cũ.
+        bonus5 = services.create_promotion(self.conn, {"name": "Tặng 5 gia hạn", "start_date": "2020-01-01", "end_date": "2999-12-31", "benefit_type": "bonus_days", "bonus_days": 5, "applies_to": "renewal"})
+        queued = services.create_subscription(self.conn, {"member_id": m1["id"], "plan_id": plan["id"], "promotion_id": bonus5["id"], "start_date": "2026-12-20", "registration_date": "2026-12-05"})
+        self.assertEqual(queued["start_date"], "2027-01-08")
+        self.assertEqual(queued["bonus_days_applied"], 5)
+        self.assertEqual(services.get_subscription(self.conn, sub1["id"])["end_date"], "2027-01-07")
+        # TC233: sửa khuyến mại sau đăng ký không đổi gói đã đăng ký.
+        services.update_promotion(self.conn, promo["id"], {"bonus_days": 10})
+        self.assertEqual(services.get_subscription(self.conn, sub1["id"])["bonus_days_applied"], 7)
+        # TC234: hủy gói tặng ngày, hoàn tiền không tính ngày tặng thành tiền.
+        invoice1 = services.list_invoices(self.conn, m1["id"])[0]
+        services.record_payment(self.conn, {"invoice_id": invoice1["id"], "amount_vnd": 300000})
+        cancelled = services.cancel_subscription(self.conn, sub1["id"], {})
+        self.assertLessEqual(cancelled.get("refund_vnd", 0), 300000)
+        # TC235: hết hạn chuyển trạng thái và chặn điểm danh.
+        expired_member = services.create_member(self.conn, {"full_name": "Đã Hết Hạn", "phone": "0900000320"})
+        services.create_subscription(self.conn, {"member_id": expired_member["id"], "plan_id": plan["id"], "start_date": "2020-01-01"})
+        self.assertEqual(services.get_member(self.conn, expired_member["id"])["status"], "expired")
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": expired_member["id"]})
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):
