@@ -306,6 +306,8 @@ function renderKiosk() {
     form.elements.enabled.checked = Boolean(settings.enabled);
     $('#dahahiStatus').textContent = settings.last_status || (settings.last_sync_at ? `Đồng bộ gần nhất: ${settings.last_sync_at}` : 'Chưa đồng bộ DAHAHI.');
   }
+  const simulateEl = $('#simulateMember');
+  if (simulateEl) simulateEl.innerHTML = memberOptions();
   const unknownEl = $('#unknownFaces');
   if (unknownEl) {
     const unknown = state.faceEvents.filter((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
@@ -911,6 +913,21 @@ $('#dahahiForm').addEventListener('submit', async (event) => {
     renderKiosk();
     toast('Đã lưu kết nối DAHAHI');
   } catch (error) { toast(error.message, true); }
+});
+$('#simulateScanBtn').addEventListener('click', async () => {
+  const member = state.members.find((m) => m.id === Number($('#simulateMember').value));
+  if (!member) { toast('Chưa có hội viên để quét thử'); return; }
+  await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: member.face_code || member.code }) });
+  state.lastFaceEventId = null;
+  await loadAll();
+  toast('Đã gửi lượt quét giả lập');
+});
+$('#simulateUnknownBtn').addEventListener('click', async () => {
+  const code = `FACE-${Math.floor(1000 + Math.random() * 9000)}`;
+  await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code }) });
+  state.lastFaceEventId = null;
+  await loadAll();
+  toast('Đã gửi mặt lạ giả lập');
 });
 $('#dahahiSyncBtn').addEventListener('click', async () => {
   try {

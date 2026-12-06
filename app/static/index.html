@@ -164,7 +164,7 @@
         <article class="card dahahi-card">
           <div>
             <h3>Kết nối máy quét mặt DAHAHI DAH-1017</h3>
-            <p>Cắm máy DAH-1017 vào LAN cùng mạng với máy tính chạy QLGym. Nhập website DAHAHI, API Secret Key và mã thiết bị. Mã chấm công trên DAHAHI phải trùng mã hội viên, hoặc điền vào ô “Mã trên máy quét mặt” của hội viên.</p>
+            <p>Cắm máy DAH-1017 vào LAN cùng mạng với máy tính chạy QLGym. Nhập website DAHAHI, API Secret Key và mã thiết bị. Hội viên đưa mặt vào máy đăng ký, máy tự tạo mã và app tự gắn mã đó cho hội viên.</p>
           </div>
           <form id="dahahiForm" class="dahahi-form">
             <label>Website DAHAHI<input name="domain" placeholder="https://..." /></label>
@@ -180,6 +180,15 @@
             </div>
             <p id="dahahiStatus" class="device-info"></p>
           </form>
+        </article>
+        <article class="card simulate-card">
+          <h3>Chưa có máy? Quét thử giả lập</h3>
+          <p>Bấm nút dưới đây để app đóng vai máy DAH-1017 gửi một lượt quét. Dùng để test luồng điểm danh, thông báo và tự gắn mã mặt ngay trên máy tính, không cần máy thật.</p>
+          <div class="actions">
+            <select id="simulateMember"></select>
+            <button class="primary" id="simulateScanBtn" type="button">Quét mặt giả lập</button>
+            <button class="secondary" id="simulateUnknownBtn" type="button">Mặt lạ giả lập</button>
+          </div>
         </article>
         <article class="card unknown-face-card">
           <h3>Mặt mới chưa gắn hội viên</h3>
