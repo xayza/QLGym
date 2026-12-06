@@ -21,7 +21,7 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 const money = (value) => `${Number(value || 0).toLocaleString('vi-VN')}đ`;
-const statusText = { active: 'Đang tập', expired: 'Hết hạn', locked: 'Tạm khóa', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
+const statusText = { active: 'Đang tập', pending: 'Sắp bắt đầu', expired: 'Hết hạn', locked: 'Tạm khóa', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
 const pageMeta = {
   kiosk: ['Điểm danh tự động', 'Hội viên đến quét mặt là xong, màn hình hiện đúng người và thông tin.'],
   dashboard: ['Tổng quan', 'Theo dõi nhanh tình hình phòng tập hôm nay.'],
@@ -170,8 +170,8 @@ function renderPlans() {
 }
 
 function renderPromotions() {
-  table($('#promotionsTable'), ['Chương trình', 'Thời gian', 'Áp dụng', 'Ưu đãi', 'Trạng thái', 'Thao tác'], state.promotions.map((p) => `
-    <tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.start_date)} → ${esc(p.end_date)}</td><td>${esc(p.plan_name || 'Tất cả gói')}</td><td>${esc(promotionBenefit(p))}</td><td>${promotionBadge(p.status)}</td>
+  table($('#promotionsTable'), ['Chương trình', 'Thời gian', 'Áp dụng', 'Ưu đãi', 'Đối tượng', 'Trạng thái', 'Thao tác'], state.promotions.map((p) => `
+    <tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.start_date)} → ${esc(p.end_date)}</td><td>${esc(p.plan_name || 'Tất cả gói')}</td><td>${esc(promotionBenefit(p))}</td><td>${promotionAudienceLabel(p)}</td><td>${promotionBadge(p.status)}</td>
     <td><div class="actions">${p.status === 'active' ? `<button class="primary small-btn" onclick="newSubscription('', '', ${p.id})">Đăng ký</button>` : ''}<button class="secondary small-btn" onclick="openPromotionUsage(${p.id})">Lượt dùng</button><button class="secondary small-btn" onclick="editPromotion(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePromotion(${p.id})">Xóa</button></div></td></tr>`));
 }
 
@@ -327,7 +327,41 @@ function closeModal() { $('#modal').classList.add('hidden'); }
 function memberOptions(selected = '') { return state.members.map((m) => `<option value="${m.id}" ${String(m.id) === String(selected) ? 'selected' : ''}>${esc(m.full_name)} (${esc(m.code)})</option>`).join(''); }
 function planOptions(selected = '') { return state.plans.filter((p) => p.is_active).map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${money(p.price_vnd)}</option>`).join(''); }
 function invoiceOptions(selected = '') { return state.invoices.filter((i) => i.debt_vnd > 0).map((i) => `<option value="${i.id}" ${String(i.id) === String(selected) ? 'selected' : ''}>${esc(i.member_name)} - còn nợ ${money(i.debt_vnd)}</option>`).join(''); }
-function promotionOptions(selected = '') { return `<option value="">Không áp dụng</option>` + state.promotions.filter((p) => p.status === 'active').map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${esc(promotionBenefit(p))}</option>`).join(''); }
+function promotionAudienceLabel(promotion) {
+  if (promotion.applies_to === 'new_member') return 'thành viên mới';
+  if (promotion.applies_to === 'renewal') return 'gia hạn';
+  return 'mọi đăng ký';
+}
+function memberIsNew(memberId) {
+  if (!memberId) return true;
+  return !state.subscriptions.some((s) => s.member_id === Number(memberId));
+}
+function eligiblePromotions(memberId = '', planId = '') {
+  const isNew = memberIsNew(memberId);
+  return state.promotions.filter((p) => {
+    if (p.status !== 'active') return false;
+    if (p.plan_id && planId && Number(p.plan_id) !== Number(planId)) return false;
+    if (p.applies_to === 'new_member' && !isNew) return false;
+    if (p.applies_to === 'renewal' && isNew) return false;
+    return true;
+  });
+}
+function promotionValue(promotion, plan) {
+  if (!plan) return 0;
+  if (promotion.benefit_type === 'discount_percent') return Math.round(plan.price_vnd * promotion.discount_value / 100);
+  if (promotion.benefit_type === 'discount_fixed') return Math.min(promotion.discount_value, plan.price_vnd);
+  return Math.round(plan.price_vnd * (promotion.bonus_days || 0) / Math.max(plan.duration_months * 30, 1));
+}
+function bestPromotionId(memberId = '', planId = '') {
+  const plan = state.plans.find((p) => p.id === Number(planId));
+  const eligible = eligiblePromotions(memberId, planId);
+  if (!eligible.length) return '';
+  return eligible.slice().sort((a, b) => promotionValue(b, plan) - promotionValue(a, plan))[0].id;
+}
+function promotionOptions(selected = '', memberId = '', planId = '') {
+  const chosen = selected === '' ? bestPromotionId(memberId, planId) : selected;
+  return `<option value="">Không áp dụng</option>` + eligiblePromotions(memberId, planId).map((p) => `<option value="${p.id}" ${String(p.id) === String(chosen) ? 'selected' : ''}>${esc(p.name)} - ${esc(promotionBenefit(p))} (${promotionAudienceLabel(p)})</option>`).join('');
+}
 function planOptionsWithAll(selected = '') { return `<option value="">Tất cả gói</option>` + state.plans.map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)}</option>`).join(''); }
 
 function memberForm(member = {}) {
@@ -406,6 +440,12 @@ function promotionForm(promotion = {}) {
     </select></label>
     <label>Giá trị giảm (% hoặc VNĐ)<input name="discount_value" type="number" min="0" value="${esc(promotion.discount_value || '')}" /></label>
     <label>Số ngày tặng thêm<input name="bonus_days" type="number" min="0" value="${esc(promotion.bonus_days || '')}" /></label>
+    <label>Áp dụng cho<select name="applies_to">
+      <option value="all" ${promotion.applies_to === 'all' ? 'selected' : ''}>Mọi đăng ký</option>
+      <option value="new_member" ${promotion.applies_to === 'new_member' ? 'selected' : ''}>Chỉ thành viên mới đăng ký lần đầu</option>
+      <option value="renewal" ${promotion.applies_to === 'renewal' ? 'selected' : ''}>Chỉ thành viên gia hạn</option>
+    </select></label>
+    <p class="device-info full">Khuyến mại tính theo ngày đăng ký: đăng ký trong thời gian khuyến mại thì được hưởng, kể cả ngày bắt đầu tập nằm sau đợt khuyến mại.</p>
     <label class="checkbox full"><input name="is_active" type="checkbox" ${promotion.is_active === 0 ? '' : 'checked'} /> Bật chương trình</label>`;
 }
 function normalizePromotion(data) { data.plan_id = data.plan_id === '' ? null : Number(data.plan_id); data.discount_value = Number(data.discount_value || 0); data.bonus_days = Number(data.bonus_days || 0); return data; }
@@ -413,15 +453,37 @@ function newPromotion() { openModal('Thêm khuyến mại', promotionForm(), (da
 function editPromotion(id) { const p = state.promotions.find((x) => x.id === id); openModal('Sửa khuyến mại', promotionForm(p), (data) => api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(normalizePromotion(data)) })); }
 async function deletePromotion(id) { if (!confirm('Xóa chương trình khuyến mại này?')) return; await api(`/api/promotions/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 
+function subscriptionEndDate(startText, months, bonusDays = 0) {
+  const start = startText ? new Date(`${startText}T00:00:00`) : new Date();
+  const end = new Date(start.getFullYear(), start.getMonth() + Number(months), start.getDate());
+  end.setDate(end.getDate() - 1 + Number(bonusDays || 0));
+  return end.toISOString().slice(0, 10);
+}
+function updateSubscriptionPreview(refreshPromotions = false) {
+  const form = $('#modalForm');
+  if (!form?.elements.member_id) return;
+  const memberId = form.elements.member_id.value;
+  const planId = form.elements.plan_id.value;
+  if (refreshPromotions) form.elements.promotion_id.innerHTML = promotionOptions('', memberId, planId);
+  const plan = state.plans.find((p) => p.id === Number(planId));
+  const promotion = state.promotions.find((p) => p.id === Number(form.elements.promotion_id.value));
+  const preview = $('#subscriptionPreview');
+  if (!plan || !preview) return;
+  const discount = promotion ? promotionValue(promotion, plan) : 0;
+  const bonus = promotion?.benefit_type === 'bonus_days' ? promotion.bonus_days : 0;
+  const total = promotion?.benefit_type === 'bonus_days' ? plan.price_vnd : plan.price_vnd - discount;
+  preview.innerHTML = `Giá gói ${money(plan.price_vnd)}${promotion ? ` · ${esc(promotion.name)}: ${esc(promotionBenefit(promotion))}` : ''} · <strong>Phải thu ${money(total)}</strong> · Hết hạn ${subscriptionEndDate(form.elements.start_date.value, plan.duration_months, bonus)}${memberIsNew(memberId) ? ' · Thành viên mới' : ' · Đã từng đăng ký'}`;
+}
 function newSubscription(memberId = '', planId = '', promotionId = '') {
-  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" /></label><label>Khuyến mại<select name="promotion_id">${promotionOptions(promotionId)}</select></label>`, async (data) => {
+  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true)">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true)">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" onchange="updateSubscriptionPreview()" /></label><label>Khuyến mại (tự chọn ưu đãi tốt nhất theo ngày đăng ký hôm nay)<select name="promotion_id" onchange="updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label><p id="subscriptionPreview" class="device-info full"></p>`, async (data) => {
     const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) });
     setTimeout(() => openMemberDetail(created.member_id), 350);
     return created;
   });
+  updateSubscriptionPreview();
 }
-function renewSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id">${planOptions(s.plan_id)}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions()}</select></label>`, async (data) => { const created = await api(`/api/subscriptions/${id}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s.member_id), 350); return created; }); }
-function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Đổi gói', `<label>Gói mới<select name="plan_id">${planOptions()}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions()}</select></label>`, async (data) => { const created = await api(`/api/subscriptions/${id}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s?.member_id), 350); return created; }); }
+function renewSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id">${planOptions(s.plan_id)}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions('', s.member_id, s.plan_id)}</select></label>`, async (data) => { const created = await api(`/api/subscriptions/${id}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s.member_id), 350); return created; }); }
+function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Đổi gói', `<label>Gói mới<select name="plan_id">${planOptions()}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions('', s?.member_id, s?.plan_id)}</select></label><p class="device-info full">Giá trị phần chưa dùng của gói cũ sẽ được trừ vào hóa đơn gói mới.</p>`, async (data) => { const created = await api(`/api/subscriptions/${id}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s?.member_id), 350); return created; }); }
 
 function newPayment(invoiceId = '') {
   const invoice = state.invoices.find((item) => item.id === Number(invoiceId));

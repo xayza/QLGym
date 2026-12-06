@@ -172,6 +172,80 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(detail["payments"][0]["amount_vnd"], 100000)
         self.assertEqual(detail["open_checkin"]["id"], checkin["id"])
 
+    def test_promotion_audience_and_registration_date(self) -> None:
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        renewal_promo = services.create_promotion(
+            self.conn,
+            {
+                "name": "Gia hạn giảm 20%",
+                "start_date": "2020-01-01",
+                "end_date": "2999-12-31",
+                "benefit_type": "discount_percent",
+                "discount_value": 20,
+                "applies_to": "renewal",
+            },
+        )
+        new_member = services.create_member(self.conn, {"full_name": "Thành Viên Mới", "phone": "0900000010"})
+        with self.assertRaises(services.GymError):
+            services.create_subscription(
+                self.conn,
+                {"member_id": new_member["id"], "plan_id": plan["id"], "promotion_id": renewal_promo["id"]},
+            )
+        services.create_subscription(self.conn, {"member_id": new_member["id"], "plan_id": plan["id"]})
+        renewed = services.renew_subscription(self.conn, services.list_subscriptions(self.conn, new_member["id"])[0]["id"], {"promotion_id": renewal_promo["id"]})
+        self.assertEqual(renewed["promotion_id"], renewal_promo["id"])
+
+        # Đăng ký trong đợt khuyến mại nhưng bắt đầu tập sau đợt vẫn được hưởng;
+        # đăng ký sau khi đợt kết thúc thì không, kể cả lùi ngày bắt đầu vào đợt.
+        short_promo = services.create_promotion(
+            self.conn,
+            {
+                "name": "Đợt ngắn",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-10",
+                "benefit_type": "discount_fixed",
+                "discount_value": 50000,
+                "applies_to": "all",
+            },
+        )
+        late_member = services.create_member(self.conn, {"full_name": "Đăng Ký Muộn", "phone": "0900000011"})
+        future_start = services.create_subscription(
+            self.conn,
+            {
+                "member_id": late_member["id"],
+                "plan_id": plan["id"],
+                "start_date": "2027-01-01",
+                "registration_date": "2026-12-05",
+                "promotion_id": short_promo["id"],
+            },
+        )
+        self.assertEqual(future_start["promotion_id"], short_promo["id"])
+        self.assertEqual(services.get_member(self.conn, late_member["id"])["status"], "pending")
+        with self.assertRaises(services.GymError):
+            services.create_subscription(
+                self.conn,
+                {
+                    "member_id": late_member["id"],
+                    "plan_id": plan["id"],
+                    "start_date": "2026-12-05",
+                    "registration_date": "2026-12-20",
+                    "promotion_id": short_promo["id"],
+                },
+            )
+
+    def test_change_subscription_credits_unused_value(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Đổi Gói", "phone": "0900000012"})
+        old_plan = services.create_plan(self.conn, {"name": "1 tháng 10 buổi", "price_vnd": 500000, "duration_months": 1, "session_limit": 10})
+        new_plan = services.create_plan(self.conn, {"name": "3 tháng", "price_vnd": 1200000, "duration_months": 3})
+        subscription = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": old_plan["id"]})
+        checkin = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, checkin["id"])
+        changed = services.change_subscription(self.conn, subscription["id"], {"plan_id": new_plan["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        self.assertEqual(changed["plan_id"], new_plan["id"])
+        self.assertEqual(invoice["discount_vnd"], 450000)
+        self.assertEqual(invoice["debt_vnd"], 750000)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

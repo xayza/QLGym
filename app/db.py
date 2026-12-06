@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS promotions (
     benefit_type TEXT NOT NULL CHECK (benefit_type IN ('discount_percent', 'discount_fixed', 'bonus_days')),
     discount_value INTEGER NOT NULL DEFAULT 0,
     bonus_days INTEGER NOT NULL DEFAULT 0,
+    applies_to TEXT NOT NULL DEFAULT 'all' CHECK (applies_to IN ('all', 'new_member', 'renewal')),
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -202,10 +203,12 @@ def connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection
     return conn
 
 
-def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, definition: str) -> bool:
     columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
     if column not in columns:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        return True
+    return False
 
 
 def migrate(conn: sqlite3.Connection) -> None:
@@ -213,6 +216,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
     _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "promotions", "bonus_days", "INTEGER NOT NULL DEFAULT 0")
+    if _add_column_if_missing(conn, "promotions", "applies_to", "TEXT NOT NULL DEFAULT 'all'"):
+        # Khuyến mại tặng ngày cũ chỉ dành cho người mới đăng ký.
+        conn.execute("UPDATE promotions SET applies_to = 'new_member' WHERE benefit_type = 'bonus_days'")
     _add_column_if_missing(conn, "face_events", "external_event_id", "TEXT NOT NULL DEFAULT ''")
     conn.execute(
         """
