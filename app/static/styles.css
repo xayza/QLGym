@@ -234,3 +234,10 @@ td:first-child { font-weight: 650; }
 .scan-toast span { font-weight: 800; margin-top: 2px; }
 .scan-toast small { opacity: .82; margin-top: 3px; }
 .scan-toast .scan-avatar { width: 64px; height: 64px; font-size: 24px; }
+.quick-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+.quick-actions button { padding: 12px 18px; font-size: 15px; }
+.table-card { overflow: auto; max-height: 70vh; }
+.table-card thead th { position: sticky; top: 0; background: #f8fafc; z-index: 1; }
+tbody tr:hover { background: #f0f9ff; }
+.more-fields summary { cursor: pointer; font-weight: 700; color: #0369a1; padding: 6px 0; }
+.more-fields .form-grid { margin-top: 10px; }

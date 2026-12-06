@@ -64,6 +64,14 @@
       </header>
 
       <section id="dashboardPage" class="page">
+        <div class="quick-actions">
+          <button class="primary" onclick="newMember()">+ Hội viên</button>
+          <button class="secondary" onclick="newSubscription()">Đăng ký gói</button>
+          <button class="secondary" onclick="showPage('payments')">Thu tiền</button>
+          <button class="secondary" onclick="newSale()">Bán hàng</button>
+          <button class="secondary" onclick="showPage('classes')">Lớp học</button>
+          <button class="secondary" onclick="showPage('checkins')">Điểm danh</button>
+        </div>
         <div id="statGrid" class="stat-grid"></div>
         <div class="grid two">
           <article class="card">

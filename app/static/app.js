@@ -380,7 +380,7 @@ function newTrainer() {
 }
 async function deleteTrainer(id) { if (!confirm('Xóa PT này?')) return; await api(`/api/trainers/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 function newPtSession() {
-  openModal('Thêm lịch PT', `<label>PT<select name="trainer_id">${trainerOptions()}</select></label><label>Hội viên<select name="member_id">${memberOptions()}</select></label><label>Thời gian<input name="scheduled_at" type="datetime-local" required /></label><label>Giá buổi<input name="price_vnd" type="number" min="0" value="0" /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/pt-sessions', { method: 'POST', body: JSON.stringify({ trainer_id: Number(data.trainer_id), member_id: Number(data.member_id), scheduled_at: data.scheduled_at.replace('T', ' '), price_vnd: Number(data.price_vnd || 0), note: data.note }) }));
+  openModal('Thêm lịch PT', `<label>PT<select name="trainer_id">${trainerOptions()}</select></label><label>Hội viên<select name="member_id">${memberOptions()}</select></label><label>Thời gian<input name="scheduled_at" type="datetime-local" required /></label><label>Giá buổi<input name="price_vnd" type="text" inputmode="numeric" data-money value="0" /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/pt-sessions', { method: 'POST', body: JSON.stringify({ trainer_id: Number(data.trainer_id), member_id: Number(data.member_id), scheduled_at: data.scheduled_at.replace('T', ' '), price_vnd: Number(data.price_vnd || 0), note: data.note }) }));
 }
 async function updatePtSession(id, status) { await api(`/api/pt-sessions/${id}`, { method: 'PUT', body: JSON.stringify({ status }) }); await loadAll(); toast('Đã cập nhật'); }
 
@@ -406,7 +406,7 @@ async function cancelClassBooking(bookingId, sessionId) {
   viewClassBookings(sessionId);
 }
 function productForm(product = {}) {
-  return `<label>Tên sản phẩm<input name="name" value="${esc(product.name || '')}" required /></label><label>Giá<input name="price_vnd" type="number" min="0" value="${product.price_vnd || 0}" /></label><label>Tồn kho<input name="stock" type="number" min="0" value="${product.stock || 0}" /></label>`;
+  return `<label>Tên sản phẩm<input name="name" value="${esc(product.name || '')}" required /></label><label>Giá<input name="price_vnd" type="text" inputmode="numeric" data-money value="${product.price_vnd || 0}" /></label><label>Tồn kho<input name="stock" type="number" min="0" value="${product.stock || 0}" /></label>`;
 }
 function newProduct() { openModal('Thêm sản phẩm', productForm(), (data) => api('/api/products', { method: 'POST', body: JSON.stringify({ name: data.name, price_vnd: Number(data.price_vnd || 0), stock: Number(data.stock || 0) }) })); }
 function editProduct(id) { const p = state.products.find((item) => item.id === id); openModal('Sửa sản phẩm', productForm(p), (data) => api(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify({ name: data.name, price_vnd: Number(data.price_vnd || 0), stock: Number(data.stock || 0) }) })); }
@@ -448,7 +448,7 @@ function printReceipt(invoiceId) {
 }
 
 function newExpense() {
-  openModal('Thêm chi phí', `<label>Ngày chi<input name="spent_on" type="date" required /></label><label>Danh mục<input name="category" placeholder="Điện, nước, lương, sửa chữa..." required /></label><label>Số tiền<input name="amount_vnd" type="number" min="1" required /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/expenses', { method: 'POST', body: JSON.stringify({ ...data, amount_vnd: Number(data.amount_vnd) }) }));
+  openModal('Thêm chi phí', `<label>Ngày chi<input name="spent_on" type="date" required /></label><label>Danh mục<input name="category" placeholder="Điện, nước, lương, sửa chữa..." required /></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money required /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/expenses', { method: 'POST', body: JSON.stringify({ ...data, amount_vnd: Number(data.amount_vnd) }) }));
 }
 async function deleteExpense(id) { if (!confirm('Xóa chi phí này?')) return; await api(`/api/expenses/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 async function exportCsv(kind) {
@@ -513,9 +513,16 @@ function openModal(title, fieldsHtml, onSubmit) {
   const form = $('#modalForm');
   form.innerHTML = `<div class="form-grid">${fieldsHtml}</div><button class="primary" type="submit">Lưu</button>`;
   $('#modal').classList.remove('hidden');
+  form.querySelectorAll('[data-money]').forEach((input) => {
+    const format = () => { const digits = input.value.replace(/\D/g, ''); input.value = digits ? Number(digits).toLocaleString('vi-VN') : ''; };
+    format();
+    input.addEventListener('input', format);
+  });
+  form.querySelector('input:not([type="hidden"]), select, textarea')?.focus();
   form.onsubmit = async (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form).entries());
+    form.querySelectorAll('[data-money]').forEach((input) => { data[input.name] = input.value.replace(/\D/g, ''); });
     document.querySelectorAll('#modalForm input[type="checkbox"]').forEach((input) => { data[input.name] = input.checked; });
     const avatarFile = form.elements.avatar_file?.files?.[0];
     delete data.avatar_file;
@@ -577,16 +584,18 @@ function memberForm(member = {}) {
   return `
     <label>Họ tên<input name="full_name" value="${esc(member.full_name || '')}" required /></label>
     <label>Số điện thoại<input name="phone" value="${esc(member.phone || '')}" required /></label>
-    <label>Email<input name="email" value="${esc(member.email || '')}" /></label>
-    <label>Giới tính<input name="gender" value="${esc(member.gender || '')}" placeholder="Nam/Nữ" /></label>
     <label>Ngày sinh<input name="birth_date" type="date" value="${esc(member.birth_date || '')}" /></label>
     <div class="avatar-field full">
       ${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}
       <label>Ảnh mặt hội viên<input name="avatar_file" type="file" accept="image/*" capture="user" onchange="previewAvatar(this)" /><small>Ảnh hiện ở danh sách hội viên và thông báo khi quét mặt.</small></label>
       <input name="avatar_path" type="hidden" value="${esc(member.avatar_path || '')}" />
     </div>
-    <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
-    <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
+    <details class="full more-fields"><summary>Thông tin thêm</summary><div class="form-grid">
+      <label>Email<input name="email" value="${esc(member.email || '')}" /></label>
+      <label>Giới tính<input name="gender" value="${esc(member.gender || '')}" placeholder="Nam/Nữ" /></label>
+      <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
+      <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
+    </div></details>
     ${member.id ? '' : '<label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>'}
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${member.is_locked ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
 }
@@ -625,7 +634,7 @@ async function deleteMember(id) { if (!confirm('Xóa hội viên này? Lịch s�
 function planForm(plan = {}) {
   return `
     <label>Thời hạn (tháng)<input name="duration_months" type="number" min="1" step="1" value="${plan.duration_months || 1}" placeholder="Ví dụ: 2, 5, 9, 18" required /></label>
-    <label>Giá (VNĐ)<input name="price_vnd" type="number" min="0" value="${esc(plan.price_vnd || '')}" required /></label>
+    <label>Giá (VNĐ)<input name="price_vnd" type="text" inputmode="numeric" data-money value="${esc(plan.price_vnd || '')}" required /></label>
     <label>Số buổi (để trống = không giới hạn)<input name="session_limit" type="number" min="1" value="${esc(plan.session_limit || '')}" /></label>
     <label class="checkbox full"><input name="is_active" type="checkbox" ${plan.is_active === 0 ? '' : 'checked'} /> Đang bán gói này</label>`;
 }
@@ -682,7 +691,7 @@ function updateSubscriptionPreview(refreshPromotions = false) {
   preview.innerHTML = `Giá gói ${money(plan.price_vnd)}${promotion ? ` · ${esc(promotion.name)}: ${esc(promotionBenefit(promotion))}` : ''} · <strong>Phải thu ${money(total)}</strong> · Hết hạn ${subscriptionEndDate(form.elements.start_date.value, plan.duration_months, bonus)}${memberIsNew(memberId) ? ' · Thành viên mới' : ' · Đã từng đăng ký'}`;
 }
 function newSubscription(memberId = '', planId = '', promotionId = '') {
-  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true)">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true)">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" onchange="updateSubscriptionPreview()" /></label><label>Khuyến mại (tự chọn ưu đãi tốt nhất theo ngày đăng ký hôm nay)<select name="promotion_id" onchange="updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label><p id="subscriptionPreview" class="device-info full"></p>`, async (data) => {
+  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true)">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true)">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${new Date().toISOString().slice(0, 10)}" onchange="updateSubscriptionPreview()" /></label><label>Khuyến mại (tự chọn ưu đãi tốt nhất theo ngày đăng ký hôm nay)<select name="promotion_id" onchange="updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label><p id="subscriptionPreview" class="device-info full"></p>`, async (data) => {
     const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) });
     setTimeout(() => openMemberDetail(created.member_id), 350);
     return created;
@@ -694,7 +703,7 @@ function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id
 
 function newPayment(invoiceId = '') {
   const invoice = state.invoices.find((item) => item.id === Number(invoiceId));
-  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="number" min="1" value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản</option></select></label><label>Ghi chú<input name="note" /></label>`, async (data) => {
+  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản</option></select></label><label>Ghi chú<input name="note" /></label>`, async (data) => {
     const payment = await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) });
     const paidInvoice = state.invoices.find((item) => item.id === Number(data.invoice_id));
     if (paidInvoice) setTimeout(() => openMemberDetail(paidInvoice.member_id), 350);
