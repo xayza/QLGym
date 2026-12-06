@@ -795,6 +795,24 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.check_in(self.conn, {"member_id": expired_member["id"]})
 
+    def test_face_reuse_tc416_435(self) -> None:
+        # TC430: hai lần quét cùng mặt lạ trong 30 giây chỉ tạo một bản ghi mặt lạ.
+        services.face_scan(self.conn, {"external_member_id": "FACE-TC430"})
+        services.face_scan(self.conn, {"external_member_id": "FACE-TC430"})
+        unknown = [e for e in services.list_face_events(self.conn) if e.get("external_member_id") == "FACE-TC430" and not e.get("member_id")]
+        self.assertEqual(len(unknown), 1)
+        # TC427/433: dùng mặt tạo hội viên thì mặt rời danh sách chờ liên kết.
+        member = services.create_member(self.conn, {"full_name": "Mặt TC433", "phone": "0900000501"})
+        services.set_member_face_code(self.conn, member["id"], {"external_member_id": "FACE-TC430"})
+        remaining = [e for e in services.list_face_events(self.conn) if e.get("external_member_id") == "FACE-TC430" and not e.get("member_id")]
+        self.assertEqual(remaining, [])
+        # TC429: quét lại mặt đã liên kết nhận đúng hội viên cũ.
+        plan = services.create_plan(self.conn, {"price_vnd": 100000, "duration_months": 1})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        result = services.face_scan(self.conn, {"external_member_id": "FACE-TC430"})
+        self.assertEqual(result["action"], "checkin")
+        self.assertEqual(result["member"]["id"], member["id"])
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

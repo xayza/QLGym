@@ -339,6 +339,11 @@ def set_member_face_code(conn: sqlite3.Connection, member_id: int, payload: dict
     if owner is not None:
         raise GymError("Mã mặt này đã gắn cho hội viên khác")
     upsert_face_enrollment(conn, member_id, external_id)
+    conn.execute(
+        "UPDATE face_events SET member_id = ? WHERE external_member_id = ? AND member_id IS NULL",
+        (member_id, external_id),
+    )
+    conn.commit()
     return get_member(conn, int(member["id"]))
 
 
@@ -1220,7 +1225,20 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
     try:
         member = resolve_face_member(conn, payload)
     except GymError as exc:
-        record_face_event(conn, payload, None, "rejected")
+        identifier = _extract_face_identifier(payload)
+        recent = None
+        if identifier:
+            recent = conn.execute(
+                """
+                SELECT id FROM face_events
+                WHERE external_member_id = ? AND member_id IS NULL AND result = 'rejected'
+                  AND (julianday('now') - julianday(occurred_at)) * 86400 < 30
+                ORDER BY id DESC LIMIT 1
+                """,
+                (identifier,),
+            ).fetchone()
+        if recent is None:
+            record_face_event(conn, payload, None, "rejected")
         return {"accepted": False, "action": "rejected", "message": str(exc), "member": None, "checkin": None}
     member_id = int(member["id"])
     scan_image = str(_first_value(payload, ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")) or "").strip()
