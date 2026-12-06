@@ -1212,6 +1212,15 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
         return {"accepted": False, "action": "rejected", "message": str(exc), "member": get_member(conn, member_id), "checkin": None}
 
 
+def delete_face_event(conn: sqlite3.Connection, event_id: int) -> dict:
+    row = conn.execute("SELECT id FROM face_events WHERE id = ?", (event_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy lượt quét")
+    conn.execute("DELETE FROM face_events WHERE id = ?", (event_id,))
+    conn.commit()
+    return {"deleted": True, "id": event_id}
+
+
 def list_face_events(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """

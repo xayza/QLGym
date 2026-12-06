@@ -329,8 +329,16 @@ function renderKiosk() {
         <select id="unknownMember-${event.id}">${state.members.length ? memberOptions() : '<option value="">Chưa có hội viên</option>'}</select>
         <button class="primary small-btn" onclick="newMemberFromFace(${event.id})">Thêm hội viên</button>
         <button class="secondary small-btn" onclick="assignFaceCode(${event.id}, '${esc(event.external_member_id)}')">Gắn hội viên</button>
+        <button class="danger small-btn" onclick="deleteFaceEvent(${event.id})">Xóa</button>
       </div>`).join('') : '<p>Không có mặt mới cần gắn.</p>';
   }
+}
+
+async function deleteFaceEvent(eventId) {
+  if (!confirm('Xóa lượt quét test này?')) return;
+  await api(`/api/face-events/${eventId}`, { method: 'DELETE' });
+  await loadAll();
+  toast('Đã xóa lượt quét');
 }
 
 async function assignFaceCode(eventId, externalId) {

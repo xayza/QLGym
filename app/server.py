@@ -269,6 +269,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         transfer_match = re.fullmatch(r"/api/subscriptions/(\d+)/transfer", path)
         checkout_match = re.fullmatch(r"/api/checkins/(\d+)/checkout", path)
         expense_match = re.fullmatch(r"/api/expenses/(\d+)", path)
+        face_event_match = re.fullmatch(r"/api/face-events/(\d+)", path)
         trainer_match = re.fullmatch(r"/api/trainers/(\d+)", path)
         pt_session_match = re.fullmatch(r"/api/pt-sessions/(\d+)", path)
         user_match = re.fullmatch(r"/api/users/(\d+)", path)
@@ -321,6 +322,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.create_expense(conn, payload, int(user["id"]))
         if expense_match and method == "DELETE":
             return services.delete_expense(conn, int(expense_match.group(1)), int(user["id"]))
+        if face_event_match and method == "DELETE":
+            return services.delete_face_event(conn, int(face_event_match.group(1)))
         if path == "/api/trainers" and method == "POST":
             return services.create_trainer(conn, payload, int(user["id"]))
         if trainer_match and method == "DELETE":
