@@ -66,6 +66,13 @@ def member_status(conn: sqlite3.Connection, member: sqlite3.Row, on: date | None
         return "deleted"
     if member["is_locked"]:
         return "locked"
+    day_text = (on or today()).isoformat()
+    frozen = conn.execute(
+        "SELECT id FROM subscriptions WHERE member_id = ? AND status = 'active' AND frozen_until IS NOT NULL AND frozen_until >= ? LIMIT 1",
+        (int(member["id"]), day_text),
+    ).fetchone()
+    if frozen:
+        return "frozen"
     active = active_subscription(conn, int(member["id"]), on)
     if active:
         return "active"
@@ -569,11 +576,12 @@ def active_subscription(conn: sqlite3.Connection, member_id: int, on: date | Non
         SELECT s.*, p.name AS plan_name, p.price_vnd AS plan_price_vnd
         FROM subscriptions s JOIN plans p ON p.id = s.plan_id
         WHERE s.member_id = ? AND s.status = 'active' AND s.start_date <= ? AND s.end_date >= ?
+          AND (s.frozen_until IS NULL OR s.frozen_until < ?)
           AND (s.sessions_total IS NULL OR s.sessions_used < s.sessions_total)
         ORDER BY s.end_date DESC
         LIMIT 1
         """,
-        (member_id, day, day),
+        (member_id, day, day, day),
     ).fetchone()
     return row_to_dict(row)
 
@@ -1295,6 +1303,381 @@ def sync_dahahi(conn: sqlite3.Connection, fetcher=None) -> dict:
     raise GymError(status)
 
 
+def audit(conn: sqlite3.Connection, user_id: int | None, action: str, detail: str = "") -> None:
+    conn.execute("INSERT INTO audit_logs(user_id, action, detail) VALUES (?, ?, ?)", (user_id, action, detail))
+
+
+def list_audit_logs(conn: sqlite3.Connection, limit: int = 100) -> list[dict]:
+    return rows_to_dicts(conn.execute(
+        """
+        SELECT a.*, u.username FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+        ORDER BY a.id DESC LIMIT ?
+        """, (limit,)
+    ).fetchall())
+
+
+def subscription_used_value(conn: sqlite3.Connection, subscription: dict) -> int:
+    invoice = conn.execute(
+        "SELECT * FROM invoices WHERE subscription_id = ? ORDER BY id DESC LIMIT 1", (subscription["id"],)
+    ).fetchone()
+    if invoice is None:
+        return 0
+    net_price = max(int(invoice["total_vnd"]) - int(invoice["discount_vnd"]), 0)
+    if subscription.get("sessions_total"):
+        used = min(int(subscription["sessions_used"]), int(subscription["sessions_total"]))
+        return round(net_price * used / int(subscription["sessions_total"]))
+    start = parse_date(subscription["start_date"])
+    end = parse_date(subscription["end_date"])
+    total_days = max((end - start).days + 1, 1)
+    used_days = min(max((today() - start).days + 1, 0), total_days) if today() >= start else 0
+    return round(net_price * used_days / total_days)
+
+
+def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
+    subscription = get_subscription(conn, subscription_id)
+    if subscription["status"] != "active":
+        raise GymError("Chỉ bảo lưu được gói đang hoạt động")
+    if subscription.get("frozen_until") and subscription["frozen_until"] >= today().isoformat():
+        raise GymError("Gói đang trong thời gian bảo lưu")
+    days = int(payload.get("days", 0) or 0)
+    if days <= 0:
+        raise GymError("Số ngày bảo lưu phải lớn hơn 0")
+    frozen_until = today() + timedelta(days=days - 1)
+    new_end = parse_date(subscription["end_date"]) + timedelta(days=days)
+    conn.execute(
+        "UPDATE subscriptions SET frozen_until = ?, end_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (frozen_until.isoformat(), new_end.isoformat(), subscription_id),
+    )
+    audit(conn, user_id, "freeze_subscription", f"Gói #{subscription_id} bảo lưu {days} ngày: {payload.get('reason', '')}")
+    conn.commit()
+    return get_subscription(conn, subscription_id)
+
+
+def resume_subscription(conn: sqlite3.Connection, subscription_id: int, user_id: int | None = None) -> dict:
+    subscription = get_subscription(conn, subscription_id)
+    frozen_until = subscription.get("frozen_until")
+    if not frozen_until or frozen_until < today().isoformat():
+        raise GymError("Gói không đang bảo lưu")
+    remaining = (parse_date(frozen_until) - today()).days + 1
+    new_end = parse_date(subscription["end_date"]) - timedelta(days=remaining)
+    conn.execute(
+        "UPDATE subscriptions SET frozen_until = NULL, end_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (new_end.isoformat(), subscription_id),
+    )
+    audit(conn, user_id, "resume_subscription", f"Gói #{subscription_id} mở bảo lưu sớm, trừ {remaining} ngày")
+    conn.commit()
+    return get_subscription(conn, subscription_id)
+
+
+def cancel_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
+    subscription = get_subscription(conn, subscription_id)
+    if subscription["status"] in {"cancelled", "changed"}:
+        raise GymError("Gói đã kết thúc")
+    invoice = conn.execute(
+        "SELECT * FROM invoices WHERE subscription_id = ? ORDER BY id DESC LIMIT 1", (subscription_id,)
+    ).fetchone()
+    refund_amount = 0
+    if invoice is not None:
+        used_value = subscription_used_value(conn, subscription)
+        refund_amount = max(int(invoice["paid_vnd"]) - used_value, 0)
+        if refund_amount > 0:
+            conn.execute(
+                "INSERT INTO refunds(invoice_id, member_id, amount_vnd, reason, created_by) VALUES (?, ?, ?, ?, ?)",
+                (invoice["id"], subscription["member_id"], refund_amount, str(payload.get("reason", "")), user_id),
+            )
+            conn.execute(
+                "UPDATE invoices SET paid_vnd = paid_vnd - ?, status = 'cancelled' WHERE id = ?",
+                (refund_amount, invoice["id"]),
+            )
+        else:
+            conn.execute("UPDATE invoices SET status = 'cancelled' WHERE id = ?", (invoice["id"],))
+    conn.execute(
+        "UPDATE subscriptions SET status = 'cancelled', frozen_until = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (subscription_id,),
+    )
+    audit(conn, user_id, "cancel_subscription", f"Gói #{subscription_id} hủy, hoàn {refund_amount}đ: {payload.get('reason', '')}")
+    conn.commit()
+    result = get_subscription(conn, subscription_id)
+    result["refund_vnd"] = refund_amount
+    return result
+
+
+def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
+    subscription = get_subscription(conn, subscription_id)
+    if subscription["status"] != "active":
+        raise GymError("Chỉ chuyển nhượng được gói đang hoạt động")
+    target_id = int(payload.get("to_member_id", 0))
+    target = get_member(conn, target_id)
+    if target["is_locked"]:
+        raise GymError("Hội viên nhận đang bị tạm khóa")
+    if target_id == int(subscription["member_id"]):
+        raise GymError("Hội viên nhận trùng hội viên hiện tại")
+    conn.execute(
+        "UPDATE subscriptions SET member_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (target_id, subscription_id),
+    )
+    conn.execute("UPDATE invoices SET member_id = ? WHERE subscription_id = ?", (target_id, subscription_id))
+    audit(conn, user_id, "transfer_subscription", f"Gói #{subscription_id} chuyển từ hội viên {subscription['member_id']} sang {target_id}")
+    conn.commit()
+    return get_subscription(conn, subscription_id)
+
+
+def create_expense(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    category = str(payload.get("category", "")).strip()
+    amount = int(payload.get("amount_vnd", 0) or 0)
+    if not category:
+        raise GymError("Chi phí cần danh mục")
+    if amount <= 0:
+        raise GymError("Số tiền chi phí phải lớn hơn 0")
+    spent_on = parse_date(payload.get("spent_on")).isoformat()
+    cur = conn.execute(
+        "INSERT INTO expenses(spent_on, category, amount_vnd, note) VALUES (?, ?, ?, ?)",
+        (spent_on, category, amount, str(payload.get("note", ""))),
+    )
+    audit(conn, user_id, "create_expense", f"{category}: {amount}đ")
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM expenses WHERE id = ?", (int(cur.lastrowid),)).fetchone())
+
+
+def list_expenses(conn: sqlite3.Connection) -> list[dict]:
+    return rows_to_dicts(conn.execute("SELECT * FROM expenses ORDER BY spent_on DESC, id DESC").fetchall())
+
+
+def delete_expense(conn: sqlite3.Connection, expense_id: int, user_id: int | None = None) -> dict:
+    conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
+    audit(conn, user_id, "delete_expense", f"Chi phí #{expense_id}")
+    conn.commit()
+    return {"ok": True}
+
+
+def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str = "") -> dict:
+    start = parse_date(date_from) if date_from else today().replace(day=1)
+    end = parse_date(date_to) if date_to else today()
+    if end < start:
+        raise GymError("Ngày kết thúc báo cáo phải sau ngày bắt đầu")
+    revenue = conn.execute(
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE date(paid_at) BETWEEN ? AND ?",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()["total"]
+    refunds = conn.execute(
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM refunds WHERE date(created_at) BETWEEN ? AND ?",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()["total"]
+    expenses = conn.execute(
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM expenses WHERE spent_on BETWEEN ? AND ?",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()["total"]
+    by_plan = conn.execute(
+        """
+        SELECT p.name AS plan_name, COUNT(i.id) AS invoices, COALESCE(SUM(i.total_vnd - i.discount_vnd), 0) AS revenue_vnd
+        FROM invoices i JOIN subscriptions s ON s.id = i.subscription_id JOIN plans p ON p.id = s.plan_id
+        WHERE date(i.issued_at) BETWEEN ? AND ? AND i.status != 'cancelled'
+        GROUP BY p.id ORDER BY revenue_vnd DESC
+        """, (start.isoformat(), end.isoformat())
+    ).fetchall()
+    by_method = conn.execute(
+        """
+        SELECT method, COUNT(*) AS total_count, COALESCE(SUM(amount_vnd), 0) AS total_vnd
+        FROM payments WHERE date(paid_at) BETWEEN ? AND ? GROUP BY method
+        """, (start.isoformat(), end.isoformat())
+    ).fetchall()
+    peak_hours = conn.execute(
+        """
+        SELECT CAST(strftime('%H', checkin_at) AS INTEGER) AS hour, COUNT(*) AS total
+        FROM checkins WHERE date(checkin_at) BETWEEN ? AND ? AND result = 'accepted'
+        GROUP BY hour ORDER BY hour
+        """, (start.isoformat(), end.isoformat())
+    ).fetchall()
+    at_risk = conn.execute(
+        """
+        SELECT m.id, m.full_name, m.code, m.phone, m.avatar_path, MAX(c.checkin_at) AS last_checkin, s.end_date
+        FROM members m
+        JOIN subscriptions s ON s.member_id = m.id AND s.status = 'active' AND s.end_date >= ?
+        LEFT JOIN checkins c ON c.member_id = m.id AND c.result = 'accepted'
+        WHERE m.deleted_at IS NULL
+        GROUP BY m.id
+        HAVING last_checkin IS NULL OR date(last_checkin) <= date(?, '-14 days')
+        ORDER BY last_checkin
+        """, (today().isoformat(), today().isoformat())
+    ).fetchall()
+    new_members = conn.execute(
+        "SELECT COUNT(*) AS total FROM members WHERE date(created_at) BETWEEN ? AND ? AND deleted_at IS NULL",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()["total"]
+    checkins = conn.execute(
+        "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at) BETWEEN ? AND ? AND result = 'accepted'",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()["total"]
+    inside_now = conn.execute(
+        "SELECT COUNT(*) AS total FROM checkins WHERE checkout_at IS NULL AND result = 'accepted'"
+    ).fetchone()["total"]
+    return {
+        "from": start.isoformat(),
+        "to": end.isoformat(),
+        "revenue_vnd": int(revenue),
+        "refunds_vnd": int(refunds),
+        "expenses_vnd": int(expenses),
+        "profit_vnd": int(revenue) - int(refunds) - int(expenses),
+        "new_members": int(new_members),
+        "checkins": int(checkins),
+        "inside_now": int(inside_now),
+        "by_plan": rows_to_dicts(by_plan),
+        "by_method": rows_to_dicts(by_method),
+        "peak_hours": rows_to_dicts(peak_hours),
+        "at_risk": rows_to_dicts(at_risk),
+        "expenses": list_expenses(conn),
+    }
+
+
+def create_trainer(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    name = str(payload.get("full_name", "")).strip()
+    if not name:
+        raise GymError("PT cần họ tên")
+    commission = int(payload.get("commission_percent", 0) or 0)
+    if commission < 0 or commission > 100:
+        raise GymError("Hoa hồng PT phải từ 0 đến 100%")
+    cur = conn.execute(
+        "INSERT INTO trainers(user_id, full_name, phone, specialty, commission_percent) VALUES (?, ?, ?, ?, ?)",
+        (_optional_int(payload.get("user_id")), name, str(payload.get("phone", "")), str(payload.get("specialty", "")), commission),
+    )
+    audit(conn, user_id, "create_trainer", name)
+    conn.commit()
+    return dict(conn.execute("SELECT * FROM trainers WHERE id = ?", (int(cur.lastrowid),)).fetchone())
+
+
+def list_trainers(conn: sqlite3.Connection) -> list[dict]:
+    return rows_to_dicts(conn.execute(
+        """
+        SELECT t.*, COUNT(p.id) AS sessions_total,
+               COALESCE(SUM(CASE WHEN p.status = 'completed' THEN p.commission_vnd ELSE 0 END), 0) AS commission_total_vnd
+        FROM trainers t LEFT JOIN pt_sessions p ON p.trainer_id = t.id
+        WHERE t.deleted_at IS NULL
+        GROUP BY t.id ORDER BY t.full_name
+        """
+    ).fetchall())
+
+
+def delete_trainer(conn: sqlite3.Connection, trainer_id: int, user_id: int | None = None) -> dict:
+    conn.execute("UPDATE trainers SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", (trainer_id,))
+    audit(conn, user_id, "delete_trainer", f"PT #{trainer_id}")
+    conn.commit()
+    return {"ok": True}
+
+
+def create_pt_session(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    trainer_id = int(payload.get("trainer_id", 0))
+    member_id = int(payload.get("member_id", 0))
+    trainer = conn.execute("SELECT * FROM trainers WHERE id = ? AND deleted_at IS NULL", (trainer_id,)).fetchone()
+    if trainer is None:
+        raise GymError("Không tìm thấy PT")
+    get_member(conn, member_id)
+    scheduled_at = str(payload.get("scheduled_at", "")).strip()
+    if not scheduled_at:
+        raise GymError("Buổi PT cần thời gian")
+    price = int(payload.get("price_vnd", 0) or 0)
+    cur = conn.execute(
+        "INSERT INTO pt_sessions(trainer_id, member_id, scheduled_at, price_vnd, note) VALUES (?, ?, ?, ?, ?)",
+        (trainer_id, member_id, scheduled_at, price, str(payload.get("note", ""))),
+    )
+    audit(conn, user_id, "create_pt_session", f"PT {trainer_id} - hội viên {member_id} lúc {scheduled_at}")
+    conn.commit()
+    return get_pt_session(conn, int(cur.lastrowid))
+
+
+def get_pt_session(conn: sqlite3.Connection, session_id: int) -> dict:
+    row = conn.execute(
+        """
+        SELECT p.*, t.full_name AS trainer_name, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+        FROM pt_sessions p JOIN trainers t ON t.id = p.trainer_id JOIN members m ON m.id = p.member_id
+        WHERE p.id = ?
+        """, (session_id,)
+    ).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy buổi PT")
+    return dict(row)
+
+
+def list_pt_sessions(conn: sqlite3.Connection) -> list[dict]:
+    return rows_to_dicts(conn.execute(
+        """
+        SELECT p.*, t.full_name AS trainer_name, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+        FROM pt_sessions p JOIN trainers t ON t.id = p.trainer_id JOIN members m ON m.id = p.member_id
+        ORDER BY p.scheduled_at DESC
+        """
+    ).fetchall())
+
+
+def update_pt_session_status(conn: sqlite3.Connection, session_id: int, payload: dict, user_id: int | None = None) -> dict:
+    status = str(payload.get("status", ""))
+    if status not in {"scheduled", "completed", "cancelled", "no_show"}:
+        raise GymError("Trạng thái buổi PT không hợp lệ")
+    session = get_pt_session(conn, session_id)
+    commission = 0
+    if status == "completed":
+        trainer = conn.execute("SELECT * FROM trainers WHERE id = ?", (session["trainer_id"],)).fetchone()
+        commission = round(int(session["price_vnd"]) * int(trainer["commission_percent"]) / 100)
+    conn.execute(
+        "UPDATE pt_sessions SET status = ?, commission_vnd = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (status, commission, session_id),
+    )
+    audit(conn, user_id, "update_pt_session", f"Buổi PT #{session_id}: {status}")
+    conn.commit()
+    return get_pt_session(conn, session_id)
+
+
+def list_users(conn: sqlite3.Connection) -> list[dict]:
+    return rows_to_dicts(conn.execute(
+        "SELECT id, username, full_name, role, is_active, created_at FROM users ORDER BY id"
+    ).fetchall())
+
+
+def create_user(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    from app.db import hash_password
+
+    username = str(payload.get("username", "")).strip()
+    password = str(payload.get("password", ""))
+    role = str(payload.get("role", "staff"))
+    if not username or len(password) < 6:
+        raise GymError("Tài khoản cần tên đăng nhập và mật khẩu từ 6 ký tự")
+    if role not in {"admin", "staff", "trainer"}:
+        raise GymError("Vai trò không hợp lệ")
+    try:
+        cur = conn.execute(
+            "INSERT INTO users(username, password_hash, full_name, role) VALUES (?, ?, ?, ?)",
+            (username, hash_password(password), str(payload.get("full_name", "")), role),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise GymError("Tên đăng nhập đã tồn tại") from exc
+    audit(conn, user_id, "create_user", f"{username} ({role})")
+    conn.commit()
+    return dict(conn.execute("SELECT id, username, full_name, role, is_active FROM users WHERE id = ?", (int(cur.lastrowid),)).fetchone())
+
+
+def update_user(conn: sqlite3.Connection, target_id: int, payload: dict, user_id: int | None = None) -> dict:
+    from app.db import hash_password
+
+    row = conn.execute("SELECT * FROM users WHERE id = ?", (target_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy tài khoản")
+    role = str(payload.get("role", row["role"]))
+    if role not in {"admin", "staff", "trainer"}:
+        raise GymError("Vai trò không hợp lệ")
+    is_active = 1 if payload.get("is_active", row["is_active"]) else 0
+    if target_id == user_id and not is_active:
+        raise GymError("Không tự khóa tài khoản đang đăng nhập")
+    conn.execute(
+        "UPDATE users SET full_name = ?, role = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (str(payload.get("full_name", row["full_name"])), role, is_active, target_id),
+    )
+    if payload.get("password"):
+        if len(str(payload["password"])) < 6:
+            raise GymError("Mật khẩu phải từ 6 ký tự")
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(str(payload["password"])), target_id))
+    audit(conn, user_id, "update_user", f"Tài khoản #{target_id}: {role}, active={is_active}")
+    conn.commit()
+    return dict(conn.execute("SELECT id, username, full_name, role, is_active FROM users WHERE id = ?", (target_id,)).fetchone())
+
+
 def dashboard(conn: sqlite3.Connection) -> dict:
     members = list_members(conn)
     day = today().isoformat()
@@ -1331,7 +1714,16 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         GROUP BY p.id ORDER BY total DESC, p.name LIMIT 5
         """
     ).fetchall()
+    inside_now = conn.execute(
+        "SELECT COUNT(*) AS total FROM checkins WHERE checkout_at IS NULL AND result = 'accepted'"
+    ).fetchone()["total"]
+    pt_today = conn.execute(
+        "SELECT COUNT(*) AS total FROM pt_sessions WHERE date(scheduled_at) = ? AND status = 'scheduled'", (day,)
+    ).fetchone()["total"]
     return {
+        "inside_now": int(inside_now),
+        "pt_sessions_today": int(pt_today),
+        "frozen_members": sum(1 for item in members if item["status"] == "frozen"),
         "total_members": len(members),
         "active_members": sum(1 for item in members if item["status"] == "active"),
         "expired_members": sum(1 for item in members if item["status"] == "expired"),

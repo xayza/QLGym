@@ -32,6 +32,9 @@
         <button data-page="subscriptions" class="nav"><span>Đăng ký gói</span><small>Gia hạn</small></button>
         <button data-page="payments" class="nav"><span>Thanh toán</span><small>Công nợ</small></button>
         <button data-page="checkins" class="nav"><span>Lịch sử ra vào</span><small>Tra cứu</small></button>
+        <button data-page="pt" class="nav"><span>PT & lịch tập</span><small>Huấn luyện viên</small></button>
+        <button data-page="reports" class="nav"><span>Báo cáo</span><small>Doanh thu & chi phí</small></button>
+        <button data-page="users" class="nav"><span>Tài khoản</span><small>Phân quyền</small></button>
       </nav>
       <div class="sidebar-foot">
         <div id="userInfo"></div>
@@ -159,6 +162,41 @@
           <div id="unknownFaces" class="list"></div>
         </article>
         <div class="card table-card"><table id="checkinsTable"></table></div>
+      </section>
+
+      <section id="ptPage" class="page hidden">
+        <div class="toolbar"><button id="newTrainerBtn" class="primary">+ PT</button><button id="newPtSessionBtn" class="secondary">+ Lịch PT</button></div>
+        <div class="grid two">
+          <article class="card table-card"><h3>Huấn luyện viên</h3><table id="trainersTable"></table></article>
+          <article class="card table-card"><h3>Lịch PT</h3><table id="ptSessionsTable"></table></article>
+        </div>
+      </section>
+
+      <section id="reportsPage" class="page hidden">
+        <form id="reportForm" class="toolbar">
+          <label>Từ ngày<input name="from" type="date" /></label>
+          <label>Đến ngày<input name="to" type="date" /></label>
+          <button class="primary" type="submit">Xem báo cáo</button>
+          <button class="secondary" type="button" onclick="exportCsv('members')">Xuất hội viên</button>
+          <button class="secondary" type="button" onclick="exportCsv('payments')">Xuất thanh toán</button>
+          <button class="secondary" type="button" onclick="exportCsv('checkins')">Xuất ra vào</button>
+          <button class="secondary" type="button" onclick="exportCsv('subscriptions')">Xuất đăng ký</button>
+        </form>
+        <div id="reportStats" class="stat-grid"></div>
+        <div class="grid two">
+          <article class="card"><h3>Doanh thu theo gói</h3><div id="reportByPlan" class="list"></div></article>
+          <article class="card"><h3>Giờ cao điểm</h3><div id="reportPeakHours" class="list"></div></article>
+          <article class="card"><h3>Hội viên lâu chưa đến (14+ ngày)</h3><div id="reportAtRisk" class="list"></div></article>
+          <article class="card table-card"><h3>Chi phí</h3><button id="newExpenseBtn" class="primary small-btn">+ Chi phí</button><table id="expensesTable"></table></article>
+        </div>
+      </section>
+
+      <section id="usersPage" class="page hidden">
+        <div class="toolbar"><span></span><button id="newUserBtn" class="primary">+ Tài khoản</button></div>
+        <div class="grid two">
+          <article class="card table-card"><h3>Tài khoản & phân quyền</h3><table id="usersTable"></table></article>
+          <article class="card"><h3>Nhật ký thao tác</h3><div id="auditList" class="list"></div></article>
+        </div>
       </section>
     </main>
   </div>

@@ -10,6 +10,11 @@ const state = {
   payments: [],
   checkins: [],
   faceEvents: [],
+  trainers: [],
+  ptSessions: [],
+  report: null,
+  users: [],
+  auditLogs: [],
   deviceInfo: null,
   dahahiSettings: null,
   memberFilter: 'all',
@@ -21,7 +26,7 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 const money = (value) => `${Number(value || 0).toLocaleString('vi-VN')}đ`;
-const statusText = { active: 'Đang tập', pending: 'Sắp bắt đầu', expired: 'Hết hạn', locked: 'Tạm khóa', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
+const statusText = { active: 'Đang tập', pending: 'Sắp bắt đầu', frozen: 'Đang bảo lưu', expired: 'Hết hạn', locked: 'Tạm khóa', scheduled: 'Đã hẹn', completed: 'Đã dạy', no_show: 'Vắng mặt', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
 const pageMeta = {
   kiosk: ['Điểm danh tự động', 'Hội viên đến quét mặt là xong, màn hình hiện đúng người và thông tin.'],
   dashboard: ['Tổng quan', 'Theo dõi nhanh tình hình phòng tập hôm nay.'],
@@ -31,6 +36,9 @@ const pageMeta = {
   subscriptions: ['Đăng ký gói', 'Đăng ký, gia hạn, đổi gói và xem lịch sử.'],
   payments: ['Thanh toán', 'Thu tiền, theo dõi hóa đơn và công nợ.'],
   checkins: ['Điểm danh', 'Check-in/check-out và lịch sử ra vào.'],
+  pt: ['PT & lịch tập', 'Huấn luyện viên, lịch hẹn và hoa hồng buổi dạy.'],
+  reports: ['Báo cáo', 'Doanh thu, chi phí, lợi nhuận, giờ cao điểm và hội viên lâu chưa đến.'],
+  users: ['Tài khoản', 'Phân quyền Admin, nhân viên, PT và nhật ký thao tác.'],
 };
 
 function toast(message, error = false) {
@@ -89,19 +97,26 @@ function memberRemaining(member) {
 }
 
 async function loadAll() {
-  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings] = await Promise.all([
+  const isTrainer = state.user?.role === 'trainer';
+  const isAdmin = state.user?.role === 'admin';
+  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings, trainers, ptSessions, users, auditLogs] = await Promise.all([
     api(`/api/members?q=${encodeURIComponent($('#memberSearch')?.value || '')}`),
     api('/api/plans'),
     api('/api/promotions'),
     api('/api/subscriptions'),
-    api('/api/invoices'),
-    api('/api/payments'),
+    isTrainer ? Promise.resolve([]) : api('/api/invoices'),
+    isTrainer ? Promise.resolve([]) : api('/api/payments'),
     api(`/api/checkins?q=${encodeURIComponent($('#checkinSearch')?.value || '')}`),
     api('/api/face-events'),
     api('/api/device-info'),
     api('/api/settings/dahahi'),
+    api('/api/trainers'),
+    api('/api/pt-sessions'),
+    isAdmin ? api('/api/users') : Promise.resolve([]),
+    isAdmin ? api('/api/audit-logs') : Promise.resolve([]),
   ]);
-  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings });
+  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings, trainers, ptSessions, users, auditLogs });
+  if (!isTrainer) state.report = await api('/api/reports').catch(() => state.report);
   if (state.lastFaceEventId === null) state.lastFaceEventId = faceEvents[0]?.id || 0;
   renderAll();
 }
@@ -113,6 +128,9 @@ async function renderDashboard() {
     ['Đang tập', data.active_members, "setMemberFilter('active')"],
     ['Hết hạn', data.expired_members, "setMemberFilter('expired')"],
     ['Check-in hôm nay', data.checkins_today, "setCheckinFilter('today')"],
+    ['Đang trong phòng', data.inside_now, "setCheckinFilter('inside')"],
+    ['Lịch PT hôm nay', data.pt_sessions_today, "showPage('pt')"],
+    ['Đang bảo lưu', data.frozen_members, "setMemberFilter('frozen')"],
     ['Doanh thu hôm nay', money(data.revenue_today_vnd), "showPage('payments')"],
     ['Doanh thu tháng', money(data.revenue_month_vnd), "showPage('payments')"],
     ['Hội viên mới tháng này', data.new_members_month, "setMemberFilter('all')"],
@@ -178,7 +196,7 @@ function renderPromotions() {
 function renderSubscriptions() {
   table($('#subscriptionsTable'), ['Hội viên', 'Gói', 'Thời gian', 'Buổi', 'Khuyến mại', 'Trạng thái', 'Thao tác'], state.subscriptions.map((s) => `
     <tr><td>${memberCell(s.member_name, s.member_code, s.member_avatar)}</td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
-    <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${s.member_id})">Hồ sơ</button><button class="secondary small-btn" onclick="quickPaySubscription(${s.id})">Thu tiền</button><button class="secondary small-btn" onclick="quickCheckinMember(${s.member_id})">Check-in/out</button><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button></div></td></tr>`));
+    <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${s.member_id})">Hồ sơ</button><button class="secondary small-btn" onclick="quickPaySubscription(${s.id})">Thu tiền</button><button class="secondary small-btn" onclick="quickCheckinMember(${s.member_id})">Check-in/out</button><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button>${s.status === 'active' ? (s.frozen_until && s.frozen_until >= new Date().toISOString().slice(0, 10) ? `<button class="secondary small-btn" onclick="resumeSubscription(${s.id})">Mở bảo lưu</button>` : `<button class="secondary small-btn" onclick="freezeSubscription(${s.id})">Bảo lưu</button>`) + `<button class="secondary small-btn" onclick="transferSubscription(${s.id})">Chuyển nhượng</button><button class="danger small-btn" onclick="cancelSubscription(${s.id})">Hủy gói</button>` : ''}</div></td></tr>`));
 }
 
 function renderPayments() {
@@ -284,8 +302,102 @@ async function assignFaceCode(eventId, externalId) {
   toast('Đã gắn mặt, từ giờ quét là app tự nhận');
 }
 
+function renderPt() {
+  table($('#trainersTable'), ['PT', 'Chuyên môn', 'Hoa hồng', 'Buổi', 'Hoa hồng đã tính', 'Thao tác'], state.trainers.map((t) => `
+    <tr><td><strong>${esc(t.full_name)}</strong><br><small>${esc(t.phone || '')}</small></td><td>${esc(t.specialty || '')}</td><td>${t.commission_percent}%</td><td>${t.sessions_total}</td><td>${money(t.commission_total_vnd)}</td>
+    <td><button class="danger small-btn" onclick="deleteTrainer(${t.id})">Xóa</button></td></tr>`));
+  table($('#ptSessionsTable'), ['Thời gian', 'PT', 'Hội viên', 'Giá buổi', 'Trạng thái', 'Thao tác'], state.ptSessions.map((p) => `
+    <tr><td>${esc(p.scheduled_at)}</td><td>${esc(p.trainer_name)}</td><td>${memberCell(p.member_name, p.member_code, p.member_avatar)}</td><td>${money(p.price_vnd)}</td><td>${badge(p.status)}</td>
+    <td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${p.member_id})">Hồ sơ</button>${p.status === 'scheduled' ? `<button class="primary small-btn" onclick="updatePtSession(${p.id}, 'completed')">Đã dạy</button><button class="secondary small-btn" onclick="updatePtSession(${p.id}, 'no_show')">Vắng</button><button class="danger small-btn" onclick="updatePtSession(${p.id}, 'cancelled')">Hủy</button>` : ''}</div></td></tr>`));
+}
+
+function renderReports() {
+  const report = state.report;
+  if (!report) return;
+  const stats = [
+    ['Doanh thu', money(report.revenue_vnd)],
+    ['Hoàn tiền', money(report.refunds_vnd)],
+    ['Chi phí', money(report.expenses_vnd)],
+    ['Lợi nhuận', money(report.profit_vnd)],
+    ['Hội viên mới', report.new_members],
+    ['Lượt check-in', report.checkins],
+    ['Đang trong phòng', report.inside_now],
+  ];
+  $('#reportStats').innerHTML = stats.map(([label, value]) => `<article class="stat"><span>${label}</span><strong>${value}</strong></article>`).join('');
+  $('#reportByPlan').innerHTML = report.by_plan.length ? report.by_plan.map((item) => `<div class="list-item"><strong>${esc(item.plan_name)}</strong><span>${item.invoices} hóa đơn · ${money(item.revenue_vnd)}</span></div>`).join('') : '<p>Chưa có doanh thu theo gói.</p>';
+  const maxHour = Math.max(...report.peak_hours.map((item) => item.total), 1);
+  $('#reportPeakHours').innerHTML = report.peak_hours.length ? report.peak_hours.map((item) => `<div class="list-item"><span>${String(item.hour).padStart(2, '0')}:00</span><span class="peak-bar" style="width:${Math.round(item.total / maxHour * 160)}px"></span><strong>${item.total}</strong></div>`).join('') : '<p>Chưa có dữ liệu giờ cao điểm.</p>';
+  $('#reportAtRisk').innerHTML = report.at_risk.length ? report.at_risk.map((item) => `<div class="list-item">${memberCell(item.full_name, item.code, item.avatar_path, item.last_checkin ? `Lần cuối ${item.last_checkin}` : 'Chưa check-in')}<button class="secondary small-btn" onclick="openMemberDetail(${item.id})">Hồ sơ</button></div>`).join('') : '<p>Không có hội viên lâu chưa đến.</p>';
+  table($('#expensesTable'), ['Ngày', 'Danh mục', 'Số tiền', 'Ghi chú', 'Thao tác'], report.expenses.map((e) => `
+    <tr><td>${esc(e.spent_on)}</td><td>${esc(e.category)}</td><td>${money(e.amount_vnd)}</td><td>${esc(e.note || '')}</td><td><button class="danger small-btn" onclick="deleteExpense(${e.id})">Xóa</button></td></tr>`));
+}
+
+function renderUsers() {
+  const roleText = { admin: 'Quản trị viên', staff: 'Nhân viên', trainer: 'PT' };
+  table($('#usersTable'), ['Tài khoản', 'Họ tên', 'Vai trò', 'Trạng thái', 'Thao tác'], state.users.map((u) => `
+    <tr><td><strong>${esc(u.username)}</strong></td><td>${esc(u.full_name || '')}</td><td>${roleText[u.role] || u.role}</td><td>${u.is_active ? 'Đang dùng' : 'Đã khóa'}</td>
+    <td><button class="secondary small-btn" onclick="editUser(${u.id})">Sửa</button></td></tr>`));
+  $('#auditList').innerHTML = state.auditLogs.length ? state.auditLogs.map((item) => `<div class="list-item"><div><strong>${esc(item.action)}</strong><br><small>${esc(item.detail || '')}</small></div><span>${esc(item.username || '')}<br><small>${esc(item.created_at)}</small></span></div>`).join('') : '<p>Chưa có nhật ký.</p>';
+}
+
+function trainerOptions(selected = '') { return state.trainers.map((t) => `<option value="${t.id}" ${String(t.id) === String(selected) ? 'selected' : ''}>${esc(t.full_name)}</option>`).join(''); }
+function newTrainer() {
+  openModal('Thêm PT', `<label>Họ tên<input name="full_name" required /></label><label>Điện thoại<input name="phone" /></label><label>Chuyên môn<input name="specialty" /></label><label>Hoa hồng buổi dạy (%)<input name="commission_percent" type="number" min="0" max="100" value="0" /></label>`, (data) => api('/api/trainers', { method: 'POST', body: JSON.stringify({ ...data, commission_percent: Number(data.commission_percent || 0) }) }));
+}
+async function deleteTrainer(id) { if (!confirm('Xóa PT này?')) return; await api(`/api/trainers/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
+function newPtSession() {
+  openModal('Thêm lịch PT', `<label>PT<select name="trainer_id">${trainerOptions()}</select></label><label>Hội viên<select name="member_id">${memberOptions()}</select></label><label>Thời gian<input name="scheduled_at" type="datetime-local" required /></label><label>Giá buổi<input name="price_vnd" type="number" min="0" value="0" /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/pt-sessions', { method: 'POST', body: JSON.stringify({ trainer_id: Number(data.trainer_id), member_id: Number(data.member_id), scheduled_at: data.scheduled_at.replace('T', ' '), price_vnd: Number(data.price_vnd || 0), note: data.note }) }));
+}
+async function updatePtSession(id, status) { await api(`/api/pt-sessions/${id}`, { method: 'PUT', body: JSON.stringify({ status }) }); await loadAll(); toast('Đã cập nhật'); }
+
+function newExpense() {
+  openModal('Thêm chi phí', `<label>Ngày chi<input name="spent_on" type="date" required /></label><label>Danh mục<input name="category" placeholder="Điện, nước, lương, sửa chữa..." required /></label><label>Số tiền<input name="amount_vnd" type="number" min="1" required /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/expenses', { method: 'POST', body: JSON.stringify({ ...data, amount_vnd: Number(data.amount_vnd) }) }));
+}
+async function deleteExpense(id) { if (!confirm('Xóa chi phí này?')) return; await api(`/api/expenses/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
+async function exportCsv(kind) {
+  const response = await fetch(`/api/reports/export?kind=${kind}`, { headers: { Authorization: `Bearer ${state.token}` } });
+  if (!response.ok) { toast('Không xuất được dữ liệu', true); return; }
+  const blob = await response.blob();
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `qlgym-${kind}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function newUser() {
+  openModal('Thêm tài khoản', `<label>Tên đăng nhập<input name="username" required /></label><label>Họ tên<input name="full_name" /></label><label>Mật khẩu<input name="password" type="password" required /></label><label>Vai trò<select name="role"><option value="staff">Nhân viên</option><option value="trainer">PT</option><option value="admin">Quản trị viên</option></select></label>`, (data) => api('/api/users', { method: 'POST', body: JSON.stringify(data) }));
+}
+function editUser(id) {
+  const u = state.users.find((item) => item.id === id);
+  openModal('Sửa tài khoản', `<label>Họ tên<input name="full_name" value="${esc(u.full_name || '')}" /></label><label>Vai trò<select name="role"><option value="staff" ${u.role === 'staff' ? 'selected' : ''}>Nhân viên</option><option value="trainer" ${u.role === 'trainer' ? 'selected' : ''}>PT</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Quản trị viên</option></select></label><label>Mật khẩu mới (để trống nếu không đổi)<input name="password" type="password" /></label><label class="checkbox full"><input name="is_active" type="checkbox" ${u.is_active ? 'checked' : ''} /> Đang dùng</label>`, (data) => api(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify({ ...data, is_active: data.is_active === 'on' }) }));
+}
+
+function freezeSubscription(id) {
+  openModal('Bảo lưu gói', `<label>Số ngày bảo lưu<input name="days" type="number" min="1" required /></label><label>Lý do<input name="reason" placeholder="Đi công tác, chấn thương..." /></label><p class="device-info full">Trong thời gian bảo lưu hội viên không check-in được; ngày hết hạn tự cộng thêm số ngày bảo lưu.</p>`, async (data) => {
+    const result = await api(`/api/subscriptions/${id}/freeze`, { method: 'POST', body: JSON.stringify({ days: Number(data.days), reason: data.reason }) });
+    setTimeout(() => openMemberDetail(result.member_id), 350);
+    return result;
+  });
+}
+async function resumeSubscription(id) { const result = await api(`/api/subscriptions/${id}/resume`, { method: 'POST', body: '{}' }); await loadAll(); toast('Đã mở bảo lưu'); openMemberDetail(result.member_id); }
+function cancelSubscription(id) {
+  openModal('Hủy gói & hoàn tiền', `<label>Lý do hủy<input name="reason" /></label><p class="device-info full">App tự tính phần đã dùng theo ngày/buổi; phần tiền đã trả vượt phần đã dùng sẽ ghi hoàn tiền và hủy hóa đơn.</p>`, async (data) => {
+    const result = await api(`/api/subscriptions/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason: data.reason }) });
+    setTimeout(() => { toast(`Đã hủy gói, hoàn ${money(result.refund_vnd || 0)}`); openMemberDetail(result.member_id); }, 350);
+    return result;
+  });
+}
+function transferSubscription(id) {
+  openModal('Chuyển nhượng gói', `<label>Hội viên nhận<select name="to_member_id">${memberOptions()}</select></label><p class="device-info full">Gói và hóa đơn chuyển sang hội viên nhận, giữ nguyên ngày hết hạn và số buổi còn lại.</p>`, async (data) => {
+    const result = await api(`/api/subscriptions/${id}/transfer`, { method: 'POST', body: JSON.stringify({ to_member_id: Number(data.to_member_id) }) });
+    setTimeout(() => openMemberDetail(result.member_id), 350);
+    return result;
+  });
+}
+
 function renderAll() {
-  renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk();
+  renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk(); renderPt(); renderReports(); renderUsers();
   if (state.page === 'dashboard') renderDashboard().catch((e) => toast(e.message, true));
 }
 
@@ -689,5 +801,17 @@ $('#newPromotionBtn').addEventListener('click', newPromotion);
 $('#newSubscriptionBtn').addEventListener('click', newSubscription);
 $('#newPaymentBtn').addEventListener('click', newPayment);
 $('#newCheckinBtn').addEventListener('click', newCheckin);
+$('#newTrainerBtn').addEventListener('click', newTrainer);
+$('#newPtSessionBtn').addEventListener('click', newPtSession);
+$('#newExpenseBtn').addEventListener('click', newExpense);
+$('#newUserBtn').addEventListener('click', newUser);
+$('#reportForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.target).entries());
+  try {
+    state.report = await api(`/api/reports?from=${encodeURIComponent(data.from || '')}&to=${encodeURIComponent(data.to || '')}`);
+    renderReports();
+  } catch (error) { toast(error.message, true); }
+});
 setInterval(() => { pollFaceEvents().catch(() => {}); }, 2500);
 if (state.token) enterApp();

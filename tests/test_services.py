@@ -246,6 +246,55 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(invoice["discount_vnd"], 450000)
         self.assertEqual(invoice["debt_vnd"], 750000)
 
+    def test_freeze_cancel_refund_and_transfer(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Bảo Lưu", "phone": "0900000020"})
+        plan = services.create_plan(self.conn, {"name": "1 tháng 10 buổi", "price_vnd": 500000, "duration_months": 1, "session_limit": 10})
+        subscription = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 500000, "method": "cash"}, received_by=1)
+        checkin = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, checkin["id"])
+
+        frozen = services.freeze_subscription(self.conn, subscription["id"], {"days": 7, "reason": "Đi công tác"})
+        self.assertEqual(services.get_member(self.conn, member["id"])["status"], "frozen")
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": member["id"]})
+        resumed = services.resume_subscription(self.conn, subscription["id"])
+        self.assertEqual(resumed["end_date"], subscription["end_date"])
+        self.assertEqual(frozen["frozen_until"], (services.today() + services.timedelta(days=6)).isoformat())
+
+        target = services.create_member(self.conn, {"full_name": "Người Nhận", "phone": "0900000021"})
+        transferred = services.transfer_subscription(self.conn, subscription["id"], {"to_member_id": target["id"]})
+        self.assertEqual(transferred["member_id"], target["id"])
+        cancelled = services.cancel_subscription(self.conn, subscription["id"], {"reason": "Không tập nữa"})
+        self.assertEqual(cancelled["refund_vnd"], 450000)
+        self.assertEqual(services.list_invoices(self.conn, target["id"])[0]["status"], "cancelled")
+
+    def test_report_pt_and_users(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Hội Viên PT", "phone": "0900000022"})
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 500000, "method": "transfer"}, received_by=1)
+        services.create_expense(self.conn, {"spent_on": services.today().isoformat(), "category": "Điện", "amount_vnd": 100000})
+        report = services.report_summary(self.conn)
+        self.assertEqual(report["revenue_vnd"], 500000)
+        self.assertEqual(report["profit_vnd"], 400000)
+        self.assertEqual(report["by_plan"][0]["revenue_vnd"], 500000)
+
+        trainer = services.create_trainer(self.conn, {"full_name": "PT Một", "specialty": "Tăng cơ", "commission_percent": 30})
+        session = services.create_pt_session(
+            self.conn,
+            {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": f"{services.today().isoformat()} 18:00", "price_vnd": 300000},
+        )
+        completed = services.update_pt_session_status(self.conn, session["id"], {"status": "completed"})
+        self.assertEqual(completed["commission_vnd"], 90000)
+        self.assertEqual(services.list_trainers(self.conn)[0]["commission_total_vnd"], 90000)
+
+        user = services.create_user(self.conn, {"username": "staff1", "password": "staff123", "full_name": "Nhân Viên", "role": "staff"})
+        self.assertEqual(user["role"], "staff")
+        self.assertEqual(services.authenticate(self.conn, "staff1", "staff123")["username"], "staff1")
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

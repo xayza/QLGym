@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     end_date TEXT NOT NULL,
     sessions_total INTEGER,
     sessions_used INTEGER NOT NULL DEFAULT 0,
+    frozen_until TEXT,
     status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'changed', 'cancelled')) DEFAULT 'active',
     renewed_from_id INTEGER REFERENCES subscriptions(id),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -190,6 +191,51 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS refunds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    amount_vnd INTEGER NOT NULL CHECK (amount_vnd > 0),
+    reason TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS trainers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
+    full_name TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    specialty TEXT NOT NULL DEFAULT '',
+    commission_percent INTEGER NOT NULL DEFAULT 0 CHECK (commission_percent >= 0 AND commission_percent <= 100),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pt_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    scheduled_at TEXT NOT NULL,
+    price_vnd INTEGER NOT NULL DEFAULT 0 CHECK (price_vnd >= 0),
+    commission_vnd INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('scheduled', 'completed', 'cancelled', 'no_show')) DEFAULT 'scheduled',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pt_sessions_time ON pt_sessions(scheduled_at);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id),
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -212,6 +258,7 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
 
 
 def migrate(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
     _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")

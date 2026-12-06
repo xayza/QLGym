@@ -60,6 +60,23 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_csv(self, filename: str, rows: list[dict]) -> None:
+        import csv
+        import io
+
+        output = io.StringIO()
+        if rows:
+            writer = csv.DictWriter(output, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(rows)
+        body = ("\ufeff" + output.getvalue()).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
@@ -142,7 +159,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
             self.send_json({"error": f"Lỗi hệ thống: {exc}"}, 500)
 
     def handle_api_get(self, path: str, query: dict) -> None:
-        self.require_user()
+        user = self.require_user()
+        finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export"}
+        if user.get("role") == "trainer" and path in finance_paths:
+            raise PermissionError("PT không có quyền xem tài chính")
+        if path in {"/api/users", "/api/audit-logs"} and user.get("role") != "admin":
+            raise PermissionError("Chỉ quản trị viên mới có quyền này")
         with init_db() as conn:
             if path == "/api/dashboard":
                 result = services.dashboard(conn)
@@ -166,6 +188,32 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
             elif path == "/api/face-events":
                 result = services.list_face_events(conn)
+            elif path == "/api/reports":
+                result = services.report_summary(conn, query.get("from", ""), query.get("to", ""))
+            elif path == "/api/expenses":
+                result = services.list_expenses(conn)
+            elif path == "/api/trainers":
+                result = services.list_trainers(conn)
+            elif path == "/api/pt-sessions":
+                result = services.list_pt_sessions(conn)
+            elif path == "/api/users":
+                result = services.list_users(conn)
+            elif path == "/api/audit-logs":
+                result = services.list_audit_logs(conn)
+            elif path == "/api/reports/export":
+                kind = query.get("kind", "members")
+                if kind == "members":
+                    rows = [{k: m.get(k, "") for k in ("code", "full_name", "phone", "email", "status", "debt_vnd")} for m in services.list_members(conn)]
+                elif kind == "payments":
+                    rows = services.list_payments(conn)
+                elif kind == "checkins":
+                    rows = services.list_checkins(conn)
+                elif kind == "subscriptions":
+                    rows = services.list_subscriptions(conn)
+                else:
+                    raise services.GymError("Loại xuất dữ liệu không hợp lệ")
+                self.send_csv(f"qlgym-{kind}.csv", rows)
+                return
             elif path == "/api/settings/dahahi":
                 result = services.get_dahahi_settings(conn)
             elif path == "/api/device-info":
@@ -186,7 +234,20 @@ class QLGymHandler(BaseHTTPRequestHandler):
         promotion_match = re.fullmatch(r"/api/promotions/(\d+)", path)
         renew_match = re.fullmatch(r"/api/subscriptions/(\d+)/renew", path)
         change_match = re.fullmatch(r"/api/subscriptions/(\d+)/change", path)
+        freeze_match = re.fullmatch(r"/api/subscriptions/(\d+)/freeze", path)
+        resume_match = re.fullmatch(r"/api/subscriptions/(\d+)/resume", path)
+        cancel_match = re.fullmatch(r"/api/subscriptions/(\d+)/cancel", path)
+        transfer_match = re.fullmatch(r"/api/subscriptions/(\d+)/transfer", path)
         checkout_match = re.fullmatch(r"/api/checkins/(\d+)/checkout", path)
+        expense_match = re.fullmatch(r"/api/expenses/(\d+)", path)
+        trainer_match = re.fullmatch(r"/api/trainers/(\d+)", path)
+        pt_session_match = re.fullmatch(r"/api/pt-sessions/(\d+)", path)
+        user_match = re.fullmatch(r"/api/users/(\d+)", path)
+
+        if user.get("role") == "trainer" and not (path.startswith("/api/pt-sessions") or path.startswith("/api/checkins")):
+            raise PermissionError("PT chỉ thao tác được lịch PT và điểm danh")
+        if (path.startswith("/api/users") or path.startswith("/api/expenses")) and user.get("role") != "admin":
+            raise PermissionError("Chỉ quản trị viên mới có quyền này")
 
         if path == "/api/members" and method == "POST":
             return services.create_member(conn, payload)
@@ -214,6 +275,30 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.renew_subscription(conn, int(renew_match.group(1)), payload)
         if change_match and method == "POST":
             return services.change_subscription(conn, int(change_match.group(1)), payload)
+        if freeze_match and method == "POST":
+            return services.freeze_subscription(conn, int(freeze_match.group(1)), payload, int(user["id"]))
+        if resume_match and method == "POST":
+            return services.resume_subscription(conn, int(resume_match.group(1)), int(user["id"]))
+        if cancel_match and method == "POST":
+            return services.cancel_subscription(conn, int(cancel_match.group(1)), payload, int(user["id"]))
+        if transfer_match and method == "POST":
+            return services.transfer_subscription(conn, int(transfer_match.group(1)), payload, int(user["id"]))
+        if path == "/api/expenses" and method == "POST":
+            return services.create_expense(conn, payload, int(user["id"]))
+        if expense_match and method == "DELETE":
+            return services.delete_expense(conn, int(expense_match.group(1)), int(user["id"]))
+        if path == "/api/trainers" and method == "POST":
+            return services.create_trainer(conn, payload, int(user["id"]))
+        if trainer_match and method == "DELETE":
+            return services.delete_trainer(conn, int(trainer_match.group(1)), int(user["id"]))
+        if path == "/api/pt-sessions" and method == "POST":
+            return services.create_pt_session(conn, payload, int(user["id"]))
+        if pt_session_match and method == "PUT":
+            return services.update_pt_session_status(conn, int(pt_session_match.group(1)), payload, int(user["id"]))
+        if path == "/api/users" and method == "POST":
+            return services.create_user(conn, payload, int(user["id"]))
+        if user_match and method == "PUT":
+            return services.update_user(conn, int(user_match.group(1)), payload, int(user["id"]))
         if path == "/api/payments" and method == "POST":
             return services.record_payment(conn, payload, int(user["id"]))
         if path == "/api/checkins" and method == "POST":
