@@ -248,6 +248,12 @@ function initials(name) {
   return String(name || '?').trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toUpperCase();
 }
 
+function faceEventImage(event) {
+  try {
+    const raw = JSON.parse(event.raw_payload || '{}');
+    return raw.attenImage || raw.image || raw.image_url || raw.photo || raw.photo_url || raw.face_image || '';
+  } catch { return ''; }
+}
 function showScanToast(event) {
   const el = $('#scanToast');
   if (!el) return;
@@ -255,11 +261,12 @@ function showScanToast(event) {
   const accepted = event.result !== 'rejected';
   const title = event.result === 'checkout' ? 'Đã check-out' : event.result === 'duplicate' ? 'Vừa điểm danh xong' : accepted ? 'Hội viên vừa đến' : 'Không nhận diện được';
   const sub = member?.active_subscription;
-  const avatar = member?.avatar_path ? `<img src="${esc(member.avatar_path)}" alt="" />` : esc(initials(member?.full_name || event.member_name || '?'));
+  const scanImage = faceEventImage(event);
+  const avatar = member?.avatar_path ? `<img src="${esc(member.avatar_path)}" alt="" />` : scanImage ? `<img src="${esc(scanImage)}" alt="" />` : esc(initials(member?.full_name || event.member_name || '?'));
   el.className = `scan-toast ${accepted ? 'accepted' : 'rejected'}`;
   const action = member
     ? `<button class="secondary small-btn" onclick="openMemberDetail(${member.id})">Hồ sơ</button>${!accepted ? `<button class="primary small-btn" onclick="newSubscription(${member.id})">Đăng ký/gia hạn</button>` : ''}`
-    : `<button class="primary small-btn" onclick="showPage('checkins')">Gắn hội viên</button>`;
+    : `<button class="primary small-btn" onclick="newMemberFromFace(${event.id})">Thêm hội viên</button><button class="secondary small-btn" onclick="showPage('checkins')">Gắn hội viên</button>`;
   el.innerHTML = `<div class="scan-avatar">${avatar}</div><div><strong>${esc(title)}</strong><span>${esc(member?.full_name || event.member_name || 'Người lạ')}${member?.code || event.member_code ? ` · ${esc(member?.code || event.member_code)}` : ''}</span><small>${sub ? `${esc(sub.plan_name)} · đến ${esc(sub.end_date)}${member?.debt_vnd > 0 ? ` · Còn nợ ${money(member.debt_vnd)}` : ''}` : accepted ? 'Đã ghi nhận điểm danh' : esc(event.reason || 'Kiểm tra lại đăng ký mặt/gói tập')}</small><div class="actions">${action}</div></div>`;
   clearTimeout(state.scanToastTimer);
   state.scanToastTimer = setTimeout(() => el.classList.add('hidden'), 8000);
@@ -603,7 +610,7 @@ function memberForm(member = {}) {
     <label>Ngày sinh<input name="birth_date" type="date" value="${esc(member.birth_date || '')}" /></label>
     <div class="avatar-field full">
       ${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}
-      <label>Ảnh mặt hội viên<small>${member.avatar_path ? 'Đã có ảnh từ lần quét mặt.' : 'Thêm hội viên xong, bảo họ đưa mặt vào máy quét là app tự có ảnh, không cần chọn tệp.'}</small></label>
+      <label>Ảnh mặt hội viên<small>${member.avatar_path ? 'Ảnh đã nhận từ máy quét. Chỉ cần hỏi tên và số điện thoại rồi lưu.' : 'Bảo khách đưa mặt vào máy quét trước, ảnh sẽ tự nhảy vào đây. Chưa quét thì lưu xong app sẽ chờ quét.'}</small></label>
       <input name="avatar_path" type="hidden" value="${esc(member.avatar_path || '')}" />
     </div>
     <details class="full more-fields"><summary>Thông tin thêm</summary><div class="form-grid">
@@ -637,7 +644,24 @@ function showFaceEnroll(member) {
       </div>
     </div>`, async () => {});
 }
+function latestUnknownFace() {
+  return state.faceEvents.find((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
+}
+function newMemberFromFace(eventId) {
+  const event = state.faceEvents.find((item) => item.id === eventId) || latestUnknownFace();
+  const image = event ? faceEventImage(event) : '';
+  openModal('Thêm hội viên', memberForm({ avatar_path: image }), async (data) => {
+    const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
+    if (event?.external_member_id) {
+      await api(`/api/members/${member.id}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: event.external_member_id }) });
+      toast('Đã gắn ảnh và mã mặt từ máy quét cho hội viên');
+    }
+    return member;
+  });
+}
 function newMember() {
+  const unknown = latestUnknownFace();
+  if (unknown) { newMemberFromFace(unknown.id); return; }
   openModal('Thêm hội viên', memberForm(), async (data) => {
     const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
     setTimeout(() => showFaceEnroll(member), 350);
