@@ -1,1 +1,42 @@
 # QLGym
+
+QLGym là phần mềm quản lý phòng gym chạy local trên máy, dữ liệu lưu bằng SQLite.
+
+## Chạy bản Phase 1
+
+Yêu cầu: Python 3.11+.
+
+```powershell
+python run.py
+```
+
+App tự mở trình duyệt tại `http://127.0.0.1:8765`. Tài khoản thử:
+
+- Tên đăng nhập: `admin`
+- Mật khẩu: `admin123`
+
+Trên Windows có thể bấm đúp `run.bat` nếu máy đã cài Python.
+
+## GitHub chạy trực tiếp được không?
+
+GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện tại có backend local và SQLite nên không chạy trực tiếp trên GitHub Pages. Muốn chạy thử, pull code về máy rồi chạy `python run.py` trong VS Code hoặc bấm `run.bat`. Khi bản chạy ổn, dự án sẽ đóng gói thành `QLGym-Setup.exe` để cài như ứng dụng thông thường.
+
+## Phase 1 gồm
+
+- Đăng nhập cơ bản.
+- Hội viên: thêm, sửa, xóa mềm, tìm kiếm, trạng thái.
+- Gói tập: thêm, sửa, xóa mềm, giá, thời hạn, số buổi.
+- Đăng ký gói: đăng ký, gia hạn, đổi gói, lịch sử, cảnh báo sắp hết hạn.
+- Thanh toán: hóa đơn, thu tiền mặt/chuyển khoản, công nợ, lịch sử.
+- Điểm danh: check-in/check-out thủ công, kiểm tra gói hợp lệ, điểm nối quét mặt.
+- Tổng quan: hội viên, doanh thu, check-in hôm nay, gói phổ biến.
+
+## Kiểm thử
+
+```powershell
+python -m unittest discover -s tests
+```
+
+## Dữ liệu
+
+Database mặc định nằm tại `data/qlgym.db`. Không commit file database lên GitHub.

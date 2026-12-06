@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import secrets
+import sqlite3
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = BASE_DIR / "data" / "qlgym.db"
+
+
+def hash_password(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 120_000)
+    return f"pbkdf2_sha256${salt}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        _, salt, _ = stored.split("$", 2)
+    except ValueError:
+        return False
+    return secrets.compare_digest(hash_password(password, salt), stored)
+
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    full_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL CHECK (role IN ('admin', 'staff', 'trainer')) DEFAULT 'staff',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    birth_date TEXT,
+    address TEXT NOT NULL DEFAULT '',
+    avatar_path TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    is_locked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_members_phone_active
+    ON members(phone) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_members_name ON members(full_name);
+
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    price_vnd INTEGER NOT NULL CHECK (price_vnd >= 0),
+    duration_months INTEGER NOT NULL CHECK (duration_months > 0),
+    session_limit INTEGER CHECK (session_limit IS NULL OR session_limit > 0),
+    description TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    plan_id INTEGER NOT NULL REFERENCES plans(id),
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    sessions_total INTEGER,
+    sessions_used INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'changed', 'cancelled')) DEFAULT 'active',
+    renewed_from_id INTEGER REFERENCES subscriptions(id),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_member ON subscriptions(member_id, status, end_date);
+
+CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    subscription_id INTEGER REFERENCES subscriptions(id),
+    total_vnd INTEGER NOT NULL CHECK (total_vnd >= 0),
+    discount_vnd INTEGER NOT NULL DEFAULT 0 CHECK (discount_vnd >= 0),
+    paid_vnd INTEGER NOT NULL DEFAULT 0 CHECK (paid_vnd >= 0),
+    status TEXT NOT NULL CHECK (status IN ('unpaid', 'partial', 'paid', 'cancelled')) DEFAULT 'unpaid',
+    issued_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_invoices_member ON invoices(member_id, status);
+
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+    amount_vnd INTEGER NOT NULL CHECK (amount_vnd > 0),
+    method TEXT NOT NULL CHECK (method IN ('cash', 'transfer')) DEFAULT 'cash',
+    received_by INTEGER REFERENCES users(id),
+    paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON payments(paid_at);
+
+CREATE TABLE IF NOT EXISTS checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    subscription_id INTEGER REFERENCES subscriptions(id),
+    checkin_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    checkout_at TEXT,
+    source TEXT NOT NULL CHECK (source IN ('manual', 'face')) DEFAULT 'manual',
+    device_id INTEGER,
+    match_score REAL,
+    result TEXT NOT NULL CHECK (result IN ('accepted', 'rejected')) DEFAULT 'accepted',
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_checkins_member_time ON checkins(member_id, checkin_at);
+CREATE INDEX IF NOT EXISTS idx_checkins_open ON checkins(member_id, checkout_at);
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spent_on TEXT NOT NULL,
+    category TEXT NOT NULL,
+    amount_vnd INTEGER NOT NULL CHECK (amount_vnd > 0),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS face_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    connection_type TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS member_face_enrollments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    device_id INTEGER REFERENCES face_devices(id),
+    external_member_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('pending', 'enrolled', 'disabled')) DEFAULT 'pending',
+    enrolled_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS face_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER REFERENCES face_devices(id),
+    member_id INTEGER REFERENCES members(id),
+    external_member_id TEXT NOT NULL DEFAULT '',
+    match_score REAL,
+    result TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    raw_payload TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+    path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+    conn = connect(db_path)
+    conn.executescript(SCHEMA)
+    row = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO users(username, password_hash, full_name, role) VALUES (?, ?, ?, 'admin')",
+            ("admin", hash_password("admin123"), "Quản trị viên"),
+        )
+    conn.commit()
+    return conn

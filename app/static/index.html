@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QLGym</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="loginView" class="login-shell">
+    <section class="login-card">
+      <div class="brand-mark">QG</div>
+      <h1>QLGym</h1>
+      <p>Quản lý phòng gym local, dữ liệu lưu trên máy.</p>
+      <form id="loginForm">
+        <label>Tên đăng nhập<input name="username" value="admin" autocomplete="username" required /></label>
+        <label>Mật khẩu<input name="password" type="password" value="admin123" autocomplete="current-password" required /></label>
+        <button class="primary" type="submit">Đăng nhập</button>
+      </form>
+      <small>Tài khoản thử: admin / admin123</small>
+    </section>
+  </div>
+
+  <div id="appView" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="logo"><span class="brand-mark small">QG</span><div><strong>QLGym</strong><small>Local Gym Manager</small></div></div>
+      <nav>
+        <button data-page="dashboard" class="nav active">Tổng quan</button>
+        <button data-page="members" class="nav">Hội viên</button>
+        <button data-page="plans" class="nav">Gói tập</button>
+        <button data-page="subscriptions" class="nav">Đăng ký gói</button>
+        <button data-page="payments" class="nav">Thanh toán</button>
+        <button data-page="checkins" class="nav">Điểm danh</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="userInfo"></div>
+        <button id="logoutBtn" class="ghost">Đăng xuất</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h2 id="pageTitle">Tổng quan</h2>
+          <p id="pageSubtitle">Theo dõi nhanh tình hình phòng tập hôm nay.</p>
+        </div>
+        <button id="refreshBtn" class="secondary">Làm mới</button>
+      </header>
+
+      <section id="dashboardPage" class="page">
+        <div id="statGrid" class="stat-grid"></div>
+        <div class="grid two">
+          <article class="card">
+            <h3>Sắp hết hạn</h3>
+            <div id="expiringList" class="list"></div>
+          </article>
+          <article class="card">
+            <h3>Gói phổ biến</h3>
+            <div id="popularPlans" class="list"></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="membersPage" class="page hidden">
+        <div class="toolbar">
+          <input id="memberSearch" placeholder="Tìm theo tên, SĐT, mã hội viên" />
+          <button id="newMemberBtn" class="primary">+ Hội viên</button>
+        </div>
+        <div class="card table-card"><table id="membersTable"></table></div>
+      </section>
+
+      <section id="plansPage" class="page hidden">
+        <div class="toolbar"><span></span><button id="newPlanBtn" class="primary">+ Gói tập</button></div>
+        <div class="card table-card"><table id="plansTable"></table></div>
+      </section>
+
+      <section id="subscriptionsPage" class="page hidden">
+        <div class="toolbar"><span></span><button id="newSubscriptionBtn" class="primary">+ Đăng ký gói</button></div>
+        <div class="card table-card"><table id="subscriptionsTable"></table></div>
+      </section>
+
+      <section id="paymentsPage" class="page hidden">
+        <div class="toolbar"><span></span><button id="newPaymentBtn" class="primary">+ Thu tiền</button></div>
+        <div class="grid two">
+          <article class="card table-card"><h3>Hóa đơn / công nợ</h3><table id="invoicesTable"></table></article>
+          <article class="card table-card"><h3>Lịch sử thanh toán</h3><table id="paymentsTable"></table></article>
+        </div>
+      </section>
+
+      <section id="checkinsPage" class="page hidden">
+        <div class="toolbar">
+          <input id="checkinSearch" placeholder="Tìm lịch sử theo tên, SĐT, mã" />
+          <button id="newCheckinBtn" class="primary">+ Check-in</button>
+        </div>
+        <div class="card table-card"><table id="checkinsTable"></table></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="modalTitle"></h3><button id="modalClose" class="icon">×</button></div>
+      <form id="modalForm"></form>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
