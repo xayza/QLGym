@@ -95,6 +95,7 @@ th { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spa
 .scan-avatar { width: 86px; height: 86px; border-radius: 50%; display: grid; place-items: center; background: #0f172a; color: white; font-size: 30px; font-weight: 900; overflow: hidden; flex: 0 0 auto; }
 .scan-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .scan-person small { display: block; font-size: 15px; font-weight: 650; opacity: .85; margin-top: 4px; }
+.device-info { font-size: 13px; color: var(--muted); word-break: break-all; }
 @media (max-width: 980px) { .kiosk-grid { grid-template-columns: 1fr; } }
 @media (max-width: 980px) {
   .app-shell { grid-template-columns: 1fr; }

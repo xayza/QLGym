@@ -10,6 +10,7 @@ const state = {
   payments: [],
   checkins: [],
   faceEvents: [],
+  deviceInfo: null,
   lastScan: null,
 };
 
@@ -68,7 +69,7 @@ function table(el, headers, rows) {
 }
 
 async function loadAll() {
-  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents] = await Promise.all([
+  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo] = await Promise.all([
     api(`/api/members?q=${encodeURIComponent($('#memberSearch')?.value || '')}`),
     api('/api/plans'),
     api('/api/promotions'),
@@ -77,8 +78,9 @@ async function loadAll() {
     api('/api/payments'),
     api(`/api/checkins?q=${encodeURIComponent($('#checkinSearch')?.value || '')}`),
     api('/api/face-events'),
+    api('/api/device-info'),
   ]);
-  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents });
+  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo });
   renderAll();
 }
 
@@ -173,6 +175,11 @@ function renderKiosk() {
   const recent = $('#kioskRecent');
   if (recent) {
     recent.innerHTML = state.checkins.slice(0, 10).length ? state.checkins.slice(0, 10).map((c) => `<div class="list-item"><div><strong>${esc(c.member_name)}</strong><br><small>${esc(c.member_code)} · ${esc(c.plan_name || '')}</small></div><span>${c.checkout_at ? 'Đã ra' : 'Đang tập'}<br><small>${esc(c.checkin_at)}</small></span></div>`).join('') : '<p>Chưa có lượt ra vào.</p>';
+  }
+  const info = $('#deviceInfo');
+  if (info) {
+    const url = state.deviceInfo?.webhook_urls?.[0] || '';
+    info.textContent = url ? `Máy quét cùng LAN gửi về: ${url}` : '';
   }
   const input = $('#faceIdentifier');
   if (input && state.page === 'kiosk' && document.activeElement !== input) input.focus();

@@ -21,6 +21,20 @@ Trên Windows có thể bấm đúp `run.bat` nếu máy đã cài Python.
 
 GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện tại có backend local và SQLite nên không chạy trực tiếp trên GitHub Pages. Muốn chạy thử, pull code về máy rồi chạy `python run.py` trong VS Code hoặc bấm `run.bat`. Khi bản chạy ổn, dự án sẽ đóng gói thành `QLGym-Setup.exe` để cài như ứng dụng thông thường.
 
+## Kết nối máy quét mặt
+
+Máy quét mặt dạng HANET/Access nối qua LAN/WiFi, không cắm USB vào máy tính. Đặt máy quét và máy tính chạy QLGym cùng mạng nội bộ, đăng ký khuôn mặt trên máy quét với mã người dùng trùng mã hội viên trong QLGym hoặc điền mã đó vào ô **Mã trên máy quét mặt** của hội viên.
+
+Cấu hình webhook/API của máy quét gửi sự kiện nhận diện về:
+
+```text
+POST http://<IP-may-tinh>:8765/api/face-events
+Header: X-Device-Token: <token>  (chỉ bắt buộc khi đặt biến môi trường QLGYM_FACE_TOKEN; không đặt token thì app nhận sự kiện từ IP nội bộ trong LAN)
+Body JSON chứa mã người dùng, ví dụ: {"external_member_id":"HV0001"}
+```
+
+Payload thực tế tùy model/API của máy; QLGym nhận các khóa mã người dùng phổ biến như `external_member_id`, `member_code`, `person_id`, `user_id`, `face_id`, `employee_id` ở cấp ngoài hoặc trong `data/person/user/employee`.
+
 ## Phase 1 gồm
 
 - Đăng nhập cơ bản.

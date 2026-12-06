@@ -56,6 +56,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(second["action"], "checkout")
         rejected = services.face_scan(self.conn, {"identifier": "UNKNOWN"})
         self.assertFalse(rejected["accepted"])
+        nested = services.face_scan(self.conn, {"data": {"person_id": "FACE-001"}})
+        self.assertTrue(nested["accepted"])
+        self.assertEqual(nested["action"], "checkin")
 
     def test_promotion_discount_and_bonus_days(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Lê Văn C", "phone": "0900000003"})

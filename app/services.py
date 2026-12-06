@@ -712,10 +712,39 @@ def list_checkins(conn: sqlite3.Connection, query: str = "", day: str = "") -> l
     return rows_to_dicts(rows)
 
 
+def _extract_face_identifier(payload: dict) -> str:
+    keys = (
+        "external_member_id",
+        "member_code",
+        "identifier",
+        "person_id",
+        "personId",
+        "user_id",
+        "userId",
+        "face_id",
+        "faceId",
+        "employee_id",
+        "employeeId",
+        "staff_id",
+        "code",
+    )
+    for key in keys:
+        value = payload.get(key)
+        if value not in (None, ""):
+            return str(value).strip()
+    for nested_key in ("data", "person", "user", "employee", "member"):
+        nested = payload.get(nested_key)
+        if isinstance(nested, dict):
+            value = _extract_face_identifier(nested)
+            if value:
+                return value
+    return ""
+
+
 def resolve_face_member(conn: sqlite3.Connection, payload: dict) -> dict:
     if payload.get("member_id"):
         return get_member(conn, int(payload["member_id"]))
-    identifier = str(payload.get("identifier") or payload.get("member_code") or payload.get("external_member_id") or "").strip()
+    identifier = _extract_face_identifier(payload)
     if not identifier:
         raise GymError("Thiếu mã nhận diện từ máy quét")
     row = conn.execute(
@@ -747,7 +776,7 @@ def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | 
         (
             _optional_int(payload.get("device_id")),
             member_id,
-            str(payload.get("external_member_id") or payload.get("identifier") or payload.get("member_code") or ""),
+            _extract_face_identifier(payload),
             payload.get("match_score"),
             result,
             json.dumps(payload, ensure_ascii=False),

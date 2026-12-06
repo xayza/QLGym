@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import mimetypes
 import os
+import socket
 import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +20,27 @@ TOKENS: dict[str, dict] = {}
 
 def json_bytes(payload: object) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def local_ips() -> list[str]:
+    ips: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in ips and not ip.startswith("127."):
+                ips.append(ip)
+    except OSError:
+        pass
+    if not ips:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect(("8.8.8.8", 80))
+                ip = sock.getsockname()[0]
+                if ip not in ips:
+                    ips.append(ip)
+        except OSError:
+            pass
+    return ips or ["127.0.0.1"]
 
 
 class QLGymHandler(BaseHTTPRequestHandler):
@@ -91,7 +114,15 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 self.send_json({"token": token, "user": user})
                 return
             device_token = os.environ.get("QLGYM_FACE_TOKEN", "")
-            if path == "/api/face-events" and method == "POST" and device_token and self.headers.get("X-Device-Token") == device_token:
+            client_ip = self.client_address[0] if self.client_address else ""
+            try:
+                client_is_local = ipaddress.ip_address(client_ip).is_private or ipaddress.ip_address(client_ip).is_loopback
+            except ValueError:
+                client_is_local = False
+            if path == "/api/face-events" and method == "POST" and (
+                (device_token and self.headers.get("X-Device-Token") == device_token)
+                or (not device_token and client_is_local)
+            ):
                 user = {"id": None, "role": "device"}
             else:
                 user = self.require_user()
@@ -130,6 +161,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
             elif path == "/api/face-events":
                 result = services.list_face_events(conn)
+            elif path == "/api/device-info":
+                port = self.server.server_address[1]
+                result = {
+                    "webhook_urls": [f"http://{ip}:{port}/api/face-events" for ip in local_ips()],
+                    "token_required": bool(os.environ.get("QLGYM_FACE_TOKEN", "")),
+                }
             else:
                 self.send_json({"error": "Không tìm thấy API"}, 404)
                 return
@@ -202,5 +239,6 @@ class QLGymHandler(BaseHTTPRequestHandler):
 def run(host: str = "127.0.0.1", port: int = 8765) -> None:
     init_db().close()
     server = ThreadingHTTPServer((host, port), QLGymHandler)
-    print(f"QLGym đang chạy tại http://{host}:{port}")
+    print(f"QLGym đang chạy tại http://127.0.0.1:{port}")
+    print(f"Máy quét mặt trong LAN gọi webhook tới http://<IP-may-tinh>:{port}/api/face-events")
     server.serve_forever()
