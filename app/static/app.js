@@ -202,7 +202,7 @@ function renderMembers() {
 
 function renderPlans() {
   table($('#plansTable'), ['Gói tập', 'Giá', 'Thời hạn', 'Số buổi', 'Thao tác'], state.plans.map((p) => `
-    <tr><td><strong>${esc(p.name)}</strong><br><small>${esc(p.description || '')}</small></td><td>${money(p.price_vnd)}</td><td>${p.duration_months} tháng</td><td>${p.session_limit || 'Không giới hạn'}</td>
+    <tr><td><strong>${esc(p.name)}</strong></td><td>${money(p.price_vnd)}</td><td>${p.duration_months} tháng</td><td>${p.session_limit || 'Không giới hạn'}</td>
     <td><div class="actions"><button class="primary small-btn" onclick="newSubscription('', ${p.id})">Đăng ký</button><button class="secondary small-btn" onclick="openPlanMembers(${p.id})">Hội viên</button><button class="secondary small-btn" onclick="editPlan(${p.id})">Sửa</button><button class="danger small-btn" onclick="deletePlan(${p.id})">Xóa</button></div></td></tr>`));
 }
 
@@ -585,7 +585,6 @@ function memberForm(member = {}) {
       <label>Ảnh mặt hội viên<input name="avatar_file" type="file" accept="image/*" capture="user" onchange="previewAvatar(this)" /><small>Ảnh hiện ở danh sách hội viên và thông báo khi quét mặt.</small></label>
       <input name="avatar_path" type="hidden" value="${esc(member.avatar_path || '')}" />
     </div>
-    <label>Mã đăng ký mặt DAH-1017<input name="face_external_id" value="${esc(member.face_code || member.face_external_id || member.code || '')}" placeholder="Tự dùng mã hội viên khi lưu" /></label>
     <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
     <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
     ${member.id ? '' : '<label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>'}
@@ -625,14 +624,12 @@ async function deleteMember(id) { if (!confirm('Xóa hội viên này? Lịch s�
 
 function planForm(plan = {}) {
   return `
-    <label>Tên gói<input name="name" value="${esc(plan.name || '')}" required /></label>
-    <label>Giá (VNĐ)<input name="price_vnd" type="number" min="0" value="${esc(plan.price_vnd || '')}" required /></label>
     <label>Thời hạn (tháng)<input name="duration_months" type="number" min="1" step="1" value="${plan.duration_months || 1}" placeholder="Ví dụ: 2, 5, 9, 18" required /></label>
+    <label>Giá (VNĐ)<input name="price_vnd" type="number" min="0" value="${esc(plan.price_vnd || '')}" required /></label>
     <label>Số buổi (để trống = không giới hạn)<input name="session_limit" type="number" min="1" value="${esc(plan.session_limit || '')}" /></label>
-    <label class="full">Mô tả<textarea name="description">${esc(plan.description || '')}</textarea></label>
     <label class="checkbox full"><input name="is_active" type="checkbox" ${plan.is_active === 0 ? '' : 'checked'} /> Đang bán gói này</label>`;
 }
-function normalizePlan(data) { data.price_vnd = Number(data.price_vnd); data.duration_months = Number(data.duration_months); data.session_limit = data.session_limit === '' ? null : Number(data.session_limit); return data; }
+function normalizePlan(data) { data.price_vnd = Number(data.price_vnd); data.duration_months = Number(data.duration_months); data.name = `${data.duration_months} tháng`; data.description = ''; data.session_limit = data.session_limit === '' ? null : Number(data.session_limit); return data; }
 function newPlan() { openModal('Thêm gói tập', planForm(), (data) => api('/api/plans', { method: 'POST', body: JSON.stringify(normalizePlan(data)) })); }
 function editPlan(id) { const p = state.plans.find((x) => x.id === id); openModal('Sửa gói tập', planForm(p), (data) => api(`/api/plans/${id}`, { method: 'PUT', body: JSON.stringify(normalizePlan(data)) })); }
 async function deletePlan(id) { if (!confirm('Xóa gói tập này?')) return; await api(`/api/plans/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }

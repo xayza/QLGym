@@ -426,8 +426,9 @@ def create_plan(conn: sqlite3.Connection, payload: dict) -> dict:
     months = int(payload.get("duration_months", 0))
     sessions = payload.get("session_limit")
     sessions = int(sessions) if sessions not in (None, "") else None
-    if not name or price < 0 or months <= 0:
-        raise GymError("Gói tập cần tên, giá hợp lệ và thời hạn lớn hơn 0")
+    if price < 0 or months <= 0:
+        raise GymError("Gói tập cần giá hợp lệ và thời hạn lớn hơn 0")
+    name = name or f"{months} tháng"
     cur = conn.execute(
         """
         INSERT INTO plans(name, price_vnd, duration_months, session_limit, description, is_active)
@@ -453,8 +454,9 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict) -> dict:
     months = int(payload.get("duration_months", current["duration_months"]))
     sessions = payload.get("session_limit", current["session_limit"])
     sessions = int(sessions) if sessions not in (None, "") else None
-    if not name or price < 0 or months <= 0:
-        raise GymError("Gói tập cần tên, giá hợp lệ và thời hạn lớn hơn 0")
+    if price < 0 or months <= 0:
+        raise GymError("Gói tập cần giá hợp lệ và thời hạn lớn hơn 0")
+    name = name or f"{months} tháng"
     conn.execute(
         """
         UPDATE plans SET name = ?, price_vnd = ?, duration_months = ?, session_limit = ?,
