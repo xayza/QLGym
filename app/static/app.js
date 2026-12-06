@@ -723,11 +723,11 @@ async function showCameraEnroll() {
     status.textContent = quality.message;
     goodFrames = quality.ok ? goodFrames + 1 : 0;
     if (goodFrames >= 3) {
-      stopEnrollCamera();
       const canvas = document.createElement('canvas');
       canvas.width = 480; canvas.height = 360;
       canvas.getContext('2d').drawImage(video, 0, 0, 480, 360);
       const image = canvas.toDataURL('image/jpeg', 0.85);
+      stopEnrollCamera();
       const code = `FACE-${Math.floor(1000 + Math.random() * 9000)}`;
       await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code, attenImage: image }) }).catch(() => null);
       state.lastFaceEventId = null;
