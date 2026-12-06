@@ -342,6 +342,41 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.update_user(self.conn, 1, {"role": "staff"}, user_id=1)
 
+    def test_attendance_days_bonus_expiry_and_overdue(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Đi Tập", "phone": "0900000040"})
+        plan = services.create_plan(self.conn, {"name": "1 tháng 10 buổi", "price_vnd": 500000, "duration_months": 1, "session_limit": 10})
+        promo = services.create_promotion(
+            self.conn,
+            {"name": "Tặng 5 ngày", "start_date": "2020-01-01", "end_date": "2999-12-31", "benefit_type": "bonus_days", "bonus_days": 5, "applies_to": "new_member"},
+        )
+        subscription = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": promo["id"]})
+        self.assertEqual(subscription["bonus_days_applied"], 5)
+        # Hai lượt vào cùng một ngày: tính 1 ngày đi tập nhưng trừ 2 buổi.
+        first = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, first["id"])
+        second = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, second["id"])
+        detail = services.member_detail(self.conn, member["id"])
+        self.assertEqual(detail["attendance"]["total_days"], 1)
+        self.assertEqual(detail["attendance"]["total_visits"], 2)
+        self.assertEqual(detail["member"]["workout_days_total"], 1)
+        # Nhắc hết hạn tính theo ngày hết hạn đã gồm ngày tặng: đặt hết hạn sau 5 ngày (ngày gốc là hôm nay).
+        self.conn.execute(
+            "UPDATE subscriptions SET end_date = date('now', '+5 days') WHERE id = ?", (subscription["id"],)
+        )
+        self.conn.execute("UPDATE invoices SET due_date = date('now', '-1 day') WHERE member_id = ?", (member["id"],))
+        self.conn.commit()
+        dashboard = services.dashboard(self.conn)
+        expiring = [item for item in dashboard["expiring_soon"] if item["member_id"] == member["id"]]
+        self.assertEqual(len(expiring), 1)
+        self.assertEqual(expiring[0]["bonus_days_applied"], 5)
+        self.assertEqual(expiring[0]["reminder_tier"], "Nhắc trong tuần")
+        self.assertTrue(services.list_invoices(self.conn, member["id"])[0]["overdue"])
+        # Đã gia hạn xếp hàng gói sau thì không nhắc hết hạn gói hiện tại nữa.
+        services.renew_subscription(self.conn, subscription["id"], {})
+        dashboard = services.dashboard(self.conn)
+        self.assertFalse(any(item["member_id"] == member["id"] for item in dashboard["expiring_soon"]))
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

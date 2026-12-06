@@ -172,6 +172,16 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     ).fetchone()
     data["face_seen"] = face_seen is not None
     data["face_status"] = "Đã nhận mặt" if face_seen is not None else "Chờ quét mặt"
+    attendance = conn.execute(
+        """
+        SELECT COUNT(*) AS visits, COUNT(DISTINCT date(checkin_at)) AS workout_days, MAX(checkin_at) AS last_checkin
+        FROM checkins WHERE member_id = ? AND result = 'accepted'
+        """,
+        (int(member["id"]),),
+    ).fetchone()
+    data["workout_days_total"] = int(attendance["workout_days"] or 0)
+    data["visits_total"] = int(attendance["visits"] or 0)
+    data["last_checkin_at"] = attendance["last_checkin"]
     return data
 
 
@@ -318,8 +328,37 @@ def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
         ).fetchall()
     )
     open_checkin = next((item for item in checkins if not item.get("checkout_at")), None)
+    month_prefix = today().strftime("%Y-%m")
+    attendance_rows = conn.execute(
+        """
+        SELECT date(checkin_at) AS day, COUNT(*) AS visits, MIN(checkin_at) AS first_in, MAX(checkout_at) AS last_out
+        FROM checkins WHERE member_id = ? AND result = 'accepted'
+        GROUP BY date(checkin_at) ORDER BY day DESC LIMIT 60
+        """,
+        (member_id,),
+    ).fetchall()
+    attendance_dates = rows_to_dicts(attendance_rows)
+    distinct_days = [parse_date(item["day"]) for item in attendance_dates]
+    streak = 0
+    cursor = today()
+    day_set = set(distinct_days)
+    if cursor not in day_set:
+        cursor -= timedelta(days=1)
+    while cursor in day_set:
+        streak += 1
+        cursor -= timedelta(days=1)
+    attendance = {
+        "total_visits": int(member.get("visits_total") or 0),
+        "total_days": int(member.get("workout_days_total") or 0),
+        "days_this_month": sum(1 for item in attendance_dates if str(item["day"])[:7] == month_prefix),
+        "visits_this_month": sum(int(item["visits"]) for item in attendance_dates if str(item["day"])[:7] == month_prefix),
+        "last_checkin_at": member.get("last_checkin_at"),
+        "current_streak_days": streak,
+        "dates": attendance_dates,
+    }
     return {
         "member": member,
+        "attendance": attendance,
         "subscriptions": subscriptions,
         "invoices": invoices,
         "payments": payments[:30],
@@ -676,10 +715,10 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
             end += timedelta(days=int(promotion["bonus_days"]))
     cur = conn.execute(
         """
-        INSERT INTO subscriptions(member_id, plan_id, promotion_id, start_date, end_date, sessions_total, renewed_from_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO subscriptions(member_id, plan_id, promotion_id, start_date, end_date, sessions_total, renewed_from_id, bonus_days_applied)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (member_id, plan_id, promotion["id"] if promotion else None, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id),
+        (member_id, plan_id, promotion["id"] if promotion else None, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id, int(promotion["bonus_days"]) if promotion and promotion["benefit_type"] == "bonus_days" else 0),
     )
     subscription_id = int(cur.lastrowid)
     price = int(plan["price_vnd"])
@@ -693,10 +732,10 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
         notes.append(f"Trừ giá trị gói cũ còn lại: {extra_discount:,}đ".replace(",", "."))
     conn.execute(
         """
-        INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, status, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, status, note, due_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (member_id, subscription_id, promotion["id"] if promotion else None, price, discount, invoice_status, "; ".join(notes)),
+        (member_id, subscription_id, promotion["id"] if promotion else None, price, discount, invoice_status, "; ".join(notes), (today() + timedelta(days=7)).isoformat()),
     )
     conn.commit()
     return get_subscription(conn, subscription_id)
@@ -775,6 +814,7 @@ def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> lis
     data = rows_to_dicts(conn.execute(sql, params).fetchall())
     for item in data:
         item["debt_vnd"] = invoice_debt(item)
+        item["overdue"] = bool(item["debt_vnd"] > 0 and item.get("due_date") and item["due_date"] < today().isoformat() and item["status"] != "cancelled")
     return data
 
 
@@ -1853,17 +1893,36 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     checkins_today = conn.execute(
         "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at) = ? AND result = 'accepted'", (day,)
     ).fetchone()["total"]
-    expiring = conn.execute(
+    expiring_rows = conn.execute(
         """
         SELECT s.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, m.phone, p.name AS plan_name
         FROM subscriptions s
         JOIN members m ON m.id = s.member_id
         JOIN plans p ON p.id = s.plan_id
-        WHERE s.status = 'active' AND s.end_date BETWEEN ? AND date(?, '+7 days')
+        WHERE s.status = 'active' AND s.end_date BETWEEN ? AND date(?, '+30 days')
+          AND NOT EXISTS (
+              SELECT 1 FROM subscriptions next_sub
+              WHERE next_sub.member_id = s.member_id AND next_sub.status = 'active'
+                AND next_sub.start_date > s.end_date
+          )
         ORDER BY s.end_date
         """,
         (day, day),
     ).fetchall()
+    expiring = []
+    for row in expiring_rows:
+        item = dict(row)
+        days_left = (parse_date(item["end_date"]) - today()).days
+        item["days_remaining"] = days_left
+        item["reminder_tier"] = (
+            "Hết hạn hôm nay" if days_left == 0 else
+            "Còn 1 ngày" if days_left == 1 else
+            "Nhắc gấp" if days_left <= 3 else
+            "Nhắc trong tuần" if days_left <= 7 else
+            "Nhắc trước 2 tuần" if days_left <= 14 else
+            "Nhắc trước 1 tháng"
+        )
+        expiring.append(item)
     popular_plans = conn.execute(
         """
         SELECT p.id, p.name, COUNT(s.id) AS total
@@ -1891,7 +1950,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         "revenue_today_vnd": int(revenue_today),
         "revenue_month_vnd": int(revenue_month),
         "revenue_year_vnd": int(revenue_year),
-        "expiring_soon": rows_to_dicts(expiring),
+        "expiring_soon": expiring,
         "active_promotions": list_promotions(conn, active_only=True),
         "popular_plans": rows_to_dicts(popular_plans),
         "generated_at": datetime.now().isoformat(timespec="seconds"),

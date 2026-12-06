@@ -89,6 +89,10 @@ function memberCell(name, code, avatar, extra = '') {
   return `<div class="member-cell">${avatarHtml(name, avatar)}<div><strong>${esc(name || '')}</strong><br><small>${esc(code || '')}${extra ? ` · ${esc(extra)}` : ''}</small></div></div>`;
 }
 
+function memberCellButton(name, code, avatar, extra, memberId) {
+  return `<button type="button" class="member-link" title="Xem hồ sơ và ngày đi tập" onclick="openMemberDetail(${memberId})">${memberCell(name, code, avatar, extra)}</button>`;
+}
+
 function memberRemaining(member) {
   const sub = member.active_subscription;
   if (!sub) return 'Chưa có gói';
@@ -137,7 +141,7 @@ async function renderDashboard() {
     ['Tạm khóa', data.locked_members, "setMemberFilter('locked')"],
   ];
   $('#statGrid').innerHTML = stats.map(([label, value, action]) => `<article class="stat clickable" onclick="${action}"><span>${label}</span><strong>${value}</strong></article>`).join('');
-  $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, item.plan_name)}<div class="actions"><span>${esc(item.end_date)}</span><button class="secondary small-btn" onclick="openMemberDetail(${item.member_id})">Hồ sơ</button><button class="primary small-btn" onclick="renewSubscription(${item.id})">Gia hạn</button></div></div>`).join('') : '<p>Không có gói sắp hết hạn trong 7 ngày.</p>';
+  $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, `${item.plan_name} · ${item.reminder_tier}`)}<div class="actions"><span>Hết hạn ${esc(item.end_date)}${item.bonus_days_applied ? ` (đã gồm +${item.bonus_days_applied} ngày KM)` : ''}</span><button class="secondary small-btn" onclick="openMemberDetail(${item.member_id})">Hồ sơ</button><button class="primary small-btn" onclick="renewSubscription(${item.id})">Gia hạn</button></div></div>`).join('') : '<p>Không có gói sắp hết hạn trong 30 ngày.</p>';
   $('#popularPlans').innerHTML = data.popular_plans.length ? data.popular_plans.map((item) => `<div class="list-item"><strong>${esc(item.name)}</strong><div class="actions"><span>${item.total} lượt đăng ký</span><button class="secondary small-btn" onclick="newSubscription('', ${item.id})">Đăng ký</button></div></div>`).join('') : '<p>Chưa có gói tập.</p>';
   $('#activePromotions').innerHTML = data.active_promotions.length ? data.active_promotions.map((item) => `<div class="list-item"><div><strong>${esc(item.name)}</strong><br><small>${esc(item.start_date)} → ${esc(item.end_date)}</small></div><div class="actions"><span>${esc(promotionBenefit(item))}</span><button class="secondary small-btn" onclick="newSubscription('', '', ${item.id})">Đăng ký</button></div></div>`).join('') : '<p>Không có khuyến mại đang chạy.</p>';
   renderActionList();
@@ -167,14 +171,15 @@ function renderMembers() {
     if (state.memberFilter === 'all') return true;
     return m.status === state.memberFilter;
   });
-  table($('#membersTable'), ['Hội viên', 'Điện thoại', 'Dịch vụ', 'Còn lại', 'Ngày bắt đầu', 'Hết hạn', 'Công nợ', 'Trạng thái', 'Thao tác'], members.map((m) => `
+  table($('#membersTable'), ['Hội viên', 'Điện thoại', 'Dịch vụ', 'Còn lại', 'Ngày bắt đầu', 'Hết hạn', 'Ngày tập', 'Công nợ', 'Trạng thái', 'Thao tác'], members.map((m) => `
     <tr>
-      <td>${memberCell(m.full_name, m.code, m.avatar_path, `Mặt: ${m.face_code || m.code} · ${m.face_status || 'Chờ quét mặt'}`)}</td>
+      <td>${memberCellButton(m.full_name, m.code, m.avatar_path, `Mặt: ${m.face_code || m.code} · ${m.face_status || 'Chờ quét mặt'}`, m.id)}</td>
       <td>${esc(m.phone)}<br><small>${esc(m.email || '')}</small></td>
       <td>${m.active_subscription ? esc(m.active_subscription.plan_name) : 'Chưa có gói'}</td>
       <td>${esc(memberRemaining(m))}</td>
       <td>${esc(m.active_subscription?.start_date || '')}</td>
-      <td>${esc(m.active_subscription?.end_date || '')}</td>
+      <td>${esc(m.active_subscription?.end_date || '')}${m.active_subscription?.bonus_days_applied ? `<br><small>đã gồm +${m.active_subscription.bonus_days_applied} ngày KM</small>` : ''}</td>
+      <td>${m.workout_days_total || 0} ngày<br><small>${m.last_checkin_at ? `Lần cuối ${esc(String(m.last_checkin_at).slice(0, 10))}` : 'Chưa đi tập'}</small></td>
       <td>${money(m.debt_vnd || 0)}</td>
       <td>${badge(m.status)}</td>
       <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${m.id})">Hồ sơ</button><button class="secondary small-btn" onclick="newSubscription(${m.id})">Đăng ký</button><button class="secondary small-btn" onclick="quickPayMember(${m.id})">Thu tiền</button><button class="secondary small-btn" onclick="quickCheckinMember(${m.id})">${state.checkins.some((c) => c.member_id === m.id && !c.checkout_at) ? 'Check-out' : 'Check-in'}</button><button class="secondary small-btn" onclick="editMember(${m.id})">Sửa</button><button class="danger small-btn" onclick="deleteMember(${m.id})">Xóa</button></div></td>
@@ -195,13 +200,13 @@ function renderPromotions() {
 
 function renderSubscriptions() {
   table($('#subscriptionsTable'), ['Hội viên', 'Gói', 'Thời gian', 'Buổi', 'Khuyến mại', 'Trạng thái', 'Thao tác'], state.subscriptions.map((s) => `
-    <tr><td>${memberCell(s.member_name, s.member_code, s.member_avatar)}</td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}</td><td>${badge(s.status)}</td>
+    <tr><td>${memberCell(s.member_name, s.member_code, s.member_avatar)}</td><td>${esc(s.plan_name)}</td><td>${esc(s.start_date)} → ${esc(s.end_date)}</td><td>${s.sessions_total ? `${s.sessions_used}/${s.sessions_total}` : 'Không giới hạn'}</td><td>${esc(s.promotion_name || '')}${s.bonus_days_applied ? `<br><small>+${s.bonus_days_applied} ngày KM</small>` : ''}</td><td>${badge(s.status)}</td>
     <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${s.member_id})">Hồ sơ</button><button class="secondary small-btn" onclick="quickPaySubscription(${s.id})">Thu tiền</button><button class="secondary small-btn" onclick="quickCheckinMember(${s.member_id})">Check-in/out</button><button class="secondary small-btn" onclick="renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${s.id})">Đổi gói</button>${s.status === 'active' ? (s.frozen_until && s.frozen_until >= new Date().toISOString().slice(0, 10) ? `<button class="secondary small-btn" onclick="resumeSubscription(${s.id})">Mở bảo lưu</button>` : `<button class="secondary small-btn" onclick="freezeSubscription(${s.id})">Bảo lưu</button>`) + `<button class="secondary small-btn" onclick="transferSubscription(${s.id})">Chuyển nhượng</button><button class="danger small-btn" onclick="cancelSubscription(${s.id})">Hủy gói</button>` : ''}</div></td></tr>`));
 }
 
 function renderPayments() {
   table($('#invoicesTable'), ['Hội viên', 'Gói', 'Tổng', 'Giảm', 'Đã thu', 'Công nợ', 'Trạng thái', 'Thao tác'], state.invoices.map((i) => `
-    <tr><td>${memberCell(i.member_name, i.member_code, i.member_avatar)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}</td><td>${badge(i.status)}</td><td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${i.member_id})">Hồ sơ</button>${i.debt_vnd > 0 ? `<button class="primary small-btn" onclick="newPayment(${i.id})">Thu tiền</button>` : ''}</div></td></tr>`));
+    <tr><td>${memberCell(i.member_name, i.member_code, i.member_avatar)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}${i.due_date ? `<br><small>Hạn thu ${esc(i.due_date)}</small>` : ''}</td><td>${badge(i.status)}${i.overdue ? ' <span class="badge expired">Quá hạn</span>' : ''}</td><td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${i.member_id})">Hồ sơ</button>${i.debt_vnd > 0 ? `<button class="primary small-btn" onclick="newPayment(${i.id})">Thu tiền</button>` : ''}</div></td></tr>`));
   table($('#paymentsTable'), ['Hội viên', 'Số tiền', 'Phương thức', 'Thời gian', 'Thao tác'], state.payments.map((p) => `
     <tr><td>${memberCell(p.member_name, p.member_code, p.member_avatar)}</td><td>${money(p.amount_vnd)}</td><td>${p.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}</td><td>${esc(p.paid_at)}</td><td><button class="secondary small-btn" onclick="openMemberDetail(${p.member_id})">Hồ sơ</button></td></tr>`));
 }
@@ -216,7 +221,7 @@ function renderCheckins() {
     return true;
   });
   table($('#checkinsTable'), ['Hội viên', 'Gói', 'Vào', 'Ra', 'Nguồn', 'Thao tác'], checkins.map((c) => `
-    <tr><td>${memberCell(c.member_name, c.member_code, c.member_avatar)}</td><td>${esc(c.plan_name || '')}</td><td>${esc(c.checkin_at)}</td><td>${esc(c.checkout_at || 'Đang trong phòng')}</td><td>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</td>
+    <tr><td>${memberCellButton(c.member_name, c.member_code, c.member_avatar, 'Ấn để xem ngày đi tập', c.member_id)}</td><td>${esc(c.plan_name || '')}</td><td>${esc(c.checkin_at)}</td><td>${esc(c.checkout_at || 'Đang trong phòng')}</td><td>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</td>
     <td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${c.member_id})">Hồ sơ</button>${c.checkout_at ? '' : `<button class="primary small-btn" onclick="checkout(${c.id})">Check-out</button>`}</div></td></tr>`));
 }
 
@@ -682,6 +687,8 @@ async function openMemberDetail(memberId) {
   const subscriptionList = detail.subscriptions.map((s) => `<div class="list-item"><div><strong>${esc(s.plan_name)}</strong><br><small>${esc(s.start_date)} → ${esc(s.end_date)} · ${esc(s.status)}</small></div><div class="actions"><button class="secondary small-btn" type="button" onclick="closeModal(); renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" type="button" onclick="closeModal(); changeSubscription(${s.id})">Đổi gói</button></div></div>`).join('') || '<p>Chưa đăng ký gói.</p>';
   const invoiceList = detail.invoices.map((invoice) => `<div class="list-item"><div><strong>${esc(invoice.code)}</strong><br><small>Tổng ${money(invoice.total_vnd)} · Đã trả ${money(invoice.paid_vnd)}</small></div><div class="actions"><span>${money(invoice.debt_vnd)}</span>${invoice.debt_vnd > 0 ? `<button class="primary small-btn" type="button" onclick="closeModal(); newPayment(${invoice.id})">Thu tiền</button>` : ''}</div></div>`).join('') || '<p>Chưa có hóa đơn.</p>';
   const faceList = detail.face_events.slice(0, 5).map((event) => `<div class="list-item"><span>${esc(event.occurred_at)}</span><span>${event.result === 'accepted' ? 'Đã nhận' : 'Bị từ chối'}</span></div>`).join('') || '<p>Chưa có lượt quét mặt.</p>';
+  const attendance = detail.attendance || { total_days: 0, total_visits: 0, days_this_month: 0, visits_this_month: 0, current_streak_days: 0, dates: [] };
+  const attendanceList = attendance.dates.slice(0, 14).map((item) => `<div class="list-item"><span>${esc(item.day)}</span><span>${item.visits} lượt · vào ${esc(String(item.first_in).slice(11, 16))}${item.last_out ? ` · ra ${esc(String(item.last_out).slice(11, 16))}` : ' · đang trong phòng'}</span></div>`).join('') || '<p>Chưa có ngày đi tập.</p>';
   openModal('Hồ sơ hội viên', `
     <div class="member-detail full">
       <div class="member-detail-head">
@@ -705,6 +712,7 @@ async function openMemberDetail(memberId) {
         <div><h4>Ra vào gần đây</h4><div class="list">${recentCheckins}</div></div>
         <div><h4>Thanh toán gần đây</h4><div class="list">${recentPayments}</div></div>
         <div><h4>Quét mặt gần đây</h4><div class="list">${faceList}</div></div>
+        <div><h4>Ngày đi tập</h4><p>Đã đi <strong>${attendance.total_days} ngày</strong> (${attendance.total_visits} lượt) · Tháng này ${attendance.days_this_month} ngày · Chuỗi hiện tại ${attendance.current_streak_days} ngày${attendance.last_checkin_at ? ` · Lần cuối ${esc(String(attendance.last_checkin_at).slice(0, 16))}` : ''}</p><div class="list">${attendanceList}</div></div>
       </div>
     </div>`, async () => {});
 }

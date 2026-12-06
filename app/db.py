@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     end_date TEXT NOT NULL,
     sessions_total INTEGER,
     sessions_used INTEGER NOT NULL DEFAULT 0,
+    bonus_days_applied INTEGER NOT NULL DEFAULT 0,
     frozen_until TEXT,
     status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'changed', 'cancelled')) DEFAULT 'active',
     renewed_from_id INTEGER REFERENCES subscriptions(id),
@@ -236,6 +237,59 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     detail TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS class_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    trainer_id INTEGER REFERENCES trainers(id),
+    starts_at TEXT NOT NULL,
+    capacity INTEGER NOT NULL DEFAULT 20 CHECK (capacity > 0),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS class_bookings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES class_sessions(id),
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    status TEXT NOT NULL CHECK (status IN ('booked', 'waitlist', 'cancelled', 'attended', 'no_show')) DEFAULT 'booked',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_class_bookings_session ON class_bookings(session_id, status);
+
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    price_vnd INTEGER NOT NULL CHECK (price_vnd >= 0),
+    stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    member_id INTEGER REFERENCES members(id),
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    total_vnd INTEGER NOT NULL CHECK (total_vnd >= 0),
+    method TEXT NOT NULL CHECK (method IN ('cash', 'transfer')) DEFAULT 'cash',
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS member_measurements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    measured_on TEXT NOT NULL,
+    weight_kg REAL,
+    height_cm REAL,
+    body_fat_percent REAL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -258,6 +312,14 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
 
 
 def migrate(conn: sqlite3.Connection) -> None:
+    if _add_column_if_missing(conn, "subscriptions", "bonus_days_applied", "INTEGER NOT NULL DEFAULT 0"):
+        conn.execute(
+            """
+            UPDATE subscriptions SET bonus_days_applied = COALESCE(
+                (SELECT bonus_days FROM promotions WHERE promotions.id = subscriptions.promotion_id AND promotions.benefit_type = 'bonus_days'), 0)
+            """
+        )
+    _add_column_if_missing(conn, "invoices", "due_date", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")

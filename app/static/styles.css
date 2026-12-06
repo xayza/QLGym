@@ -174,6 +174,8 @@ button:active { transform: translateY(0); }
 .global-search-item { width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 6px; }
 .global-search-item:hover { background: #eef6f2; }
 .peak-bar { display: inline-block; height: 12px; border-radius: 6px; background: #16a34a; vertical-align: middle; }
+.member-link { background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.member-link:hover strong { text-decoration: underline; }
 .badge.frozen { background: #e0f2fe; color: #075985; }
 .badge.scheduled { background: #fef9c3; color: #854d0e; }
 .badge.completed { background: #dcfce7; color: #166534; }
