@@ -33,6 +33,8 @@
         <button data-page="payments" class="nav"><span>Thanh toán</span><small>Công nợ</small></button>
         <button data-page="checkins" class="nav"><span>Lịch sử ra vào</span><small>Tra cứu</small></button>
         <button data-page="pt" class="nav"><span>PT & lịch tập</span><small>Huấn luyện viên</small></button>
+        <button data-page="classes" class="nav"><span>Lớp học</span><small>Đặt chỗ</small></button>
+        <button data-page="pos" class="nav"><span>Bán hàng</span><small>Nước & sản phẩm</small></button>
         <button data-page="reports" class="nav"><span>Báo cáo</span><small>Doanh thu & chi phí</small></button>
         <button data-page="users" class="nav"><span>Tài khoản</span><small>Phân quyền</small></button>
       </nav>
@@ -80,6 +82,14 @@
             <h3>Cần xử lý</h3>
             <div id="actionList" class="list"></div>
           </article>
+          <article class="card">
+            <h3>Tập thử & sinh nhật</h3>
+            <div id="trialBirthdayList" class="list"></div>
+          </article>
+          <article class="card">
+            <h3>Lớp hôm nay & sắp hết hàng</h3>
+            <div id="classStockList" class="list"></div>
+          </article>
         </div>
       </section>
 
@@ -98,6 +108,7 @@
           <button class="secondary small-btn" data-filter="debt">Còn nợ</button>
           <button class="secondary small-btn" data-filter="face_pending">Chờ quét mặt</button>
           <button class="secondary small-btn" data-filter="face_seen">Đã nhận mặt</button>
+          <button class="secondary small-btn" data-filter="trial">Tập thử</button>
         </div>
         <div class="card table-card"><table id="membersTable"></table></div>
       </section>
@@ -174,6 +185,19 @@
         </div>
       </section>
 
+      <section id="classesPage" class="page hidden">
+        <div class="toolbar"><span></span><button id="newClassBtn" class="primary">+ Lớp học</button></div>
+        <div class="card table-card"><table id="classesTable"></table></div>
+      </section>
+
+      <section id="posPage" class="page hidden">
+        <div class="toolbar"><button id="newProductBtn" class="primary">+ Sản phẩm</button><button id="newSaleBtn" class="secondary">Bán hàng</button></div>
+        <div class="grid two">
+          <article class="card table-card"><h3>Sản phẩm & tồn kho</h3><table id="productsTable"></table></article>
+          <article class="card table-card"><h3>Lịch sử bán</h3><table id="salesTable"></table></article>
+        </div>
+      </section>
+
       <section id="reportsPage" class="page hidden">
         <form id="reportForm" class="toolbar">
           <label>Từ ngày<input name="from" type="date" /></label>
@@ -183,6 +207,7 @@
           <button class="secondary" type="button" onclick="exportCsv('payments')">Xuất thanh toán</button>
           <button class="secondary" type="button" onclick="exportCsv('checkins')">Xuất ra vào</button>
           <button class="secondary" type="button" onclick="exportCsv('subscriptions')">Xuất đăng ký</button>
+          <button class="secondary" type="button" onclick="downloadBackup()">Tải bản sao lưu</button>
         </form>
         <div id="reportStats" class="stat-grid"></div>
         <div class="grid two">

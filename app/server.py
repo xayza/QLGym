@@ -160,7 +160,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
     def handle_api_get(self, path: str, query: dict) -> None:
         user = self.require_user()
-        finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export"}
+        finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export", "/api/sales", "/api/products", "/api/backup"}
         if user.get("role") == "trainer" and path in finance_paths:
             raise PermissionError("PT không có quyền xem tài chính")
         if path in {"/api/users", "/api/audit-logs"} and user.get("role") != "admin":
@@ -196,6 +196,35 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_trainers(conn)
             elif path == "/api/pt-sessions":
                 result = services.list_pt_sessions(conn)
+            elif path == "/api/classes":
+                result = services.list_class_sessions(conn)
+            elif re.fullmatch(r"/api/classes/\d+", path):
+                result = services.get_class_session(conn, int(path.split("/")[3]))
+            elif path == "/api/products":
+                result = services.list_products(conn)
+            elif path == "/api/sales":
+                result = services.list_sales(conn)
+            elif path == "/api/backup":
+                if user.get("role") != "admin":
+                    raise PermissionError("Chỉ quản trị viên mới tải bản sao lưu")
+                import sqlite3
+                import tempfile
+                from datetime import datetime as _dt
+
+                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+                    tmp_path = tmp.name
+                target = sqlite3.connect(tmp_path)
+                conn.backup(target)
+                target.close()
+                body = open(tmp_path, "rb").read()
+                os.unlink(tmp_path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="qlgym-backup-{_dt.now().strftime("%Y%m%d-%H%M%S")}.db"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             elif path == "/api/users":
                 result = services.list_users(conn)
             elif path == "/api/audit-logs":
@@ -243,8 +272,13 @@ class QLGymHandler(BaseHTTPRequestHandler):
         trainer_match = re.fullmatch(r"/api/trainers/(\d+)", path)
         pt_session_match = re.fullmatch(r"/api/pt-sessions/(\d+)", path)
         user_match = re.fullmatch(r"/api/users/(\d+)", path)
+        member_trial_match = re.fullmatch(r"/api/members/(\d+)/trial", path)
+        member_measurement_match = re.fullmatch(r"/api/members/(\d+)/measurements", path)
+        class_book_match = re.fullmatch(r"/api/classes/(\d+)/book", path)
+        class_booking_match = re.fullmatch(r"/api/class-bookings/(\d+)/cancel", path)
+        product_match = re.fullmatch(r"/api/products/(\d+)", path)
 
-        if user.get("role") == "trainer" and not (path.startswith("/api/pt-sessions") or path.startswith("/api/checkins")):
+        if user.get("role") == "trainer" and not (path.startswith("/api/pt-sessions") or path.startswith("/api/checkins") or path.startswith("/api/classes")):
             raise PermissionError("PT chỉ thao tác được lịch PT và điểm danh")
         if (path.startswith("/api/users") or path.startswith("/api/expenses")) and user.get("role") != "admin":
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
@@ -299,6 +333,24 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.create_user(conn, payload, int(user["id"]))
         if user_match and method == "PUT":
             return services.update_user(conn, int(user_match.group(1)), payload, int(user["id"]))
+        if member_trial_match and method == "POST":
+            return services.start_trial(conn, int(member_trial_match.group(1)), int(payload.get("days") or 1))
+        if member_measurement_match and method == "POST":
+            return services.add_measurement(conn, int(member_measurement_match.group(1)), payload)
+        if path == "/api/classes" and method == "POST":
+            return services.create_class_session(conn, payload)
+        if class_book_match and method == "POST":
+            return services.book_class(conn, int(class_book_match.group(1)), int(payload.get("member_id") or 0))
+        if class_booking_match and method == "POST":
+            return services.cancel_class_booking(conn, int(class_booking_match.group(1)))
+        if path == "/api/products" and method == "POST":
+            return services.create_product(conn, payload)
+        if product_match and method == "PUT":
+            return services.update_product(conn, int(product_match.group(1)), payload)
+        if product_match and method == "DELETE":
+            return services.delete_product(conn, int(product_match.group(1)))
+        if path == "/api/sales" and method == "POST":
+            return services.create_sale(conn, payload, int(user["id"]))
         if path == "/api/payments" and method == "POST":
             return services.record_payment(conn, payload, int(user["id"]))
         if path == "/api/checkins" and method == "POST":

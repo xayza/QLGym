@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS members (
     avatar_path TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     is_locked INTEGER NOT NULL DEFAULT 0,
+    trial_until TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at TEXT
@@ -320,6 +321,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             """
         )
     _add_column_if_missing(conn, "invoices", "due_date", "TEXT")
+    _add_column_if_missing(conn, "members", "trial_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")

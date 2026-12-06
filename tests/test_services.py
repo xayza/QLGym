@@ -377,6 +377,46 @@ class ServiceTest(unittest.TestCase):
         dashboard = services.dashboard(self.conn)
         self.assertFalse(any(item["member_id"] == member["id"] for item in dashboard["expiring_soon"]))
 
+    def test_trial_classes_pos_and_measurements(self) -> None:
+        trial_member = services.create_member(self.conn, {"full_name": "Khách Thử", "phone": "0900000050", "trial_days": 3})
+        self.assertEqual(trial_member["status"], "trial")
+        checkin = services.check_in(self.conn, {"member_id": trial_member["id"]})
+        self.assertEqual(checkin["note"], "Tập thử")
+        services.check_out(self.conn, checkin["id"])
+        # Hết tập thử thì bị chặn với lý do rõ ràng.
+        self.conn.execute("UPDATE members SET trial_until = date('now', '-1 day') WHERE id = ?", (trial_member["id"],))
+        self.conn.commit()
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": trial_member["id"]})
+        # Lớp đầy thì vào danh sách chờ; hủy chỗ thì người chờ tự lên.
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 300000, "duration_months": 1})
+        first = services.create_member(self.conn, {"full_name": "Lớp Một", "phone": "0900000051"})
+        second = services.create_member(self.conn, {"full_name": "Lớp Hai", "phone": "0900000052"})
+        for member in (first, second):
+            services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        session = services.create_class_session(self.conn, {"title": "Yoga", "starts_at": "2999-01-01 18:00", "capacity": 1})
+        booking1 = services.book_class(self.conn, session["id"], first["id"])
+        booking2 = services.book_class(self.conn, session["id"], second["id"])
+        self.assertEqual(booking1["status"], "booked")
+        self.assertEqual(booking2["status"], "waitlist")
+        with self.assertRaises(services.GymError):
+            services.book_class(self.conn, session["id"], second["id"])
+        cancelled = services.cancel_class_booking(self.conn, booking1["id"])
+        self.assertEqual(cancelled["promoted_member_id"], second["id"])
+        # Bán hàng trừ tồn kho, hết kho thì chặn, doanh thu POS vào báo cáo.
+        product = services.create_product(self.conn, {"name": "Nước suối", "price_vnd": 10000, "stock": 2})
+        sale = services.create_sale(self.conn, {"product_id": product["id"], "quantity": 2, "member_id": first["id"]})
+        self.assertEqual(sale["total_vnd"], 20000)
+        self.assertEqual(services.get_product(self.conn, product["id"])["stock"], 0)
+        with self.assertRaises(services.GymError):
+            services.create_sale(self.conn, {"product_id": product["id"], "quantity": 1})
+        report = services.report_summary(self.conn)
+        self.assertEqual(report["pos_revenue_vnd"], 20000)
+        # Chỉ số cơ thể tính BMI.
+        services.add_measurement(self.conn, first["id"], {"weight_kg": 70, "height_cm": 175})
+        detail = services.member_detail(self.conn, first["id"])
+        self.assertEqual(detail["measurements"][0]["bmi"], 22.9)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

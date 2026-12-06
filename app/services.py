@@ -76,6 +76,9 @@ def member_status(conn: sqlite3.Connection, member: sqlite3.Row, on: date | None
     active = active_subscription(conn, int(member["id"]), on)
     if active:
         return "active"
+    trial_until = member["trial_until"] if "trial_until" in member.keys() else None
+    if trial_until and trial_until >= day_text:
+        return "trial"
     day = (on or today()).isoformat()
     upcoming = conn.execute(
         "SELECT id FROM subscriptions WHERE member_id = ? AND status = 'active' AND start_date > ? LIMIT 1",
@@ -229,6 +232,21 @@ def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
         raise GymError("Mã hội viên hoặc số điện thoại đã tồn tại") from exc
     member_id = int(cur.lastrowid)
     upsert_face_enrollment(conn, member_id, str(payload.get("face_external_id", "")).strip() or code)
+    trial_days = int(payload.get("trial_days") or 0)
+    if trial_days > 0:
+        start_trial(conn, member_id, trial_days)
+    return get_member(conn, member_id)
+
+
+def start_trial(conn: sqlite3.Connection, member_id: int, days: int = 1) -> dict:
+    member = get_member(conn, member_id)
+    if days < 1 or days > 30:
+        raise GymError("Số ngày tập thử phải từ 1 đến 30")
+    if active_subscription(conn, member_id) is not None:
+        raise GymError("Hội viên đang có gói tập, không cần tập thử")
+    trial_until = (today() + timedelta(days=days - 1)).isoformat()
+    conn.execute("UPDATE members SET trial_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (trial_until, member_id))
+    conn.commit()
     return get_member(conn, member_id)
 
 
@@ -359,6 +377,7 @@ def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
     return {
         "member": member,
         "attendance": attendance,
+        "measurements": list_measurements(conn, member_id),
         "subscriptions": subscriptions,
         "invoices": invoices,
         "payments": payments[:30],
@@ -908,6 +927,9 @@ def subscription_block_reason(conn: sqlite3.Connection, member_id: int, event_da
     ).fetchone()
     if expired:
         return f"Gói đã hết hạn ngày {expired['end_date']}"
+    trial = conn.execute("SELECT trial_until FROM members WHERE id = ?", (member_id,)).fetchone()
+    if trial and trial["trial_until"]:
+        return f"Đã hết hạn tập thử ngày {trial['trial_until']}, cần đăng ký gói"
     return "Hội viên chưa đăng ký gói tập"
 
 
@@ -929,7 +951,8 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
     if open_row is not None:
         raise GymError("Hội viên đang trong phòng tập, cần check-out trước")
     subscription = active_subscription(conn, member_id, event_day)
-    if subscription is None:
+    trial_active = bool(member.get("trial_until") and member["trial_until"] >= (event_day or today()).isoformat())
+    if subscription is None and not trial_active:
         raise GymError(subscription_block_reason(conn, member_id, event_day))
     if occurred_at:
         cur = conn.execute(
@@ -937,7 +960,7 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
             INSERT INTO checkins(member_id, subscription_id, source, device_id, match_score, result, note, checkin_at)
             VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?)
             """,
-            (member_id, subscription["id"], source, payload.get("device_id"), payload.get("match_score"), str(payload.get("note", "")).strip(), occurred_at),
+            (member_id, subscription["id"] if subscription else None, source, payload.get("device_id"), payload.get("match_score"), (str(payload.get("note", "")).strip() or "Tập thử") if subscription is None else str(payload.get("note", "")).strip(), occurred_at),
         )
     else:
         cur = conn.execute(
@@ -945,9 +968,9 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
             INSERT INTO checkins(member_id, subscription_id, source, device_id, match_score, result, note)
             VALUES (?, ?, ?, ?, ?, 'accepted', ?)
             """,
-            (member_id, subscription["id"], source, payload.get("device_id"), payload.get("match_score"), str(payload.get("note", "")).strip()),
+            (member_id, subscription["id"] if subscription else None, source, payload.get("device_id"), payload.get("match_score"), (str(payload.get("note", "")).strip() or "Tập thử") if subscription is None else str(payload.get("note", "")).strip()),
         )
-    if subscription["sessions_total"] is not None:
+    if subscription and subscription["sessions_total"] is not None:
         conn.execute(
             "UPDATE subscriptions SET sessions_used = sessions_used + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (subscription["id"],),
@@ -1686,13 +1709,19 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
     inside_now = conn.execute(
         "SELECT COUNT(*) AS total FROM checkins WHERE checkout_at IS NULL AND result = 'accepted'"
     ).fetchone()["total"]
+    pos_revenue = conn.execute(
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE date(created_at) BETWEEN ? AND ?",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()["total"]
     return {
         "from": start.isoformat(),
         "to": end.isoformat(),
-        "revenue_vnd": int(revenue),
+        "revenue_vnd": int(revenue) + int(pos_revenue),
+        "membership_revenue_vnd": int(revenue),
+        "pos_revenue_vnd": int(pos_revenue),
         "refunds_vnd": int(refunds),
         "expenses_vnd": int(expenses),
-        "profit_vnd": int(revenue) - int(refunds) - int(expenses),
+        "profit_vnd": int(revenue) + int(pos_revenue) - int(refunds) - int(expenses),
         "new_members": int(new_members),
         "checkins": int(checkins),
         "inside_now": int(inside_now),
@@ -1937,6 +1966,38 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     pt_today = conn.execute(
         "SELECT COUNT(*) AS total FROM pt_sessions WHERE date(scheduled_at) = ? AND status = 'scheduled'", (day,)
     ).fetchone()["total"]
+    trials = []
+    for item in members:
+        trial_until = item.get("trial_until")
+        if not trial_until or item.get("active_subscription"):
+            continue
+        days_left = (parse_date(trial_until) - today()).days
+        if days_left >= -7:
+            trials.append({"id": item["id"], "full_name": item["full_name"], "code": item["code"], "phone": item["phone"], "avatar_path": item["avatar_path"], "trial_until": trial_until, "days_left": days_left})
+    trials.sort(key=lambda item: item["trial_until"])
+    birthdays = []
+    for item in members:
+        if not item.get("birth_date"):
+            continue
+        born = parse_date(item["birth_date"])
+        upcoming = born.replace(year=today().year)
+        if upcoming < today():
+            upcoming = born.replace(year=today().year + 1)
+        in_days = (upcoming - today()).days
+        if in_days <= 7:
+            birthdays.append({"id": item["id"], "full_name": item["full_name"], "code": item["code"], "phone": item["phone"], "avatar_path": item["avatar_path"], "birthday": upcoming.isoformat(), "in_days": in_days})
+    birthdays.sort(key=lambda item: item["in_days"])
+    low_stock = rows_to_dicts(conn.execute(
+        "SELECT * FROM products WHERE deleted_at IS NULL AND is_active = 1 AND stock <= 5 ORDER BY stock, name LIMIT 10"
+    ).fetchall())
+    classes_today = rows_to_dicts(conn.execute(
+        """
+        SELECT cs.*, t.full_name AS trainer_name,
+               (SELECT COUNT(*) FROM class_bookings cb WHERE cb.session_id = cs.id AND cb.status = 'booked') AS booked_count
+        FROM class_sessions cs LEFT JOIN trainers t ON t.id = cs.trainer_id
+        WHERE date(cs.starts_at) = ? ORDER BY cs.starts_at
+        """, (day,)
+    ).fetchall())
     return {
         "inside_now": int(inside_now),
         "pt_sessions_today": int(pt_today),
@@ -1951,7 +2012,231 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         "revenue_month_vnd": int(revenue_month),
         "revenue_year_vnd": int(revenue_year),
         "expiring_soon": expiring,
+        "trials": trials,
+        "birthdays": birthdays,
+        "low_stock_products": low_stock,
+        "classes_today": classes_today,
         "active_promotions": list_promotions(conn, active_only=True),
         "popular_plans": rows_to_dicts(popular_plans),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     }
+
+
+def create_class_session(conn: sqlite3.Connection, payload: dict) -> dict:
+    title = str(payload.get("title", "")).strip()
+    starts_at = str(payload.get("starts_at", "")).strip()
+    capacity = int(payload.get("capacity") or 20)
+    if not title or not starts_at:
+        raise GymError("Lớp học cần tên lớp và thời gian bắt đầu")
+    if capacity < 1:
+        raise GymError("Sức chứa lớp phải lớn hơn 0")
+    trainer_id = payload.get("trainer_id") or None
+    if trainer_id:
+        row = conn.execute("SELECT id FROM trainers WHERE id = ?", (int(trainer_id),)).fetchone()
+        if row is None:
+            raise GymError("Không tìm thấy huấn luyện viên")
+    cur = conn.execute(
+        "INSERT INTO class_sessions(title, trainer_id, starts_at, capacity, note) VALUES (?, ?, ?, ?, ?)",
+        (title, int(trainer_id) if trainer_id else None, starts_at, capacity, str(payload.get("note", "")).strip()),
+    )
+    conn.commit()
+    return get_class_session(conn, int(cur.lastrowid))
+
+
+def get_class_session(conn: sqlite3.Connection, session_id: int) -> dict:
+    row = conn.execute(
+        """
+        SELECT cs.*, t.full_name AS trainer_name,
+               (SELECT COUNT(*) FROM class_bookings cb WHERE cb.session_id = cs.id AND cb.status = 'booked') AS booked_count,
+               (SELECT COUNT(*) FROM class_bookings cb WHERE cb.session_id = cs.id AND cb.status = 'waitlist') AS waitlist_count
+        FROM class_sessions cs LEFT JOIN trainers t ON t.id = cs.trainer_id
+        WHERE cs.id = ?
+        """,
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy lớp học")
+    data = dict(row)
+    bookings = conn.execute(
+        """
+        SELECT cb.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+        FROM class_bookings cb JOIN members m ON m.id = cb.member_id
+        WHERE cb.session_id = ? AND cb.status != 'cancelled'
+        ORDER BY cb.status = 'waitlist', cb.id
+        """,
+        (session_id,),
+    ).fetchall()
+    data["bookings"] = rows_to_dicts(bookings)
+    return data
+
+
+def list_class_sessions(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT cs.*, t.full_name AS trainer_name,
+               (SELECT COUNT(*) FROM class_bookings cb WHERE cb.session_id = cs.id AND cb.status = 'booked') AS booked_count,
+               (SELECT COUNT(*) FROM class_bookings cb WHERE cb.session_id = cs.id AND cb.status = 'waitlist') AS waitlist_count
+        FROM class_sessions cs LEFT JOIN trainers t ON t.id = cs.trainer_id
+        WHERE date(cs.starts_at) >= date('now', '-1 day')
+        ORDER BY cs.starts_at
+        """
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def book_class(conn: sqlite3.Connection, session_id: int, member_id: int) -> dict:
+    session = get_class_session(conn, session_id)
+    member = get_member(conn, member_id)
+    if member["is_locked"]:
+        raise GymError("Hội viên đang bị tạm khóa")
+    if str(session["starts_at"])[:10] < today().isoformat():
+        raise GymError("Lớp học đã qua, không đặt chỗ được")
+    if active_subscription(conn, member_id) is None and member["status"] != "trial":
+        raise GymError(subscription_block_reason(conn, member_id))
+    duplicate = conn.execute(
+        "SELECT id FROM class_bookings WHERE session_id = ? AND member_id = ? AND status != 'cancelled' LIMIT 1",
+        (session_id, member_id),
+    ).fetchone()
+    if duplicate:
+        raise GymError("Hội viên đã đặt chỗ lớp này")
+    booked_count = int(session["booked_count"] or 0)
+    status = "booked" if booked_count < int(session["capacity"]) else "waitlist"
+    cur = conn.execute(
+        "INSERT INTO class_bookings(session_id, member_id, status) VALUES (?, ?, ?)",
+        (session_id, member_id, status),
+    )
+    conn.commit()
+    return {"id": int(cur.lastrowid), "session_id": session_id, "member_id": member_id, "status": status}
+
+
+def cancel_class_booking(conn: sqlite3.Connection, booking_id: int) -> dict:
+    row = conn.execute("SELECT * FROM class_bookings WHERE id = ?", (booking_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy lượt đặt chỗ")
+    if row["status"] == "cancelled":
+        raise GymError("Lượt đặt chỗ đã hủy")
+    was_booked = row["status"] == "booked"
+    conn.execute("UPDATE class_bookings SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (booking_id,))
+    promoted = None
+    if was_booked:
+        waiting = conn.execute(
+            "SELECT * FROM class_bookings WHERE session_id = ? AND status = 'waitlist' ORDER BY id LIMIT 1",
+            (row["session_id"],),
+        ).fetchone()
+        if waiting:
+            conn.execute("UPDATE class_bookings SET status = 'booked', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (waiting["id"],))
+            promoted = int(waiting["member_id"])
+    conn.commit()
+    return {"id": booking_id, "status": "cancelled", "promoted_member_id": promoted}
+
+
+def create_product(conn: sqlite3.Connection, payload: dict) -> dict:
+    name = str(payload.get("name", "")).strip()
+    price = int(payload.get("price_vnd") or 0)
+    stock = int(payload.get("stock") or 0)
+    if not name:
+        raise GymError("Sản phẩm cần tên")
+    if price < 0 or stock < 0:
+        raise GymError("Giá và tồn kho không được âm")
+    cur = conn.execute("INSERT INTO products(name, price_vnd, stock) VALUES (?, ?, ?)", (name, price, stock))
+    conn.commit()
+    return get_product(conn, int(cur.lastrowid))
+
+
+def get_product(conn: sqlite3.Connection, product_id: int) -> dict:
+    row = conn.execute("SELECT * FROM products WHERE id = ? AND deleted_at IS NULL", (product_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy sản phẩm")
+    return dict(row)
+
+
+def list_products(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute("SELECT * FROM products WHERE deleted_at IS NULL ORDER BY name").fetchall()
+    return rows_to_dicts(rows)
+
+
+def update_product(conn: sqlite3.Connection, product_id: int, payload: dict) -> dict:
+    current = get_product(conn, product_id)
+    name = str(payload.get("name", current["name"])).strip()
+    price = int(payload.get("price_vnd", current["price_vnd"]))
+    stock = int(payload.get("stock", current["stock"]))
+    if not name or price < 0 or stock < 0:
+        raise GymError("Thông tin sản phẩm không hợp lệ")
+    conn.execute(
+        "UPDATE products SET name = ?, price_vnd = ?, stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (name, price, stock, product_id),
+    )
+    conn.commit()
+    return get_product(conn, product_id)
+
+
+def delete_product(conn: sqlite3.Connection, product_id: int) -> dict:
+    get_product(conn, product_id)
+    conn.execute("UPDATE products SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", (product_id,))
+    conn.commit()
+    return {"id": product_id, "deleted": True}
+
+
+def create_sale(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    product = get_product(conn, int(payload.get("product_id") or 0))
+    quantity = int(payload.get("quantity") or 1)
+    method = str(payload.get("method", "cash"))
+    if quantity < 1:
+        raise GymError("Số lượng bán phải lớn hơn 0")
+    if method not in {"cash", "transfer"}:
+        raise GymError("Phương thức thanh toán không hợp lệ")
+    if int(product["stock"]) < quantity:
+        raise GymError(f"Sản phẩm chỉ còn {product['stock']} trong kho")
+    member_id = payload.get("member_id") or None
+    if member_id:
+        get_member(conn, int(member_id))
+    total = int(product["price_vnd"]) * quantity
+    conn.execute("UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (quantity, product["id"]))
+    cur = conn.execute(
+        "INSERT INTO sales(product_id, member_id, quantity, total_vnd, method, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+        (product["id"], int(member_id) if member_id else None, quantity, total, method, user_id),
+    )
+    conn.commit()
+    return {"id": int(cur.lastrowid), "product_id": product["id"], "member_id": int(member_id) if member_id else None, "quantity": quantity, "total_vnd": total, "method": method}
+
+
+def list_sales(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """
+        SELECT s.*, p.name AS product_name, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+        FROM sales s JOIN products p ON p.id = s.product_id LEFT JOIN members m ON m.id = s.member_id
+        ORDER BY s.id DESC LIMIT 100
+        """
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def add_measurement(conn: sqlite3.Connection, member_id: int, payload: dict) -> dict:
+    get_member(conn, member_id)
+    measured_on = str(payload.get("measured_on") or today().isoformat())
+    parse_date(measured_on)
+    weight = payload.get("weight_kg")
+    height = payload.get("height_cm")
+    body_fat = payload.get("body_fat_percent")
+    if weight in ("", None) and height in ("", None) and body_fat in ("", None):
+        raise GymError("Cần nhập ít nhất một chỉ số")
+    cur = conn.execute(
+        "INSERT INTO member_measurements(member_id, measured_on, weight_kg, height_cm, body_fat_percent, note) VALUES (?, ?, ?, ?, ?, ?)",
+        (member_id, measured_on, float(weight) if weight not in ("", None) else None, float(height) if height not in ("", None) else None, float(body_fat) if body_fat not in ("", None) else None, str(payload.get("note", "")).strip()),
+    )
+    conn.commit()
+    return {"id": int(cur.lastrowid), "member_id": member_id}
+
+
+def list_measurements(conn: sqlite3.Connection, member_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM member_measurements WHERE member_id = ? ORDER BY measured_on DESC, id DESC",
+        (member_id,),
+    ).fetchall()
+    data = rows_to_dicts(rows)
+    for item in data:
+        if item.get("weight_kg") and item.get("height_cm"):
+            item["bmi"] = round(float(item["weight_kg"]) / ((float(item["height_cm"]) / 100) ** 2), 1)
+        else:
+            item["bmi"] = None
+    return data
