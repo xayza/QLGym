@@ -551,8 +551,13 @@ function openModal(title, fieldsHtml, onSubmit) {
     input.addEventListener('input', format);
   });
   form.querySelector('input:not([type="hidden"]), select, textarea')?.focus();
+  let saving = false;
   form.onsubmit = async (event) => {
     event.preventDefault();
+    if (saving) return;
+    saving = true;
+    const saveButton = form.querySelector('button[type="submit"]');
+    if (saveButton) { saveButton.disabled = true; saveButton.textContent = 'Đang lưu...'; }
     const data = Object.fromEntries(new FormData(form).entries());
     form.querySelectorAll('[data-money]').forEach((input) => { data[input.name] = input.value.replace(/\D/g, ''); });
     document.querySelectorAll('#modalForm input[type="checkbox"]').forEach((input) => { data[input.name] = input.checked; });
@@ -568,6 +573,7 @@ function openModal(title, fieldsHtml, onSubmit) {
     }
     try { await onSubmit(data); closeModal(); await loadAll(); toast('Đã lưu'); }
     catch (error) { toast(error.message, true); }
+    finally { saving = false; if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu'; } }
   };
 }
 

@@ -78,11 +78,20 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or 0)
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            raise services.GymError("Dữ liệu gửi lên không hợp lệ")
         if length <= 0:
             return {}
+        if length > 5_000_000:
+            raise services.GymError("Dữ liệu gửi lên quá lớn")
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8") or "{}")
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            raise services.GymError("Dữ liệu gửi lên không hợp lệ")
+        return data if isinstance(data, dict) else {}
 
     def current_user(self) -> dict | None:
         header = self.headers.get("Authorization", "")
@@ -109,6 +118,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 401)
         except services.GymError as exc:
             self.send_json({"error": str(exc)}, 400)
+        except ValueError:
+            self.send_json({"error": "Dữ liệu nhập không hợp lệ, kiểm tra lại số và ngày tháng"}, 400)
         except Exception as exc:  # pragma: no cover - server guard
             self.send_json({"error": f"Lỗi hệ thống: {exc}"}, 500)
 
@@ -157,6 +168,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 401)
         except services.GymError as exc:
             self.send_json({"error": str(exc)}, 400)
+        except ValueError:
+            self.send_json({"error": "Dữ liệu nhập không hợp lệ, kiểm tra lại số và ngày tháng"}, 400)
         except (ValueError, json.JSONDecodeError) as exc:
             self.send_json({"error": f"Dữ liệu không hợp lệ: {exc}"}, 400)
         except Exception as exc:  # pragma: no cover - server guard
