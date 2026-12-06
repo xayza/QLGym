@@ -56,7 +56,12 @@ function toast(message, error = false) {
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const response = await fetch(path, { ...options, headers });
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch {
+    throw new Error('Không kết nối được tới app. Kiểm tra cửa sổ chạy QLGym còn đang mở không, nếu đã đóng thì chạy lại python run.py rồi tải lại trang.');
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Có lỗi xảy ra');
   return data;
