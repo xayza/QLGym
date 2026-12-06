@@ -500,6 +500,62 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.create_expense(self.conn, {"category": "Điện", "amount_vnd": -1000, "spent_on": "2026-12-06"})
 
+    def test_scenario_batch_two(self) -> None:
+        plan = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 3})
+        member = services.create_member(self.conn, {"full_name": "Bảo Lưu", "phone": "0900000080"})
+        sub = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        services.freeze_subscription(self.conn, sub["id"], {"days": 5})
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": member["id"]})
+        with self.assertRaises(services.GymError):
+            services.freeze_subscription(self.conn, sub["id"], {"days": 5})
+        services.resume_subscription(self.conn, sub["id"])
+        visit = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, visit["id"])
+        # Chuyển nhượng: người nhận có gói thì bị chặn, người chưa có gói thì nhận được.
+        busy = services.create_member(self.conn, {"full_name": "Đang Có Gói", "phone": "0900000081"})
+        services.create_subscription(self.conn, {"member_id": busy["id"], "plan_id": plan["id"]})
+        with self.assertRaises(services.GymError):
+            services.transfer_subscription(self.conn, sub["id"], {"to_member_id": busy["id"]})
+        receiver = services.create_member(self.conn, {"full_name": "Nhận Gói", "phone": "0900000082"})
+        moved = services.transfer_subscription(self.conn, sub["id"], {"to_member_id": receiver["id"]})
+        self.assertEqual(moved["member_id"], receiver["id"])
+        # Hủy gói: không check-in được nữa.
+        services.cancel_subscription(self.conn, sub["id"], {})
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": receiver["id"]})
+        # Khuyến mại chỉ gia hạn không áp cho người mới; khuyến mại hết hạn bị chặn.
+        renewal_promo = services.create_promotion(self.conn, {"name": "Chỉ gia hạn", "start_date": "2020-01-01", "end_date": "2999-12-31", "benefit_type": "discount_percent", "discount_value": 50, "applies_to": "renewal"})
+        fresh = services.create_member(self.conn, {"full_name": "Người Mới", "phone": "0900000083"})
+        with self.assertRaises(services.GymError):
+            services.create_subscription(self.conn, {"member_id": fresh["id"], "plan_id": plan["id"], "promotion_id": renewal_promo["id"]})
+        expired_promo = services.create_promotion(self.conn, {"name": "Đã hết", "start_date": "2020-01-01", "end_date": "2020-12-31", "benefit_type": "discount_percent", "discount_value": 10, "applies_to": "all"})
+        with self.assertRaises(services.GymError):
+            services.create_subscription(self.conn, {"member_id": fresh["id"], "plan_id": plan["id"], "promotion_id": expired_promo["id"]})
+        # Lớp đã qua giờ bị chặn; hủy chỗ chính thì người chờ tự lên.
+        past_class = services.create_class_session(self.conn, {"title": "Lớp qua", "starts_at": "2020-01-01 18:00", "capacity": 5})
+        with self.assertRaises(services.GymError):
+            services.book_class(self.conn, past_class["id"], busy["id"])
+        session = services.create_class_session(self.conn, {"title": "Yoga", "starts_at": "2999-01-01 18:00", "capacity": 1})
+        first_booking = services.book_class(self.conn, session["id"], busy["id"])
+        waiter = services.create_member(self.conn, {"full_name": "Chờ Lớp", "phone": "0900000084"})
+        services.create_subscription(self.conn, {"member_id": waiter["id"], "plan_id": plan["id"]})
+        waiting_booking = services.book_class(self.conn, session["id"], waiter["id"])
+        self.assertEqual(waiting_booking["status"], "waitlist")
+        promoted = services.cancel_class_booking(self.conn, first_booking["id"])
+        self.assertEqual(promoted["promoted_member_id"], waiter["id"])
+        # POS: bán vượt tồn kho bị chặn.
+        product = services.create_product(self.conn, {"name": "Nước suối", "price_vnd": 10000, "stock": 1})
+        with self.assertRaises(services.GymError):
+            services.create_sale(self.conn, {"product_id": product["id"], "quantity": 5})
+        # Xóa hội viên còn nợ bị chặn.
+        with self.assertRaises(services.GymError):
+            services.delete_member(self.conn, busy["id"])
+        # Hội viên tạm khóa không check-in được.
+        services.update_member(self.conn, busy["id"], {"is_locked": 1})
+        with self.assertRaises(services.GymError):
+            services.check_in(self.conn, {"member_id": busy["id"]})
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):
