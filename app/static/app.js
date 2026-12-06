@@ -627,7 +627,7 @@ function planForm(plan = {}) {
   return `
     <label>Tên gói<input name="name" value="${esc(plan.name || '')}" required /></label>
     <label>Giá (VNĐ)<input name="price_vnd" type="number" min="0" value="${esc(plan.price_vnd || '')}" required /></label>
-    <label>Thời hạn (tháng)<select name="duration_months">${[1,3,6,12].map((n) => `<option value="${n}" ${Number(plan.duration_months) === n ? 'selected' : ''}>${n} tháng</option>`).join('')}</select></label>
+    <label>Thời hạn (tháng)<input name="duration_months" type="number" min="1" step="1" value="${plan.duration_months || 1}" placeholder="Ví dụ: 2, 5, 9, 18" required /></label>
     <label>Số buổi (để trống = không giới hạn)<input name="session_limit" type="number" min="1" value="${esc(plan.session_limit || '')}" /></label>
     <label class="full">Mô tả<textarea name="description">${esc(plan.description || '')}</textarea></label>
     <label class="checkbox full"><input name="is_active" type="checkbox" ${plan.is_active === 0 ? '' : 'checked'} /> Đang bán gói này</label>`;
