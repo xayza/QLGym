@@ -556,6 +556,55 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.check_in(self.conn, {"member_id": busy["id"]})
 
+    def test_scenario_batch_three(self) -> None:
+        plan = services.create_plan(self.conn, {"price_vnd": 100000, "duration_months": 1, "session_limit": 10})
+        member = services.create_member(self.conn, {"full_name": "Đi Tập", "phone": "0900000090"})
+        sub = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        # Hai lượt vào cùng ngày: tính 1 ngày đi tập nhưng trừ 2 buổi.
+        first = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, first["id"])
+        second = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, second["id"])
+        detail = services.member_detail(self.conn, member["id"])
+        self.assertEqual(detail["attendance"]["total_days"], 1)
+        self.assertEqual(detail["attendance"]["total_visits"], 2)
+        self.assertEqual(services.get_subscription(self.conn, sub["id"])["sessions_used"], 2)
+        # Còn nợ vẫn check-in được.
+        self.assertGreater(services.get_member(self.conn, member["id"])["debt_vnd"], 0)
+        third = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, third["id"])
+        # Quét mặt trùng trong 30 giây không toggle thành check-out.
+        scan1 = services.face_scan(self.conn, {"external_member_id": member["code"]})
+        self.assertEqual(scan1["action"], "checkin")
+        scan2 = services.face_scan(self.conn, {"external_member_id": member["code"]})
+        self.assertEqual(scan2["action"], "duplicate")
+        # Gia hạn xếp hàng sau gói cũ.
+        renewed = services.renew_subscription(self.conn, sub["id"], {})
+        self.assertGreater(renewed["start_date"], sub["end_date"])
+        # Đổi gói trừ giá trị phần chưa dùng.
+        bigger = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 3})
+        changer = services.create_member(self.conn, {"full_name": "Đổi Gói", "phone": "0900000091"})
+        old_sub = services.create_subscription(self.conn, {"member_id": changer["id"], "plan_id": plan["id"]})
+        new_sub = services.change_subscription(self.conn, old_sub["id"], {"plan_id": bigger["id"]})
+        new_invoice = services.list_invoices(self.conn, changer["id"])[0]
+        self.assertLess(new_invoice["debt_vnd"], 300000)
+        self.assertEqual(services.get_subscription(self.conn, old_sub["id"])["status"], "changed")
+        # Import DAHAHI hai lần không tạo trùng.
+        records = [{"personcode": member["code"], "attenTime": "2026-12-01 08:00:00", "attenId": "evt-1"}]
+        first_import = services.import_dahahi_records(self.conn, records)
+        second_import = services.import_dahahi_records(self.conn, records)
+        self.assertEqual(second_import["skipped"], 1)
+        # Đặt lớp trùng bị chặn.
+        session = services.create_class_session(self.conn, {"title": "Spin", "starts_at": "2999-01-01 18:00", "capacity": 5})
+        services.book_class(self.conn, session["id"], member["id"])
+        with self.assertRaises(services.GymError):
+            services.book_class(self.conn, session["id"], member["id"])
+        # Doanh thu POS vào báo cáo.
+        product = services.create_product(self.conn, {"name": "Nước", "price_vnd": 15000, "stock": 3})
+        services.create_sale(self.conn, {"product_id": product["id"], "quantity": 2})
+        report = services.report_summary(self.conn)
+        self.assertEqual(report["pos_revenue_vnd"], 30000)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):
