@@ -323,6 +323,7 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "invoices", "due_date", "TEXT")
     _add_column_if_missing(conn, "members", "trial_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
+    _add_column_if_missing(conn, "promotions", "usage_limit", "INTEGER")
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
     _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")

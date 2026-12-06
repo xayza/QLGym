@@ -638,6 +638,102 @@ class ServiceTest(unittest.TestCase):
         result = services.cancel_class_booking(self.conn, first["id"])
         self.assertIsNone(result["promoted_member_id"])
 
+    def test_supplementary_tc076_125(self) -> None:
+        # TC076-078: dữ liệu không hợp lệ / thiếu trường bắt buộc.
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "SĐT Sai", "phone": "09abc123"})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Email Sai", "phone": "0900000200", "email": "khong-phai-email"})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "", "phone": ""})
+        member = services.create_member(self.conn, {"full_name": "Nguyễn Văn Test", "phone": "0900000201"})
+        # TC080: tìm kiếm một phần tên/SĐT.
+        self.assertTrue(any(m["id"] == member["id"] for m in services.list_members(self.conn, "Văn Test")))
+        self.assertTrue(any(m["id"] == member["id"] for m in services.list_members(self.conn, "000201")))
+        # TC082: lịch sử chỉnh sửa qua nhật ký.
+        services.update_member(self.conn, member["id"], {"note": "đã sửa"})
+        logs = services.list_audit_logs(self.conn)
+        self.assertTrue(any(log["action"] == "update_member" for log in logs))
+        # TC089: tháng 28/29/30/31 ngày.
+        self.assertEqual(services.add_months(services.date(2026, 1, 31), 1), services.date(2026, 2, 28))
+        self.assertEqual(services.add_months(services.date(2028, 1, 31), 1), services.date(2028, 2, 29))
+        self.assertEqual(services.add_months(services.date(2026, 3, 31), 1), services.date(2026, 4, 30))
+        self.assertEqual(services.add_months(services.date(2026, 5, 31), 1), services.date(2026, 6, 30))
+        plan = services.create_plan(self.conn, {"price_vnd": 100000, "duration_months": 1, "session_limit": 10})
+        sub = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        # TC096/100/101: hai phương thức, trả đúng nợ, đối chiếu tổng.
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 40000, "method": "cash"})
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 60000, "method": "transfer"})
+        self.assertEqual(services.list_invoices(self.conn, member["id"])[0]["debt_vnd"], 0)
+        # TC097: bấm thu thêm khi đã trả đủ bị chặn.
+        with self.assertRaises(services.GymError):
+            services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 10000})
+        # TC098: xóa giao dịch thanh toán thì nợ quay lại.
+        payment = services.list_payments(self.conn)[0]
+        services.delete_payment(self.conn, payment["id"])
+        self.assertGreater(services.list_invoices(self.conn, member["id"])[0]["debt_vnd"], 0)
+        services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": services.list_invoices(self.conn, member["id"])[0]["debt_vnd"]})
+        # TC090: hủy khi đã dùng một phần buổi có hoàn tiền.
+        visit = services.check_in(self.conn, {"member_id": member["id"]})
+        services.check_out(self.conn, visit["id"])
+        cancelled = services.cancel_subscription(self.conn, sub["id"], {})
+        self.assertGreater(cancelled.get("refund_vnd", 0), 0)
+        # TC081: khôi phục hội viên đã xóa.
+        services.delete_member(self.conn, member["id"])
+        restored = services.restore_member(self.conn, member["id"])
+        self.assertEqual(restored["id"], member["id"])
+        # TC091/094: khuyến mại đạt giới hạn sử dụng.
+        promo = services.create_promotion(self.conn, {"name": "Giới hạn 1", "start_date": "2020-01-01", "end_date": "2999-12-31", "benefit_type": "discount_percent", "discount_value": 10, "applies_to": "all", "usage_limit": 1})
+        first = services.create_member(self.conn, {"full_name": "Dùng KM", "phone": "0900000202"})
+        services.create_subscription(self.conn, {"member_id": first["id"], "plan_id": plan["id"], "promotion_id": promo["id"]})
+        second = services.create_member(self.conn, {"full_name": "Hết KM", "phone": "0900000203"})
+        with self.assertRaises(services.GymError):
+            services.create_subscription(self.conn, {"member_id": second["id"], "plan_id": plan["id"], "promotion_id": promo["id"]})
+        # TC102/103: hai hội viên vào gần nhau; check-out hai lần bị chặn.
+        a = services.create_member(self.conn, {"full_name": "Vào A", "phone": "0900000204"})
+        b = services.create_member(self.conn, {"full_name": "Vào B", "phone": "0900000205"})
+        services.create_subscription(self.conn, {"member_id": a["id"], "plan_id": plan["id"]})
+        services.create_subscription(self.conn, {"member_id": b["id"], "plan_id": plan["id"]})
+        va = services.check_in(self.conn, {"member_id": a["id"]})
+        services.check_in(self.conn, {"member_id": b["id"]})
+        services.check_out(self.conn, va["id"])
+        with self.assertRaises(services.GymError):
+            services.check_out(self.conn, va["id"])
+        # TC105: một mã mặt cho hai tài khoản bị chặn.
+        services.set_member_face_code(self.conn, a["id"], {"external_member_id": "FACE-DUP"})
+        with self.assertRaises(services.GymError):
+            services.set_member_face_code(self.conn, b["id"], {"external_member_id": "FACE-DUP"})
+        # TC108: bảo lưu nhiều lần liên tiếp (bảo lưu, mở, bảo lưu lại).
+        sub_a = services.list_subscriptions(self.conn, a["id"])[0]
+        services.freeze_subscription(self.conn, sub_a["id"], {"days": 2})
+        services.resume_subscription(self.conn, sub_a["id"])
+        services.freeze_subscription(self.conn, sub_a["id"], {"days": 2})
+        services.resume_subscription(self.conn, sub_a["id"])
+        # TC111: chuyển nhượng khi còn lịch PT bị chặn.
+        trainer = services.create_trainer(self.conn, {"full_name": "PT Chuyển"})
+        tomorrow = (services.today() + services.timedelta(days=1)).isoformat()
+        services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": a["id"], "scheduled_at": f"{tomorrow} 09:00"})
+        receiver = services.create_member(self.conn, {"full_name": "Nhận Chuyển", "phone": "0900000206"})
+        with self.assertRaises(services.GymError):
+            services.transfer_subscription(self.conn, sub_a["id"], {"to_member_id": receiver["id"]})
+        # TC112: hai hội viên cùng khung giờ PT bị chặn.
+        with self.assertRaises(services.GymError):
+            services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": b["id"], "scheduled_at": f"{tomorrow} 09:30"})
+        # TC116/117: bán sản phẩm cuối cùng hai lần; hủy bán hoàn kho.
+        product = services.create_product(self.conn, {"name": "Nước cuối", "price_vnd": 10000, "stock": 1})
+        sale = services.create_sale(self.conn, {"product_id": product["id"], "quantity": 1})
+        with self.assertRaises(services.GymError):
+            services.create_sale(self.conn, {"product_id": product["id"], "quantity": 1})
+        services.cancel_sale(self.conn, sale["id"])
+        self.assertEqual(services.list_products(self.conn)[0]["stock"], 1)
+        # TC119: đăng nhập sai nhiều lần bị khóa tạm.
+        for _ in range(5):
+            with self.assertRaises(services.GymError):
+                services.authenticate(self.conn, "admin", "sai-mat-khau")
+        with self.assertRaises(services.GymError):
+            services.authenticate(self.conn, "admin", "admin123")
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

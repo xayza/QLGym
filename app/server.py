@@ -270,6 +270,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
         checkout_match = re.fullmatch(r"/api/checkins/(\d+)/checkout", path)
         expense_match = re.fullmatch(r"/api/expenses/(\d+)", path)
         face_event_match = re.fullmatch(r"/api/face-events/(\d+)", path)
+        restore_member_match = re.fullmatch(r"/api/members/(\d+)/restore", path)
+        payment_match = re.fullmatch(r"/api/payments/(\d+)", path)
+        sale_match = re.fullmatch(r"/api/sales/(\d+)", path)
         trainer_match = re.fullmatch(r"/api/trainers/(\d+)", path)
         pt_session_match = re.fullmatch(r"/api/pt-sessions/(\d+)", path)
         user_match = re.fullmatch(r"/api/users/(\d+)", path)
@@ -324,6 +327,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.delete_expense(conn, int(expense_match.group(1)), int(user["id"]))
         if face_event_match and method == "DELETE":
             return services.delete_face_event(conn, int(face_event_match.group(1)))
+        if restore_member_match and method == "POST":
+            return services.restore_member(conn, int(restore_member_match.group(1)))
+        if payment_match and method == "DELETE":
+            return services.delete_payment(conn, int(payment_match.group(1)), int(user["id"]))
+        if sale_match and method == "DELETE":
+            return services.cancel_sale(conn, int(sale_match.group(1)), int(user["id"]))
         if path == "/api/trainers" and method == "POST":
             return services.create_trainer(conn, payload, int(user["id"]))
         if trainer_match and method == "DELETE":

@@ -45,12 +45,25 @@ def rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+_login_failures: dict[str, list[float]] = {}
+
+
 def authenticate(conn: sqlite3.Connection, username: str, password: str) -> dict:
+    import time as _time
+
+    key = username.strip().lower()
+    now = _time.time()
+    failures = [stamp for stamp in _login_failures.get(key, []) if now - stamp < 300]
+    if len(failures) >= 5:
+        raise GymError("Đăng nhập sai quá nhiều lần, thử lại sau 5 phút")
     user = conn.execute(
         "SELECT * FROM users WHERE username = ? AND is_active = 1", (username.strip(),)
     ).fetchone()
     if user is None or not verify_password(password, user["password_hash"]):
+        failures.append(now)
+        _login_failures[key] = failures
         raise GymError("Sai tên đăng nhập hoặc mật khẩu")
+    _login_failures.pop(key, None)
     data = dict(user)
     data.pop("password_hash", None)
     return data
@@ -157,7 +170,7 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     debt_row = conn.execute(
         """
         SELECT COALESCE(SUM(MAX(total_vnd - discount_vnd - paid_vnd, 0)), 0) AS debt
-        FROM invoices WHERE member_id = ?
+        FROM invoices WHERE member_id = ? AND status != 'cancelled'
         """,
         (int(member["id"]),),
     ).fetchone()
@@ -202,11 +215,22 @@ def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
     return [enrich_member(conn, row) for row in rows]
 
 
+def validate_member_contact(phone: str, email: str) -> None:
+    digits = phone.replace(" ", "").replace(".", "")
+    if digits.startswith("+84"):
+        digits = "0" + digits[3:]
+    if not digits.isdigit() or not (9 <= len(digits) <= 11):
+        raise GymError("Số điện thoại không hợp lệ")
+    if email and ("@" not in email or "." not in email.split("@")[-1]):
+        raise GymError("Email không hợp lệ")
+
+
 def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
     full_name = str(payload.get("full_name", "")).strip()
     phone = str(payload.get("phone", "")).strip()
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
+    validate_member_contact(phone, str(payload.get("email", "")).strip())
     code = str(payload.get("code", "")).strip() or next_member_code(conn)
     try:
         cur = conn.execute(
@@ -265,6 +289,7 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
     phone = str(payload.get("phone", current["phone"])).strip()
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
+    validate_member_contact(phone, str(payload.get("email", current["email"])).strip())
     try:
         conn.execute(
             """
@@ -289,6 +314,8 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
         conn.commit()
     except sqlite3.IntegrityError as exc:
         raise GymError("Số điện thoại đã tồn tại") from exc
+    audit(conn, None, "update_member", f"Hội viên #{member_id} sửa thông tin: {full_name}, {phone}")
+    conn.commit()
     if "face_external_id" in payload:
         upsert_face_enrollment(conn, member_id, str(payload.get("face_external_id", "")).strip() or current["code"])
     return get_member(conn, member_id)
@@ -422,6 +449,16 @@ def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:
     )
     conn.commit()
     return {"ok": True}
+
+
+def restore_member(conn: sqlite3.Connection, member_id: int) -> dict:
+    row = conn.execute("SELECT id FROM members WHERE id = ? AND deleted_at IS NOT NULL", (member_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy hội viên đã xóa")
+    conn.execute("UPDATE members SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (member_id,))
+    audit(conn, None, "restore_member", f"Hội viên #{member_id} được khôi phục")
+    conn.commit()
+    return get_member(conn, member_id)
 
 
 def list_plans(conn: sqlite3.Connection) -> list[dict]:
@@ -597,7 +634,11 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
         if bonus_days <= 0:
             raise GymError("Số ngày tặng thêm phải lớn hơn 0")
         discount_value = 0
+    usage_limit = _optional_int(payload.get("usage_limit", current.get("usage_limit")))
+    if usage_limit is not None and usage_limit <= 0:
+        raise GymError("Giới hạn sử dụng khuyến mại phải lớn hơn 0")
     return {
+        "usage_limit": usage_limit,
         "name": name,
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
@@ -614,10 +655,10 @@ def create_promotion(conn: sqlite3.Connection, payload: dict) -> dict:
     data = validate_promotion_payload(conn, payload)
     cur = conn.execute(
         """
-        INSERT INTO promotions(name, start_date, end_date, plan_id, benefit_type, discount_value, bonus_days, applies_to, is_active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO promotions(name, start_date, end_date, plan_id, benefit_type, discount_value, bonus_days, applies_to, is_active, usage_limit)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["applies_to"], data["is_active"]),
+        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["applies_to"], data["is_active"], data.get("usage_limit")),
     )
     conn.commit()
     return get_promotion(conn, int(cur.lastrowid))
@@ -629,10 +670,10 @@ def update_promotion(conn: sqlite3.Connection, promotion_id: int, payload: dict)
     conn.execute(
         """
         UPDATE promotions SET name = ?, start_date = ?, end_date = ?, plan_id = ?, benefit_type = ?,
-            discount_value = ?, bonus_days = ?, applies_to = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+            discount_value = ?, bonus_days = ?, applies_to = ?, is_active = ?, usage_limit = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
         """,
-        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["applies_to"], data["is_active"], promotion_id),
+        (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["applies_to"], data["is_active"], data.get("usage_limit"), promotion_id),
     )
     conn.commit()
     return get_promotion(conn, promotion_id)
@@ -675,6 +716,11 @@ def validate_promotion_for_subscription(
         raise GymError("Khuyến mại không còn hiệu lực vào ngày đăng ký")
     if promotion["plan_id"] is not None and int(promotion["plan_id"]) != plan_id:
         raise GymError("Khuyến mại không áp dụng cho gói này")
+    usage_limit = promotion.get("usage_limit")
+    if usage_limit:
+        used = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE promotion_id = ?", (promotion["id"],)).fetchone()["total"]
+        if int(used) >= int(usage_limit):
+            raise GymError("Khuyến mại đã đạt giới hạn số lượng sử dụng")
     applies_to = promotion.get("applies_to") or "all"
     if applies_to != "all":
         previous = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE member_id = ?", (member_id,)).fetchone()["total"]
@@ -1654,6 +1700,12 @@ def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payloa
         raise GymError("Hội viên nhận trùng hội viên hiện tại")
     if active_subscription(conn, target_id) is not None:
         raise GymError("Hội viên nhận đang có gói còn hạn, không nhận thêm gói chuyển nhượng")
+    future_pt = conn.execute(
+        "SELECT id FROM pt_sessions WHERE member_id = ? AND status = 'scheduled' AND scheduled_at >= datetime('now') LIMIT 1",
+        (subscription["member_id"],),
+    ).fetchone()
+    if future_pt is not None:
+        raise GymError("Hội viên cũ còn lịch PT sắp tới, hủy lịch PT trước khi chuyển nhượng")
     conn.execute(
         "UPDATE subscriptions SET member_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (target_id, subscription_id),
@@ -2273,6 +2325,33 @@ def create_sale(conn: sqlite3.Connection, payload: dict, user_id: int | None = N
     )
     conn.commit()
     return {"id": int(cur.lastrowid), "product_id": product["id"], "member_id": int(member_id) if member_id else None, "quantity": quantity, "total_vnd": total, "method": method}
+
+
+def delete_payment(conn: sqlite3.Connection, payment_id: int, user_id: int | None = None) -> dict:
+    row = conn.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy giao dịch thanh toán")
+    invoice = conn.execute("SELECT * FROM invoices WHERE id = ?", (row["invoice_id"],)).fetchone()
+    conn.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
+    if invoice is not None and invoice["status"] != "cancelled":
+        paid = conn.execute("SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE invoice_id = ?", (row["invoice_id"],)).fetchone()["total"]
+        net = int(invoice["total_vnd"]) - int(invoice["discount_vnd"])
+        status = "paid" if int(paid) >= net else "partial" if int(paid) > 0 else "unpaid"
+        conn.execute("UPDATE invoices SET paid_vnd = ?, status = ? WHERE id = ?", (int(paid), status, row["invoice_id"]))
+    audit(conn, user_id, "delete_payment", f"Xóa giao dịch thanh toán #{payment_id} số tiền {row['amount_vnd']}đ")
+    conn.commit()
+    return {"deleted": True, "id": payment_id}
+
+
+def cancel_sale(conn: sqlite3.Connection, sale_id: int, user_id: int | None = None) -> dict:
+    row = conn.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy hóa đơn bán hàng")
+    conn.execute("UPDATE products SET stock = stock + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (int(row["quantity"]), row["product_id"]))
+    conn.execute("DELETE FROM sales WHERE id = ?", (sale_id,))
+    audit(conn, user_id, "cancel_sale", f"Hủy bán hàng #{sale_id}, hoàn {row['quantity']} vào kho")
+    conn.commit()
+    return {"deleted": True, "id": sale_id}
 
 
 def list_sales(conn: sqlite3.Connection) -> list[dict]:
