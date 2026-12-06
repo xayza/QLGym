@@ -1163,6 +1163,10 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
         record_face_event(conn, payload, None, "rejected")
         return {"accepted": False, "action": "rejected", "message": str(exc), "member": None, "checkin": None}
     member_id = int(member["id"])
+    scan_image = str(_first_value(payload, ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")) or "").strip()
+    if scan_image and not member.get("avatar_path"):
+        conn.execute("UPDATE members SET avatar_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (scan_image, member_id))
+        conn.commit()
     open_row = conn.execute(
         """
         SELECT *, (julianday('now') - julianday(checkin_at)) * 86400 AS seconds_ago

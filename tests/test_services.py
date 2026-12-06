@@ -578,6 +578,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(scan1["action"], "checkin")
         scan2 = services.face_scan(self.conn, {"external_member_id": member["code"]})
         self.assertEqual(scan2["action"], "duplicate")
+        # Ảnh mặt lấy từ lượt quét, không cần chọn tệp.
+        services.face_scan(self.conn, {"external_member_id": member["code"], "attenImage": "https://example.test/face.jpg"})
+        self.assertEqual(services.get_member(self.conn, member["id"])["avatar_path"], "https://example.test/face.jpg")
         # Gia hạn xếp hàng sau gói cũ.
         renewed = services.renew_subscription(self.conn, sub["id"], {})
         self.assertGreater(renewed["start_date"], sub["end_date"])

@@ -603,7 +603,7 @@ function memberForm(member = {}) {
     <label>Ngày sinh<input name="birth_date" type="date" value="${esc(member.birth_date || '')}" /></label>
     <div class="avatar-field full">
       ${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}
-      <label>Ảnh mặt hội viên<input name="avatar_file" type="file" accept="image/*" capture="user" onchange="previewAvatar(this)" /><small>Ảnh hiện ở danh sách hội viên và thông báo khi quét mặt.</small></label>
+      <label>Ảnh mặt hội viên<small>${member.avatar_path ? 'Đã có ảnh từ lần quét mặt.' : 'Thêm hội viên xong, bảo họ đưa mặt vào máy quét là app tự có ảnh, không cần chọn tệp.'}</small></label>
       <input name="avatar_path" type="hidden" value="${esc(member.avatar_path || '')}" />
     </div>
     <details class="full more-fields"><summary>Thông tin thêm</summary><div class="form-grid">
