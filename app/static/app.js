@@ -271,6 +271,12 @@ async function pollFaceEvents() {
   }
   if (latest.id > state.lastFaceEventId) {
     state.lastFaceEventId = latest.id;
+    if (state.pendingFaceMemberId && !latest.member_id && latest.external_member_id) {
+      await api(`/api/members/${state.pendingFaceMemberId}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: latest.external_member_id }) }).catch(() => null);
+      toast('Đã nhận mặt và tự gắn mã máy quét cho hội viên');
+      state.pendingFaceMemberId = null;
+      closeModal();
+    }
     await loadAll();
     showScanToast(latest);
     if (state.pendingFaceMemberId && latest.member_id === state.pendingFaceMemberId && latest.result !== 'rejected') {
@@ -619,8 +625,8 @@ function showFaceEnroll(member) {
       ${avatarHtml(member.full_name, member.avatar_path, 'member-avatar large')}
       <div>
         <strong>${esc(member.full_name)}</strong>
-        <p>Bảo hội viên đưa mặt vào máy DAH-1017 và đăng ký với mã <b>${esc(member.face_code || member.code)}</b>.</p>
-        <p>Đăng ký xong cho hội viên quét thử một lần. App đang chờ và sẽ tự nhận diện, tự điểm danh.</p>
+        <p>Bảo hội viên đưa mặt vào máy DAH-1017 để đăng ký mặt. Máy tự tạo mã theo khuôn mặt, không cần nhập mã tay.</p>
+        <p>Đăng ký xong cho hội viên quét thử một lần. App đang chờ, nhận được mã máy gửi về sẽ tự gắn cho hội viên này và từ giờ quét là tự điểm danh.</p>
       </div>
     </div>`, async () => {});
 }
