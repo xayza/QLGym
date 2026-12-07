@@ -871,6 +871,64 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(services.list_subscriptions(self.conn, member["id"]), [])
         self.assertEqual(services.list_invoices(self.conn, member["id"]), [])
 
+    def test_member_birth_date_and_atomic_create(self) -> None:
+        # Ngày sinh tương lai / sai định dạng / quá cũ bị từ chối, không tạo hội viên.
+        for bad_birth in ["2999-01-01", "khong-phai-ngay", "2027-02-30", "1899-12-31"]:
+            with self.assertRaises(services.GymError):
+                services.create_member(self.conn, {"full_name": "Ngày Sinh Sai", "phone": "0900000701", "birth_date": bad_birth})
+        self.assertEqual(services.list_members(self.conn), [])
+        # Ngày sinh hợp lệ vẫn lưu được, kể cả 29/02.
+        leap = services.create_member(self.conn, {"full_name": "Sinh 29/02", "phone": "0900000702", "birth_date": "2000-02-29"})
+        self.assertEqual(leap["birth_date"], "2000-02-29")
+        # Tổng quan không sập với sinh nhật 29/02 ở năm không nhuận.
+        dashboard = services.dashboard(self.conn)
+        self.assertEqual(dashboard["total_members"], 1)
+        # Dữ liệu cũ sai định dạng cũng không làm sập tổng quan.
+        self.conn.execute("UPDATE members SET birth_date = 'rac-xyz' WHERE id = ?", (leap["id"],))
+        self.conn.commit()
+        dashboard = services.dashboard(self.conn)
+        self.assertEqual(dashboard["total_members"], 1)
+        self.assertEqual(dashboard["birthdays"], [])
+        # Sửa hội viên sang ngày sinh tương lai / sai định dạng bị từ chối, dữ liệu cũ giữ nguyên.
+        with self.assertRaises(services.GymError):
+            services.update_member(self.conn, leap["id"], {"birth_date": "2030-01-01"})
+        with self.assertRaises(services.GymError):
+            services.update_member(self.conn, leap["id"], {"birth_date": "ngay-sai"})
+        self.assertEqual(services.get_member(self.conn, leap["id"])["birth_date"], "rac-xyz")
+        # Tạo hội viên lỗi giữa chừng thì không để lại hội viên.
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Thử Quá", "phone": "0900000703", "trial_days": 99})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Thử Sai Kiểu", "phone": "0900000704", "trial_days": "abc"})
+        services.create_member(self.conn, {"full_name": "Mặt Trước", "phone": "0900000705", "face_external_id": "FACE-ATOMIC"})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Mặt Trùng", "phone": "0900000706", "face_external_id": "FACE-ATOMIC"})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Thử Khi Khóa", "phone": "0900000707", "trial_days": 7, "is_locked": True})
+        phones = {item["phone"] for item in services.list_members(self.conn)}
+        self.assertEqual(phones, {"0900000702", "0900000705"})
+        # Tạo hội viên kèm tập thử hợp lệ vẫn chạy và lưu trial_until; sửa ngày sinh hợp lệ vẫn được.
+        trial = services.create_member(self.conn, {"full_name": "Thử Hợp Lệ", "phone": "0900000708", "trial_days": 7})
+        self.assertIsNotNone(trial["trial_until"])
+        updated = services.update_member(self.conn, trial["id"], {"birth_date": "1995-05-05"})
+        self.assertEqual(updated["birth_date"], "1995-05-05")
+
+    def test_member_birthdate_and_sale_fixes(self) -> None:
+        # Ngày sinh sai/tương lai/quá khứ xa bị chặn; sinh nhật 29/02 không làm sập tổng quan.
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Ngày Sinh Tương Lai", "phone": "0900000601", "birth_date": "2999-01-01"})
+        with self.assertRaises(services.GymError):
+            services.create_member(self.conn, {"full_name": "Ngày Sinh Sai", "phone": "0900000602", "birth_date": "31/02/2000"})
+        member = services.create_member(self.conn, {"full_name": "Sinh 29/02", "phone": "0900000603", "birth_date": "2000-02-29"})
+        services.dashboard(self.conn)  # tổng quan không sập với sinh nhật 29/02
+        # Bán hàng số lượng 0 bị chặn, không tự thành 1; sửa giá sản phẩm về 0 bị chặn.
+        product = services.create_product(self.conn, {"name": "Nước Test", "price_vnd": 10000, "stock": 5})
+        with self.assertRaises(services.GymError):
+            services.create_sale(self.conn, {"product_id": product["id"], "quantity": 0})
+        with self.assertRaises(services.GymError):
+            services.update_product(self.conn, product["id"], {"price_vnd": 0})
+        self.assertEqual(services.list_products(self.conn)[0]["stock"], 5)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

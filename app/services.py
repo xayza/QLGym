@@ -144,25 +144,18 @@ def get_face_external_id(conn: sqlite3.Connection, member_id: int) -> str:
     return str(row["external_member_id"]) if row else ""
 
 
-def upsert_face_enrollment(conn: sqlite3.Connection, member_id: int, external_id: object) -> None:
+def upsert_face_enrollment(conn: sqlite3.Connection, member_id: int, external_id: object, *, commit: bool = True) -> None:
     external = str(external_id or "").strip()
     if not external:
         conn.execute(
             "UPDATE member_face_enrollments SET status = 'disabled' WHERE member_id = ? AND status = 'enrolled'",
             (member_id,),
         )
-        conn.commit()
+        if commit:
+            conn.commit()
         return
-    duplicate = conn.execute(
-        """
-        SELECT e.id FROM member_face_enrollments e
-        JOIN members m ON m.id = e.member_id
-        WHERE e.external_member_id = ? AND e.member_id <> ? AND e.status = 'enrolled' AND m.deleted_at IS NULL
-        LIMIT 1
-        """,
-        (external, member_id),
-    ).fetchone()
-    if duplicate is not None:
+    duplicate = _face_external_in_use(conn, external, member_id)
+    if duplicate:
         raise GymError("Mã trên máy quét mặt đã gắn với hội viên khác")
     row = conn.execute(
         "SELECT id FROM member_face_enrollments WHERE member_id = ? ORDER BY id DESC LIMIT 1", (member_id,)
@@ -184,7 +177,8 @@ def upsert_face_enrollment(conn: sqlite3.Connection, member_id: int, external_id
             """,
             (external, int(row["id"])),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
@@ -248,6 +242,14 @@ def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
     return [enrich_member(conn, row) for row in rows]
 
 
+def validate_birth_date(value) -> None:
+    if not value:
+        return
+    born = parse_date(value)
+    if born > today() or born < date(1900, 1, 1):
+        raise GymError("Ngày sinh không hợp lệ")
+
+
 def validate_member_contact(phone: str, email: str) -> None:
     digits = phone.replace(" ", "").replace(".", "")
     if digits.startswith("+84"):
@@ -258,13 +260,60 @@ def validate_member_contact(phone: str, email: str) -> None:
         raise GymError("Email không hợp lệ")
 
 
+def validate_birth_date(value: object) -> str | None:
+    """Ngày sinh phải đúng định dạng ngày và không ở tương lai; rỗng thì không lưu."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    born = parse_date(raw)
+    if born > today():
+        raise GymError("Ngày sinh không được ở tương lai")
+    if born < date(1900, 1, 1):
+        raise GymError("Ngày sinh không hợp lệ")
+    return born.isoformat()
+
+
+def _next_birthday(born: date, year: int) -> date:
+    """Sinh nhật năm year; người sinh 29/02 mừng vào 28/02 ở năm không nhuận."""
+    try:
+        return born.replace(year=year)
+    except ValueError:
+        return date(year, 2, 28)
+
+
+def _face_external_in_use(conn: sqlite3.Connection, external: str, member_id: int) -> bool:
+    return (
+        conn.execute(
+            """
+            SELECT e.id FROM member_face_enrollments e
+            JOIN members m ON m.id = e.member_id
+            WHERE e.external_member_id = ? AND e.member_id <> ? AND e.status = 'enrolled' AND m.deleted_at IS NULL
+            LIMIT 1
+            """,
+            (external, member_id),
+        ).fetchone()
+        is not None
+    )
+
+
 def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
     full_name = str(payload.get("full_name", "")).strip()
     phone = str(payload.get("phone", "")).strip()
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
     validate_member_contact(phone, str(payload.get("email", "")).strip())
+    validate_birth_date(payload.get("birth_date"))
+    birth_date = validate_birth_date(payload.get("birth_date"))
+    trial_days = _parse_int(payload.get("trial_days") or 0, "Số ngày tập thử không hợp lệ")
+    if trial_days < 0 or trial_days > 30:
+        raise GymError("Số ngày tập thử phải từ 1 đến 30")
+    is_locked = 1 if payload.get("is_locked") else 0
+    if trial_days > 0 and is_locked:
+        raise GymError("Hội viên đang bị tạm khóa, không cho tập thử được")
     code = str(payload.get("code", "")).strip() or next_member_code(conn)
+    face_external = str(payload.get("face_external_id", "")).strip() or code
+    if _face_external_in_use(conn, face_external, -1):
+        raise GymError("Mã trên máy quét mặt đã gắn với hội viên khác")
     try:
         cur = conn.execute(
             """
@@ -277,25 +326,28 @@ def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
                 phone,
                 str(payload.get("email", "")).strip(),
                 str(payload.get("gender", "")).strip(),
-                payload.get("birth_date") or None,
+                birth_date,
                 str(payload.get("address", "")).strip(),
                 str(payload.get("avatar_path", "")).strip(),
                 str(payload.get("note", "")).strip(),
-                1 if payload.get("is_locked") else 0,
+                is_locked,
             ),
         )
+        member_id = int(cur.lastrowid)
+        upsert_face_enrollment(conn, member_id, face_external, commit=False)
+        if trial_days > 0:
+            start_trial(conn, member_id, trial_days, commit=False)
         conn.commit()
     except sqlite3.IntegrityError as exc:
+        conn.rollback()
         raise GymError("Mã hội viên hoặc số điện thoại đã tồn tại") from exc
-    member_id = int(cur.lastrowid)
-    upsert_face_enrollment(conn, member_id, str(payload.get("face_external_id", "")).strip() or code)
-    trial_days = int(payload.get("trial_days") or 0)
-    if trial_days > 0:
-        start_trial(conn, member_id, trial_days)
+    except Exception:
+        conn.rollback()
+        raise
     return get_member(conn, member_id)
 
 
-def start_trial(conn: sqlite3.Connection, member_id: int, days: int = 1) -> dict:
+def start_trial(conn: sqlite3.Connection, member_id: int, days: int = 1, *, commit: bool = True) -> dict:
     member = get_member(conn, member_id)
     if member["is_locked"]:
         raise GymError("Hội viên đang bị tạm khóa, không cho tập thử được")
@@ -305,7 +357,8 @@ def start_trial(conn: sqlite3.Connection, member_id: int, days: int = 1) -> dict
         raise GymError("Hội viên đang có gói tập, không cần tập thử")
     trial_until = (today() + timedelta(days=days - 1)).isoformat()
     conn.execute("UPDATE members SET trial_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (trial_until, member_id))
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_member(conn, member_id)
 
 
@@ -323,6 +376,13 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
     validate_member_contact(phone, str(payload.get("email", current["email"])).strip())
+    validate_birth_date(payload.get("birth_date", current["birth_date"]))
+    birth_date = validate_birth_date(payload.get("birth_date", current["birth_date"]))
+    face_external = None
+    if "face_external_id" in payload:
+        face_external = str(payload.get("face_external_id", "")).strip() or current["code"]
+        if _face_external_in_use(conn, face_external, member_id):
+            raise GymError("Mã trên máy quét mặt đã gắn với hội viên khác")
     try:
         conn.execute(
             """
@@ -336,7 +396,7 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
                 phone,
                 str(payload.get("email", current["email"])).strip(),
                 str(payload.get("gender", current["gender"])).strip(),
-                payload.get("birth_date", current["birth_date"]) or None,
+                birth_date,
                 str(payload.get("address", current["address"])).strip(),
                 str(payload.get("avatar_path", current["avatar_path"])).strip(),
                 str(payload.get("note", current["note"])).strip(),
@@ -2167,10 +2227,14 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     for item in members:
         if not item.get("birth_date"):
             continue
-        born = parse_date(item["birth_date"])
-        upcoming = born.replace(year=today().year)
+        try:
+            born = parse_date(item["birth_date"])
+        except GymError:
+            # Dữ liệu cũ lưu sai định dạng: bỏ qua hội viên này, không làm sập tổng quan.
+            continue
+        upcoming = _next_birthday(born, today().year)
         if upcoming < today():
-            upcoming = born.replace(year=today().year + 1)
+            upcoming = _next_birthday(born, today().year + 1)
         in_days = (upcoming - today()).days
         if in_days <= 7:
             birthdays.append({"id": item["id"], "full_name": item["full_name"], "code": item["code"], "phone": item["phone"], "avatar_path": item["avatar_path"], "birthday": upcoming.isoformat(), "in_days": in_days})
@@ -2360,7 +2424,7 @@ def update_product(conn: sqlite3.Connection, product_id: int, payload: dict) -> 
     name = str(payload.get("name", current["name"])).strip()
     price = int(payload.get("price_vnd", current["price_vnd"]))
     stock = int(payload.get("stock", current["stock"]))
-    if not name or price < 0 or stock < 0:
+    if not name or price <= 0 or stock < 0:
         raise GymError("Thông tin sản phẩm không hợp lệ")
     conn.execute(
         "UPDATE products SET name = ?, price_vnd = ?, stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -2381,7 +2445,7 @@ def create_sale(conn: sqlite3.Connection, payload: dict, user_id: int | None = N
     product = get_product(conn, int(payload.get("product_id") or 0))
     if not product["is_active"]:
         raise GymError("Sản phẩm đang ngừng bán")
-    quantity = int(payload.get("quantity") or 1)
+    quantity = int(payload.get("quantity", 1))
     method = str(payload.get("method", "cash"))
     if quantity < 1:
         raise GymError("Số lượng bán phải lớn hơn 0")

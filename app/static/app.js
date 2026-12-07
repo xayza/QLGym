@@ -669,7 +669,13 @@ async function createMemberWithPlan(data) {
   delete data.paid_amount;
   const member = await api('/api/members', { method: 'POST', body: JSON.stringify(data) });
   if (planId) {
-    const subscription = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: member.id, plan_id: Number(planId) }) });
+    let subscription;
+    try {
+      subscription = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: member.id, plan_id: Number(planId) }) });
+    } catch (error) {
+      await api(`/api/members/${member.id}`, { method: 'DELETE' }).catch(() => {});
+      throw error;
+    }
     if (paidAmount > 0) {
       await loadAll();
       const invoice = state.invoices.find((item) => item.subscription_id === subscription.id);
