@@ -1065,7 +1065,7 @@ $('#loginForm').addEventListener('submit', async (event) => {
 document.querySelectorAll('.nav').forEach((btn) => btn.addEventListener('click', () => showPage(btn.dataset.page)));
 $('#refreshBtn').addEventListener('click', () => loadAll().catch((e) => toast(e.message, true)));
 $('#quickMemberBtn').addEventListener('click', () => { showPage('members'); newMember(); });
-$('#quickSubscriptionBtn').addEventListener('click', () => { showPage('subscriptions'); newSubscription(); });
+$('#quickSubscriptionBtn').addEventListener('click', () => { showPage('members'); toast('Chọn hội viên rồi bấm Đăng ký trong hồ sơ'); });
 $('#quickCheckinBtn').addEventListener('click', () => { showPage('checkins'); newCheckin(); });
 $('#quickPaymentBtn').addEventListener('click', () => { showPage('payments'); newPayment(); });
 $('#logoutBtn').addEventListener('click', logout);
