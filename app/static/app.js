@@ -113,7 +113,7 @@ function memberRemaining(member) {
 async function loadAll() {
   const isTrainer = state.user?.role === 'trainer';
   const isAdmin = state.user?.role === 'admin';
-  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales] = await Promise.all([
+  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, notifications, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales] = await Promise.all([
     api(`/api/members?q=${encodeURIComponent($('#memberSearch')?.value || '')}`),
     api('/api/plans'),
     api('/api/promotions'),
@@ -123,6 +123,7 @@ async function loadAll() {
     api(`/api/checkins?q=${encodeURIComponent($('#checkinSearch')?.value || '')}`),
     api('/api/face-events'),
     api('/api/device-info'),
+    api('/api/notifications').catch(() => []),
     api('/api/settings/vietqr').catch(() => ({})),
     api('/api/settings/dahahi'),
     api('/api/trainers'),
@@ -133,7 +134,7 @@ async function loadAll() {
     isTrainer ? Promise.resolve([]) : api('/api/products'),
     isTrainer ? Promise.resolve([]) : api('/api/sales'),
   ]);
-  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales });
+  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, notifications, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales });
   if (!isTrainer) state.report = await api('/api/reports').catch(() => state.report);
   if (state.lastFaceEventId === null) state.lastFaceEventId = faceEvents[0]?.id || 0;
   renderAll();
@@ -925,6 +926,26 @@ function fillVietqrForm() {
   if ($('#vietqrBank')) $('#vietqrBank').value = v.bank || '';
   if ($('#vietqrAccount')) $('#vietqrAccount').value = v.account || '';
   if ($('#vietqrName')) $('#vietqrName').value = v.account_name || '';
+}
+function renderBell() {
+  const items = state.notifications || [];
+  const badge = $('#bellBadge');
+  if (badge) { badge.textContent = items.length; badge.classList.toggle('hidden', items.length === 0); }
+  const panel = $('#bellPanel');
+  if (panel) panel.innerHTML = items.length ? items.map((item) => `<button class="bell-item" onclick="openNotification(${item.member_id || 0}, '${item.page}')"><strong>${esc(item.title)}</strong><small>${esc(item.detail)}</small></button>`).join('') : '<p class="bell-empty">Không có thông báo mới.</p>';
+}
+function toggleBell(event) {
+  event.stopPropagation();
+  $('#bellPanel').classList.toggle('hidden');
+}
+document.addEventListener('click', (event) => {
+  const panel = $('#bellPanel');
+  if (panel && !panel.classList.contains('hidden') && !event.target.closest('.bell-wrap')) panel.classList.add('hidden');
+});
+function openNotification(memberId, page) {
+  $('#bellPanel').classList.add('hidden');
+  if (memberId) { openMemberDetail(memberId); return; }
+  showPage(page);
 }
 function newCheckin(memberId = '') {
   openModal('Check-in', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Nguồn<select name="source"><option value="manual">Thủ công</option><option value="face">Quét mặt</option></select></label>`, async (data) => {

@@ -267,6 +267,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 return
             elif path == "/api/settings/dahahi":
                 result = services.get_dahahi_settings(conn)
+            elif path == "/api/notifications":
+                result = services.get_notifications(conn)
             elif path == "/api/settings/vietqr":
                 result = services.get_vietqr_settings(conn)
             elif path == "/api/device-info":

@@ -56,6 +56,10 @@
             <input id="globalSearch" placeholder="Tìm hội viên: tên, SĐT, mã" autocomplete="off" />
             <div id="globalSearchResults" class="global-search-results hidden"></div>
           </div>
+          <div class="bell-wrap">
+            <button id="bellBtn" class="secondary bell-btn" onclick="toggleBell(event)" aria-label="Thông báo">🔔<span id="bellBadge" class="bell-badge hidden">0</span></button>
+            <div id="bellPanel" class="bell-panel hidden"></div>
+          </div>
           <button id="quickMemberBtn" class="secondary">+ Hội viên</button>
           <button id="quickSubscriptionBtn" class="secondary">+ Đăng ký</button>
           <button id="quickCheckinBtn" class="secondary">Check-in</button>

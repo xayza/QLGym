@@ -2264,6 +2264,33 @@ def update_user(conn: sqlite3.Connection, target_id: int, payload: dict, user_id
     return dict(conn.execute("SELECT id, username, full_name, role, is_active FROM users WHERE id = ?", (target_id,)).fetchone())
 
 
+def get_notifications(conn: sqlite3.Connection) -> list[dict]:
+    """Chuông thông báo: gom các việc cần chú ý từ dữ liệu hiện có."""
+    data = dashboard(conn)
+    items: list[dict] = []
+    for item in data.get("expiring_soon", []):
+        items.append({"kind": "expiring", "title": f"{item['member_name']} sắp hết hạn",
+                      "detail": f"{item['plan_name']} · hết hạn {item['end_date']}",
+                      "member_id": item["member_id"], "page": "members"})
+    for member in list_members(conn):
+        if int(member.get("debt_vnd") or 0) > 0:
+            items.append({"kind": "debt", "title": f"{member['full_name']} còn nợ {int(member['debt_vnd']):,}đ".replace(",", "."),
+                          "detail": "Bấm để thu tiền", "member_id": member["id"], "page": "payments"})
+    for item in data.get("trials", []):
+        items.append({"kind": "trial", "title": f"{item['full_name']} đang tập thử",
+                      "detail": f"Tập thử đến {item['trial_until']}", "member_id": item["id"], "page": "members"})
+    for item in data.get("low_stock_products", []):
+        items.append({"kind": "stock", "title": f"{item['name']} sắp hết hàng",
+                      "detail": f"Còn {item['stock']} trong kho", "member_id": None, "page": "payments"})
+    unknown = conn.execute(
+        "SELECT COUNT(*) AS total FROM face_events WHERE result = 'rejected' AND member_id IS NULL AND external_member_id != ''"
+    ).fetchone()["total"]
+    if unknown:
+        items.append({"kind": "face", "title": f"{unknown} mặt mới chưa gắn hội viên",
+                      "detail": "Vào trang Điểm danh để gắn", "member_id": None, "page": "checkins"})
+    return items
+
+
 def dashboard(conn: sqlite3.Connection) -> dict:
     members = list_members(conn)
     day = today().isoformat()

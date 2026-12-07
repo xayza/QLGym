@@ -953,6 +953,15 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(result["paid"])
         self.assertEqual(services.list_invoices(self.conn, member["id"])[0]["status"], "paid")
 
+    def test_notifications_cover_expiring_and_debt(self) -> None:
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 300000, "duration_months": 1})
+        member = services.create_member(self.conn, {"full_name": "Chuông Test", "phone": "0900000801"})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        notes = services.get_notifications(self.conn)
+        kinds = {n["kind"] for n in notes}
+        self.assertIn("expiring", kinds)
+        self.assertIn("debt", kinds)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):
