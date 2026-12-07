@@ -802,6 +802,43 @@ def promotion_discount(promotion: dict | None, price_vnd: int) -> int:
     return 0
 
 
+
+def promotion_value_for_plan(promotion: dict, plan: dict) -> int:
+    price = int(plan["price_vnd"])
+    if promotion["benefit_type"] == "discount_percent":
+        return round(price * int(promotion["discount_value"] or 0) / 100)
+    if promotion["benefit_type"] == "discount_fixed":
+        return min(int(promotion["discount_value"] or 0), price)
+    months = max(int(plan["duration_months"]) * 30, 1)
+    return round(price * int(promotion.get("bonus_days") or 0) / months)
+
+
+def best_promotion(conn: sqlite3.Connection, plan_id: int, member_id: int, registration_date: date | None = None) -> dict | None:
+    """Ưu đãi tốt nhất còn hiệu lực vào ngày đăng ký cho gói và hội viên này."""
+    plan = get_plan(conn, plan_id)
+    registered_on = registration_date or today()
+    previous = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE member_id = ?", (member_id,)).fetchone()["total"]
+    best = None
+    best_value = 0
+    for promo in list_promotions(conn):
+        if promotion_status(promo, registered_on) != "active":
+            continue
+        if promo.get("plan_id") is not None and int(promo["plan_id"]) != int(plan_id):
+            continue
+        if promo.get("applies_to") == "new_member" and int(previous) > 0:
+            continue
+        if promo.get("applies_to") == "renewal" and int(previous) == 0:
+            continue
+        if promo.get("usage_limit"):
+            used = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE promotion_id = ?", (promo["id"],)).fetchone()["total"]
+            if int(used) >= int(promo["usage_limit"]):
+                continue
+        value = promotion_value_for_plan(promo, plan)
+        if value > best_value:
+            best, best_value = promo, value
+    return best
+
+
 def validate_promotion_for_subscription(
     conn: sqlite3.Connection,
     promotion_id: object,
@@ -918,6 +955,12 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
     if not plan["is_active"]:
         raise GymError("Gói tập đang ngừng bán")
     registration_date = parse_date(payload.get("registration_date")) if payload.get("registration_date") else None
+    # Không chọn khuyến mại thì tự áp dụng ưu đãi tốt nhất đang chạy (thêm hội viên
+    # mới chọn gói là tự được hưởng). Chỉ khi người làm chọn rõ "Không áp dụng"
+    # (gửi promotion_id = null) thì mới không áp dụng.
+    if "promotion_id" not in payload:
+        best = best_promotion(conn, plan_id, member_id, registration_date)
+        payload = {**payload, "promotion_id": best["id"] if best else None}
     promotion = validate_promotion_for_subscription(conn, payload.get("promotion_id"), plan_id, member_id, registration_date)
     start = parse_date(payload.get("start_date"))
     bonus_days = int(promotion["bonus_days"]) if promotion and promotion["benefit_type"] == "bonus_days" else 0
@@ -1233,6 +1276,21 @@ def check_out(conn: sqlite3.Connection, checkin_id: int, checkout_at: str | None
         conn.execute("UPDATE checkins SET checkout_at = CURRENT_TIMESTAMP WHERE id = ?", (checkin_id,))
     conn.commit()
     return get_checkin(conn, checkin_id)
+
+
+def close_all_open_checkins(conn: sqlite3.Connection, checkout_at: str | None = None) -> dict:
+    """Đóng cửa: check-out đồng loạt mọi lượt còn mở, ghi giờ ra là lúc đóng cửa."""
+    now = checkout_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = conn.execute(
+        "SELECT id FROM checkins WHERE checkout_at IS NULL AND result = 'accepted'"
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE checkins SET checkout_at = ?, note = TRIM(COALESCE(note, '') || ' Tự đóng lúc đóng cửa') WHERE id = ?",
+            (now, row["id"]),
+        )
+    conn.commit()
+    return {"closed": len(rows)}
 
 
 def get_checkin(conn: sqlite3.Connection, checkin_id: int) -> dict:

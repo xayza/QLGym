@@ -180,6 +180,10 @@ class QLGymHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # pragma: no cover - server guard
             self.send_json({"error": f"Lỗi hệ thống: {exc}"}, 500)
 
+    def _shutdown_soon(self) -> None:
+        time.sleep(1)
+        self.server.shutdown()
+
     def handle_api_get(self, path: str, query: dict) -> None:
         user = self.require_user()
         finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export", "/api/sales", "/api/products", "/api/backup"}
@@ -393,6 +397,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.record_payment(conn, payload, int(user["id"]))
         if path == "/api/checkins" and method == "POST":
             return services.check_in(conn, payload)
+        if path == "/api/shutdown" and method == "POST":
+            if user.get("role") == "trainer":
+                raise PermissionError("PT không được đóng cửa")
+            result = services.close_all_open_checkins(conn)
+            threading.Thread(target=self._shutdown_soon, daemon=True).start()
+            return result
         if checkout_match and method == "POST":
             return services.check_out(conn, int(checkout_match.group(1)))
         if path == "/api/face-events" and method == "POST":

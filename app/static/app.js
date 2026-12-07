@@ -516,7 +516,8 @@ function transferSubscription(id) {
 }
 
 function renderAll() {
-  renderBell(); renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk();  renderPos(); renderReports(); renderUsers();
+  renderBell();
+  const closeBtn = document.querySelector('#closeShopBtn'); if (closeBtn) closeBtn.classList.toggle('hidden', state.user?.role === 'trainer'); renderMembers(); renderPlans(); renderPromotions(); renderSubscriptions(); renderPayments(); renderCheckins(); renderKiosk();  renderPos(); renderReports(); renderUsers();
   if (state.page === 'dashboard') renderDashboard().catch((e) => toast(e.message, true));
 }
 
@@ -1106,6 +1107,12 @@ $('#loginForm').addEventListener('submit', async (event) => {
 });
 document.querySelectorAll('.nav').forEach((btn) => btn.addEventListener('click', () => showPage(btn.dataset.page)));
 $('#refreshBtn').addEventListener('click', () => loadAll().catch((e) => toast(e.message, true)));
+$('#closeShopBtn').addEventListener('click', async () => {
+  const inside = state.checkins.filter((c) => !c.checkout_at).length;
+  if (!confirm(`Đóng cửa sẽ check-out tất cả ${inside} người còn trong phòng rồi tắt ứng dụng. Mai mở lại bằng run.bat.`)) return;
+  const result = await api('/api/shutdown', { method: 'POST', body: '{}' });
+  document.body.innerHTML = `<div style="min-height:100vh;display:grid;place-items:center;background:#f2f6fb;font-family:inherit;text-align:center;padding:24px"><div><h2 style="font-size:26px;margin-bottom:8px">Đã đóng cửa</h2><p style="color:#64748b">Đã check-out ${result.closed} người còn trong phòng.<br>Mai mở lại app bằng run.bat.</p></div></div>`;
+});
 $('#quickMemberBtn').addEventListener('click', () => { showPage('members'); newMember(); });
 $('#quickSubscriptionBtn').addEventListener('click', () => { showPage('members'); toast('Chọn hội viên rồi bấm Đăng ký trong hồ sơ'); });
 $('#quickCheckinBtn').addEventListener('click', () => { showPage('checkins'); newCheckin(); });

@@ -445,6 +445,21 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.book_class(self.conn, session["id"], member["id"])
 
+    def test_close_all_open_checkins(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Ở Lại", "phone": "0900000801"})
+        plan = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 1})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": None})
+        visit = services.check_in(self.conn, {"member_id": member["id"]})
+        other = services.create_member(self.conn, {"full_name": "Đã Về", "phone": "0900000802"})
+        services.create_subscription(self.conn, {"member_id": other["id"], "plan_id": plan["id"], "promotion_id": None})
+        gone = services.check_in(self.conn, {"member_id": other["id"]})
+        services.check_out(self.conn, gone["id"])
+        result = services.close_all_open_checkins(self.conn, "2026-12-07 22:00:00")
+        self.assertEqual(result["closed"], 1)
+        self.assertEqual(services.get_checkin(self.conn, visit["id"])["checkout_at"], "2026-12-07 22:00:00")
+        self.assertEqual(services.close_all_open_checkins(self.conn)["closed"], 0)
+
+
     def test_more_scenarios(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Kịch Bản", "phone": "0900000070"})
         with self.assertRaises(services.GymError):
@@ -471,7 +486,7 @@ class ServiceTest(unittest.TestCase):
             services.check_in(self.conn, {"member_id": future_member["id"]})
         # Thu tiền một phần rồi thu vượt nợ bị chặn; trả đủ thì hết quá hạn.
         payer = services.create_member(self.conn, {"full_name": "Trả Góp", "phone": "0900000073"})
-        services.create_subscription(self.conn, {"member_id": payer["id"], "plan_id": plan["id"]})
+        services.create_subscription(self.conn, {"member_id": payer["id"], "plan_id": plan["id"], "promotion_id": None})
         payer_invoice = services.list_invoices(self.conn, payer["id"])[0]
         services.record_payment(self.conn, {"invoice_id": payer_invoice["id"], "amount_vnd": 50000})
         with self.assertRaises(services.GymError):
@@ -758,7 +773,7 @@ class ServiceTest(unittest.TestCase):
             member = services.create_member(self.conn, {"full_name": f"Mốc {days_left}", "phone": f"09000004{days_left:02d}"})
             end = today + services.timedelta(days=days_left)
             start = services.add_months(end + services.timedelta(days=1), -1)
-            services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "start_date": start.isoformat()})
+            services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "start_date": start.isoformat(), "promotion_id": None})
             tiers[days_left] = member["id"]
         expiring = {item["member_id"]: item for item in services.dashboard(self.conn)["expiring_soon"]}
         for days_left, member_id in tiers.items():
@@ -767,7 +782,7 @@ class ServiceTest(unittest.TestCase):
         # TC228: đã gia hạn xếp hàng thì không nhắc gói cũ.
         renewed_member = services.create_member(self.conn, {"full_name": "Đã Gia Hạn", "phone": "0900000310"})
         old_start = services.add_months(today + services.timedelta(days=6), -1)
-        old_sub = services.create_subscription(self.conn, {"member_id": renewed_member["id"], "plan_id": plan["id"], "start_date": old_start.isoformat()})
+        old_sub = services.create_subscription(self.conn, {"member_id": renewed_member["id"], "plan_id": plan["id"], "start_date": old_start.isoformat(), "promotion_id": None})
         services.create_subscription(self.conn, {"member_id": renewed_member["id"], "plan_id": plan["id"], "start_date": today.isoformat()})
         expiring_ids = [item["member_id"] for item in services.dashboard(self.conn)["expiring_soon"]]
         self.assertNotIn(renewed_member["id"], expiring_ids)
