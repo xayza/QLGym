@@ -504,6 +504,14 @@ def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
         "checkins": checkins,
         "face_events": face_events,
         "open_checkin": open_checkin,
+        "sales": rows_to_dicts(conn.execute(
+            """
+            SELECT s.*, p.name AS product_name
+            FROM sales s JOIN products p ON p.id = s.product_id
+            WHERE s.member_id = ? ORDER BY s.created_at DESC, s.id DESC LIMIT 10
+            """,
+            (member_id,),
+        ).fetchall()),
     }
 
 

@@ -212,9 +212,9 @@ function renderSubscriptions() {
 
 function renderPayments() {
   table($('#invoicesTable'), ['Hội viên', 'Gói', 'Tổng', 'Giảm', 'Đã thu', 'Công nợ', 'Trạng thái', 'Thao tác'], state.invoices.map((i) => `
-    <tr><td>${memberCell(i.member_name, i.member_code, i.member_avatar)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}${i.due_date ? `<br><small>Hạn thu ${esc(i.due_date)}</small>` : ''}</td><td>${badge(i.status)}${i.overdue ? ' <span class="badge expired">Quá hạn</span>' : ''}</td><td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${i.member_id})">Hồ sơ</button><button class="secondary small-btn" onclick="printReceipt(${i.id})">In biên nhận</button>${i.debt_vnd > 0 ? `<button class="primary small-btn" onclick="newPayment(${i.id})">Thu tiền</button>` : ''}</div></td></tr>`));
+    <tr><td>${memberCellButton(i.member_name, i.member_code, i.member_avatar, '', i.member_id)}</td><td>${esc(i.plan_name || '')}${i.promotion_name ? `<br><small>${esc(i.promotion_name)}</small>` : ''}</td><td>${money(i.total_vnd)}</td><td>${money(i.discount_vnd)}</td><td>${money(i.paid_vnd)}</td><td>${money(i.debt_vnd)}${i.due_date ? `<br><small>Hạn thu ${esc(i.due_date)}</small>` : ''}</td><td>${badge(i.status)}${i.overdue ? ' <span class="badge expired">Quá hạn</span>' : ''}</td><td><div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${i.member_id})">Hồ sơ</button><button class="secondary small-btn" onclick="printReceipt(${i.id})">In biên nhận</button>${i.debt_vnd > 0 ? `<button class="primary small-btn" onclick="newPayment(${i.id})">Thu tiền</button>` : ''}</div></td></tr>`));
   table($('#paymentsTable'), ['Hội viên', 'Số tiền', 'Phương thức', 'Thời gian', 'Thao tác'], state.payments.map((p) => `
-    <tr><td>${memberCell(p.member_name, p.member_code, p.member_avatar)}</td><td>${money(p.amount_vnd)}</td><td>${p.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}</td><td>${esc(p.paid_at)}</td><td><button class="secondary small-btn" onclick="openMemberDetail(${p.member_id})">Hồ sơ</button></td></tr>`));
+    <tr><td>${memberCellButton(p.member_name, p.member_code, p.member_avatar, '', p.member_id)}</td><td>${money(p.amount_vnd)}</td><td>${p.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}</td><td>${esc(p.paid_at)}</td><td><button class="secondary small-btn" onclick="openMemberDetail(${p.member_id})">Hồ sơ</button></td></tr>`));
 }
 
 function renderCheckins() {
@@ -369,16 +369,16 @@ function renderReports() {
   if (form && !form.elements.from.value) form.elements.from.value = report.from;
   if (form && !form.elements.to.value) form.elements.to.value = report.to;
   const stats = [
-    ['Doanh thu', money(report.revenue_vnd)],
-    ['Doanh thu bán hàng', money(report.pos_revenue_vnd || 0)],
-    ['Hoàn tiền', money(report.refunds_vnd)],
-    ['Chi phí', money(report.expenses_vnd)],
-    ['Lợi nhuận', money(report.profit_vnd)],
-    ['Hội viên mới', report.new_members],
-    ['Lượt check-in', report.checkins],
-    ['Đang trong phòng', report.inside_now],
+    ['Doanh thu', money(report.revenue_vnd), "showPage('payments')"],
+    ['Doanh thu bán hàng', money(report.pos_revenue_vnd || 0), "showPage('payments')"],
+    ['Hoàn tiền', money(report.refunds_vnd), "showPage('payments')"],
+    ['Chi phí', money(report.expenses_vnd), ""],
+    ['Lợi nhuận', money(report.profit_vnd), ""],
+    ['Hội viên mới', report.new_members, "showPage('members')"],
+    ['Lượt check-in', report.checkins, "showPage('checkins')"],
+    ['Đang trong phòng', report.inside_now, "showPage('checkins')"],
   ];
-  $('#reportStats').innerHTML = stats.map(([label, value]) => `<article class="stat"><span>${label}</span><strong>${value}</strong></article>`).join('');
+  $('#reportStats').innerHTML = stats.map(([label, value, action]) => `<article class="stat ${action ? 'clickable' : ''}" ${action ? `onclick="${action}"` : ''}><span>${label}</span><strong>${value}</strong></article>`).join('');
   $('#reportByPlan').innerHTML = report.by_plan.length ? report.by_plan.map((item) => `<div class="list-item"><strong>${esc(item.plan_name)}</strong><span>${item.invoices} hóa đơn · ${money(item.revenue_vnd)}</span></div>`).join('') : '<p>Chưa có doanh thu theo gói.</p>';
   const maxHour = Math.max(...report.peak_hours.map((item) => item.total), 1);
   $('#reportPeakHours').innerHTML = report.peak_hours.length ? report.peak_hours.map((item) => `<div class="list-item"><span>${String(item.hour).padStart(2, '0')}:00</span><span class="peak-bar" style="width:${Math.round(item.total / maxHour * 160)}px"></span><strong>${item.total}</strong></div>`).join('') : '<p>Chưa có dữ liệu giờ cao điểm.</p>';
@@ -998,6 +998,7 @@ async function openMemberDetail(memberId) {
   const attendance = detail.attendance || { total_days: 0, total_visits: 0, days_this_month: 0, visits_this_month: 0, current_streak_days: 0, dates: [] };
   const attendanceList = attendance.dates.slice(0, 14).map((item) => `<div class="list-item"><span>${esc(item.day)}</span><span>${item.visits} lượt · vào ${esc(String(item.first_in).slice(11, 16))}${item.last_out ? ` · ra ${esc(String(item.last_out).slice(11, 16))}` : ' · đang trong phòng'}</span></div>`).join('') || '<p>Chưa có ngày đi tập.</p>';
   const measurements = detail.measurements || [];
+  const salesList = (detail.sales || []).map((item) => `<div class="list-item"><span>${esc(item.product_name)} × ${item.quantity}</span><strong>${money(item.total_vnd)}</strong></div>`).join('') || '<p>Chưa mua hàng.</p>';
   const measurementList = measurements.slice(0, 6).map((item, index) => {
     const prev = measurements[index + 1];
     const diff = prev && item.weight_kg && prev.weight_kg ? ` (${Number(item.weight_kg) - Number(prev.weight_kg) >= 0 ? '+' : ''}${(Number(item.weight_kg) - Number(prev.weight_kg)).toFixed(1)}kg)` : '';
@@ -1027,6 +1028,7 @@ async function openMemberDetail(memberId) {
         <div><h4>Hóa đơn / công nợ</h4><div class="list">${invoiceList}</div></div>
         <div><h4>Ra vào gần đây</h4><div class="list">${recentCheckins}</div></div>
         <div><h4>Thanh toán gần đây</h4><div class="list">${recentPayments}</div></div>
+        <div><h4>Mua hàng gần đây</h4><div class="list">${salesList}</div></div>
         <div><h4>Quét mặt gần đây</h4><div class="list">${faceList}</div></div>
         <div><h4>Ngày đi tập</h4><p>Đã đi <strong>${attendance.total_days} ngày</strong> (${attendance.total_visits} lượt) · Tháng này ${attendance.days_this_month} ngày · Chuỗi hiện tại ${attendance.current_streak_days} ngày${attendance.last_checkin_at ? ` · Lần cuối ${esc(String(attendance.last_checkin_at).slice(0, 16))}` : ''}</p><div class="list">${attendanceList}</div></div>
         <div><h4>Chỉ số cơ thể</h4><div class="list">${measurementList}</div></div>
