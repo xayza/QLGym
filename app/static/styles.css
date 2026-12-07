@@ -316,7 +316,7 @@ label { font-size: 14.5px; }
 table { font-size: 14.5px; }
 th { font-size: 12.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 12px 10px; }
 td { padding: 13px 10px; }
-.modal { max-width: 640px; border-radius: 24px; padding: 26px; }
+.modal-card { max-width: 640px; border-radius: 24px; padding: 26px; }
 .modal h3 { font-size: 21px; }
 .quick-actions button { font-size: 15px; }
 .badge { font-size: 12.5px; padding: 4px 10px; }
