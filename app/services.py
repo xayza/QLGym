@@ -242,14 +242,6 @@ def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
     return [enrich_member(conn, row) for row in rows]
 
 
-def validate_birth_date(value) -> None:
-    if not value:
-        return
-    born = parse_date(value)
-    if born > today() or born < date(1900, 1, 1):
-        raise GymError("Ngày sinh không hợp lệ")
-
-
 def validate_member_contact(phone: str, email: str) -> None:
     digits = phone.replace(" ", "").replace(".", "")
     if digits.startswith("+84"):
