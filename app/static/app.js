@@ -574,7 +574,7 @@ function stopEnrollCamera() {
   enrollStream = null;
   if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
 }
-function closeModal() { stopEnrollCamera(); $('#modal').classList.add('hidden'); }
+function closeModal() { stopEnrollCamera(); document.querySelector('.modal-card')?.classList.remove('wide'); $('#modal').classList.add('hidden'); }
 function memberOptions(selected = '') { return state.members.map((m) => `<option value="${m.id}" ${String(m.id) === String(selected) ? 'selected' : ''}>${esc(m.full_name)} (${esc(m.code)})</option>`).join(''); }
 function planOptions(selected = '') { return state.plans.filter((p) => p.is_active).map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${money(p.price_vnd)}</option>`).join(''); }
 function invoiceOptions(selected = '') { return state.invoices.filter((i) => i.debt_vnd > 0).map((i) => `<option value="${i.id}" ${String(i.id) === String(selected) ? 'selected' : ''}>${esc(i.member_name)} - còn nợ ${money(i.debt_vnd)}</option>`).join(''); }
@@ -1024,7 +1024,7 @@ async function openMemberDetail(memberId) {
   const debtInvoice = detail.invoices.find((invoice) => invoice.debt_vnd > 0);
   const recentCheckins = detail.checkins.slice(0, 5).map((c) => `<div class="list-item"><span>${esc(c.checkin_at)} → ${esc(c.checkout_at || 'Đang trong phòng')}</span><span>${c.source === 'face' ? 'Quét mặt' : 'Thủ công'}</span></div>`).join('') || '<p>Chưa có lịch sử ra vào.</p>';
   const recentPayments = detail.payments.slice(0, 5).map((p) => `<div class="list-item"><span>${esc(p.paid_at)}</span><strong>${money(p.amount_vnd)}</strong></div>`).join('') || '<p>Chưa có thanh toán.</p>';
-  const subscriptionList = detail.subscriptions.map((s) => `<div class="list-item"><div><strong>${esc(s.plan_name)}</strong><br><small>${esc(s.start_date)} → ${esc(s.end_date)} · ${s.start_date > localDateText(new Date()) ? 'xếp hàng' : esc(s.status)}</small><br><small>${s.promotion_name ? `🎁 Đăng ký vào ngày khuyến mại: ${esc(s.promotion_name)}${s.bonus_days_applied ? ` · được cộng ${s.bonus_days_applied} ngày tập` : ''}` : 'Đăng ký ngày thường, không có khuyến mại'}</small></div><div class="actions"><button class="secondary small-btn" type="button" onclick="closeModal(); renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" type="button" onclick="closeModal(); changeSubscription(${s.id})">Đổi gói</button></div></div>`).join('') || '<p>Chưa đăng ký gói.</p>';
+  const subscriptionList = detail.subscriptions.map((s) => `<div class="list-item"><div><strong>${esc(s.plan_name)}</strong><br><small>${esc(s.start_date)} → ${esc(s.end_date)} · ${s.start_date > localDateText(new Date()) ? 'xếp hàng' : esc(s.status)}</small><br><span class="promo-chip">${s.promotion_name ? `🎁 Ngày khuyến mại: ${esc(s.promotion_name)}${s.bonus_days_applied ? ` · +${s.bonus_days_applied} ngày tập` : ''}` : 'Ngày thường · không có khuyến mại'}</span></div><div class="actions"><button class="secondary small-btn" type="button" onclick="closeModal(); renewSubscription(${s.id})">Gia hạn</button><button class="secondary small-btn" type="button" onclick="closeModal(); changeSubscription(${s.id})">Đổi gói</button></div></div>`).join('') || '<p>Chưa đăng ký gói.</p>';
   const invoiceList = detail.invoices.map((invoice) => `<div class="list-item"><div><strong>${esc(invoice.code)}</strong><br><small>Tổng ${money(invoice.total_vnd)} · Đã trả ${money(invoice.paid_vnd)}</small></div><div class="actions"><span>${money(invoice.debt_vnd)}</span>${invoice.debt_vnd > 0 ? `<button class="primary small-btn" type="button" onclick="closeModal(); newPayment(${invoice.id})">Thu tiền</button>` : ''}</div></div>`).join('') || '<p>Chưa có hóa đơn.</p>';
   const faceList = detail.face_events.slice(0, 5).map((event) => `<div class="list-item"><span>${esc(event.occurred_at)}</span><span>${event.result === 'accepted' ? 'Đã nhận' : 'Bị từ chối'}</span></div>`).join('') || '<p>Chưa có lượt quét mặt.</p>';
   const attendance = detail.attendance || { total_days: 0, total_visits: 0, days_this_month: 0, visits_this_month: 0, current_streak_days: 0, dates: [] };
@@ -1041,10 +1041,15 @@ async function openMemberDetail(memberId) {
       <div class="member-detail-head">
         ${avatarHtml(m.full_name, m.avatar_path, 'member-avatar large')}
         <div>
-          <strong>${esc(m.full_name)}</strong>
-          <p>${esc(m.code)} · ${esc(m.phone)} · ${esc(m.face_status)}</p>
-          <p>${sub ? `${esc(sub.plan_name)} · còn ${esc(memberRemaining(m))} · hết hạn ${esc(sub.end_date)}` : 'Chưa có gói hợp lệ'} · Công nợ ${money(m.debt_vnd || 0)}</p>
+          <strong>${esc(m.full_name)}</strong> ${badge(m.status)}
+          <p>${esc(m.code)} · ${esc(m.phone)} · ${esc(m.face_status)}${m.email ? ` · ${esc(m.email)}` : ''}</p>
         </div>
+      </div>
+      <div class="profile-stats">
+        <div class="profile-stat"><span>Gói hiện tại</span><strong>${sub ? esc(sub.plan_name) : 'Chưa có'}</strong></div>
+        <div class="profile-stat"><span>Còn lại</span><strong>${sub ? esc(memberRemaining(m)) : '—'}</strong></div>
+        <div class="profile-stat"><span>Hết hạn</span><strong>${sub ? esc(sub.end_date) : '—'}</strong></div>
+        <div class="profile-stat debt"><span>Công nợ</span><strong>${money(m.debt_vnd || 0)}</strong></div>
       </div>
       <div class="actions">
         <button class="primary small-btn" type="button" onclick="closeModal(); newSubscription(${m.id})">Đăng ký / gia hạn gói</button>
@@ -1066,6 +1071,7 @@ async function openMemberDetail(memberId) {
         <div><h4>Chỉ số cơ thể</h4><div class="list">${measurementList}</div></div>
       </div>
     </div>`, async () => {});
+  document.querySelector('.modal-card')?.classList.add('wide');
 }
 
 function enterApp() {
