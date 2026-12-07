@@ -46,19 +46,21 @@ def main() -> None:
             except services.GymError as exc:
                 print("Bỏ qua khuyến mại:", promo["name"], "-", exc)
 
+        promo_20 = next((p for p in services.list_promotions(conn) if p["benefit_type"] == "discount_percent"), None)
+        promo_7d = next((p for p in services.list_promotions(conn) if p["benefit_type"] == "bonus_days"), None)
         members = [
-            # (tên, sđt, gói tháng, trả đủ hay nợ, ngày bắt đầu lệch)
-            ("Nguyễn Văn An", "0901000001", 6, "paid", 0),
-            ("Trần Thị Bình", "0901000002", 3, "paid", -20),
-            ("Lê Hoàng Nam", "0901000003", 1, "debt", 0),
-            ("Phạm Minh Tuấn", "0901000004", 12, "paid", -60),
-            ("Đỗ Thu Hà", "0901000005", 6, "paid", -170),
-            ("Vũ Quốc Bảo", "0901000006", 3, "debt", -10),
-            ("Hoàng Thị Lan", "0901000007", 1, "paid", -25),
-            ("Bùi Văn Đức", "0901000008", 6, "paid", 0),
+            # (tên, sđt, gói tháng, trả đủ hay nợ, ngày bắt đầu lệch, khuyến mại)
+            ("Nguyễn Văn An", "0901000001", 6, "paid", 0, promo_20),
+            ("Trần Thị Bình", "0901000002", 3, "paid", -20, promo_7d),
+            ("Lê Hoàng Nam", "0901000003", 1, "debt", 0, promo_7d),
+            ("Phạm Minh Tuấn", "0901000004", 12, "paid", -60, None),
+            ("Đỗ Thu Hà", "0901000005", 6, "paid", -170, None),
+            ("Vũ Quốc Bảo", "0901000006", 3, "debt", -10, promo_7d),
+            ("Hoàng Thị Lan", "0901000007", 1, "paid", -25, None),
+            ("Bùi Văn Đức", "0901000008", 6, "paid", 0, promo_20),
         ]
         created = 0
-        for name, phone, months, pay, start_offset in members:
+        for name, phone, months, pay, start_offset, promo in members:
             existing = [m for m in services.list_members(conn) if m["phone"] == phone]
             if existing:
                 print("Đã có:", name)
@@ -68,6 +70,7 @@ def main() -> None:
             sub = services.create_subscription(conn, {
                 "member_id": member["id"], "plan_id": plans[months]["id"],
                 "start_date": start.isoformat(),
+                "promotion_id": promo["id"] if promo else None,
             })
             invoice = services.list_invoices(conn, member["id"])[0]
             if pay == "paid":

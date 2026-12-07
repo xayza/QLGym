@@ -882,7 +882,30 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
         sql += " WHERE s.member_id = ?"
         params = (member_id,)
     sql += " ORDER BY s.created_at DESC, s.id DESC"
-    return rows_to_dicts(conn.execute(sql, params).fetchall())
+    data = rows_to_dicts(conn.execute(sql, params).fetchall())
+    for item in data:
+        # Ngày đăng ký có chương trình khuyến mại nhưng không được áp dụng?
+        # So theo ngày bắt đầu gói, chỉ tính chương trình đúng gói đó.
+        start_day = parse_date(item["start_date"])
+        previous = conn.execute(
+            "SELECT COUNT(*) AS total FROM subscriptions WHERE member_id = ? AND id < ?",
+            (item["member_id"], item["id"]),
+        ).fetchone()["total"]
+        missed = []
+        for promo in list_promotions(conn):
+            if promotion_status(promo, start_day) != "active":
+                continue
+            if promo.get("plan_id") is not None and int(promo["plan_id"]) != int(item["plan_id"]):
+                continue
+            if promo.get("applies_to") == "new_member" and int(previous) > 0:
+                continue
+            if promo.get("applies_to") == "renewal" and int(previous) == 0:
+                continue
+            if item.get("promotion_id") and int(item["promotion_id"]) == int(promo["id"]):
+                continue
+            missed.append(promo["name"])
+        item["missed_promotions"] = missed
+    return data
 
 
 def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None) -> dict:
