@@ -720,12 +720,33 @@ function frameQuality(video) {
   if (brightness < 55) return { ok: false, message: 'Thiếu sáng, đưa mặt ra chỗ sáng hơn' };
   if (brightness > 225) return { ok: false, message: 'Quá sáng, tránh ngược sáng' };
   if (sharpness < 6) return { ok: false, message: 'Mặt chưa nét, đưa mặt gần camera hơn và giữ yên' };
+  // Mặt phải nằm chính giữa: vùng giữa khung phải nét và sáng hơn hẳn vùng ngoài.
+  let cBright = 0, cEdge = 0, cCount = 0, oEdge = 0, oCount = 0;
+  for (let y = 0; y < 120; y += 2) {
+    for (let x = 0; x < 160; x += 2) {
+      const i = (y * 160 + x) * 4;
+      const gray = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+      const inCenter = x >= 48 && x < 112 && y >= 24 && y < 96;
+      if (x + 2 < 160) {
+        const j = (y * 160 + x + 2) * 4;
+        const diff = Math.abs(gray - (pixels[j] + pixels[j + 1] + pixels[j + 2]) / 3);
+        if (inCenter) { cEdge += diff; } else { oEdge += diff; oCount += 1; }
+      }
+      if (inCenter) { cBright += gray; cCount += 1; }
+    }
+  }
+  const centerSharp = cEdge / Math.max(cCount, 1);
+  const outerSharp = oEdge / Math.max(oCount, 1);
+  const centerBright = cBright / Math.max(cCount, 1);
+  if (centerBright < 55 || centerBright > 225) return { ok: false, message: 'Đưa mặt vào giữa khung, tránh tối hoặc chói ở giữa' };
+  if (centerSharp < 6) return { ok: false, message: 'Đưa mặt vào chính giữa khung và giữ yên cho nét' };
+  if (centerSharp < outerSharp) return { ok: false, message: 'Mặt chưa ở giữa khung, chỉnh lại cho mặt vào vòng tròn giữa' };
   return { ok: true, message: 'Mặt đã nét, đang chụp…' };
 }
 async function showCameraEnroll() {
   openModal('Quét mặt hội viên mới', `
     <div class="full">
-      <video id="enrollVideo" autoplay playsinline muted style="width:100%;border-radius:16px;background:#0f172a"></video>
+      <div class="face-frame"><video id="enrollVideo" autoplay playsinline muted style="width:100%;border-radius:16px;background:#0f172a"></video><div class="face-guide"></div></div>
       <p id="enrollStatus">Đang mở camera… Đưa mặt vào giữa khung, đủ sáng và giữ yên để ảnh nét, sau này máy mới nhận diện đúng.</p>
       <div class="actions"><button class="secondary" type="button" onclick="skipCameraEnroll()">Nhập tay không quét</button></div>
     </div>`, async () => {});

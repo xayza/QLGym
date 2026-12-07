@@ -280,3 +280,7 @@ img, video { max-width: 100%; }
 .grid.two .card { padding: 24px; }
 .grid.two .card h3 { font-size: 19px; }
 .list-item { align-items: center; }
+
+/* Khung hướng dẫn quét mặt: mặt phải nằm trong vòng oval giữa */
+.face-frame { position: relative; }
+.face-guide { position: absolute; left: 50%; top: 50%; width: 52%; height: 72%; transform: translate(-50%, -50%); border: 3px solid #10b981; border-radius: 50%; box-shadow: 0 0 0 999px rgba(15,23,42,.45); pointer-events: none; }
