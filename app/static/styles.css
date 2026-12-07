@@ -167,8 +167,11 @@ button:active { transform: translateY(0); }
 .main { padding: 28px; }
 .topbar { position: sticky; top: 16px; z-index: 5; background: rgba(255,255,255,.82); backdrop-filter: blur(16px); border: 1px solid rgba(219,231,243,.9); border-radius: 24px; padding: 18px 20px; box-shadow: 0 16px 38px rgba(15,23,42,.08); }
 .topbar h2 { letter-spacing: -.03em; }
-.top-actions { display: flex; gap: 9px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
-.global-search { position: relative; min-width: 240px; }
+.top-actions { display: flex; gap: 9px; flex-wrap: wrap; justify-content: flex-end; align-items: center; min-width: 0; }
+.top-actions > button { flex-shrink: 0; padding: 8px 9px; }
+.top-actions #closeShopBtn { background: #dc2626; color: #fff; }
+.top-actions #closeShopBtn:hover { background: #b91c1c; }
+.global-search { position: relative; flex: 0 1 280px; min-width: 280px; }
 .global-search input { width: 100%; }
 .global-search-results { position: absolute; right: 0; top: calc(100% + 6px); width: min(360px, 90vw); background: #fff; border: 1px solid #d8e2ea; border-radius: 12px; box-shadow: 0 16px 40px rgba(16,24,40,.18); padding: 6px; z-index: 30; }
 .global-search-item { width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 6px; }
@@ -247,7 +250,9 @@ tbody tr:hover { background: #f0f9ff; }
 .report-toolbar .primary { padding: 10px 16px; }
 .report-presets, .report-exports { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .report-exports { margin-left: auto; }
-.topbar-title { display: flex; align-items: center; gap: 14px; }
+.topbar-title { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.topbar-title h2 { white-space: nowrap; }
+.topbar-title p { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-logo { background: #0f172a; border-radius: 14px; padding: 7px 12px; display: inline-flex; align-items: center; }
 .topbar-logo img { height: 36px; width: auto; display: block; }
 .topbar-logo-img { width: 150px; height: 36px; }
