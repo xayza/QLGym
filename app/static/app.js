@@ -631,9 +631,10 @@ function memberForm(member = {}) {
       <label class="full">Địa chỉ<input name="address" value="${esc(member.address || '')}" /></label>
       <label class="full">Ghi chú<textarea name="note">${esc(member.note || '')}</textarea></label>
     </div></details>
-    ${member.id ? '' : `<label>Gói tập<select name="plan_id"><option value="">Chưa chọn gói</option>${planOptions()}</select></label><label>Thu tiền ngay<input name="paid_amount" data-money inputmode="numeric" placeholder="0" /></label><label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>`}
+    ${member.id ? '' : `<label>Gói tập<select name="plan_id" onchange="togglePaidAmount(this)"><option value="">Chưa chọn gói</option>${planOptions()}</select></label><label id="paidAmountField" style="display:none">Thu tiền ngay<input name="paid_amount" data-money inputmode="numeric" placeholder="0" /></label><label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>`}
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${member.is_locked ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
 }
+function togglePaidAmount(select) { const field = select.closest('form')?.querySelector('#paidAmountField'); if (field) field.style.display = select.value ? '' : 'none'; }
 function previewAvatar(input) {
   const file = input.files?.[0];
   if (!file) return;
@@ -827,13 +828,13 @@ function promotionForm(promotion = {}) {
     <label>Áp dụng cho gói<select name="plan_id">${planOptionsWithAll(promotion.plan_id || '')}</select></label>
     <label>Từ ngày<input name="start_date" type="date" value="${esc(promotion.start_date || '')}" required /></label>
     <label>Đến ngày<input name="end_date" type="date" value="${esc(promotion.end_date || '')}" required /></label>
-    <label>Loại ưu đãi<select name="benefit_type">
+    <label>Loại ưu đãi<select name="benefit_type" onchange="togglePromotionFields(this)">
       <option value="discount_percent" ${promotion.benefit_type === 'discount_percent' ? 'selected' : ''}>Giảm theo %</option>
       <option value="discount_fixed" ${promotion.benefit_type === 'discount_fixed' ? 'selected' : ''}>Giảm tiền cố định</option>
       <option value="bonus_days" ${promotion.benefit_type === 'bonus_days' ? 'selected' : ''}>Tặng thêm ngày tập</option>
     </select></label>
-    <label>Giá trị giảm (% hoặc VNĐ)<input name="discount_value" type="number" min="0" value="${esc(promotion.discount_value || '')}" /></label>
-    <label>Số ngày tặng thêm<input name="bonus_days" type="number" min="0" value="${esc(promotion.bonus_days || '')}" /></label>
+    <label id="promoDiscountField"><span id="promoDiscountLabel">Giá trị giảm</span><input name="discount_value" type="number" min="0" value="${esc(promotion.discount_value || '')}" /></label>
+    <label id="promoBonusField">Số ngày tặng thêm<input name="bonus_days" type="number" min="0" value="${esc(promotion.bonus_days || '')}" /></label>
     <label>Áp dụng cho<select name="applies_to">
       <option value="all" ${promotion.applies_to === 'all' ? 'selected' : ''}>Mọi đăng ký</option>
       <option value="new_member" ${promotion.applies_to === 'new_member' ? 'selected' : ''}>Chỉ thành viên mới đăng ký lần đầu</option>
@@ -842,9 +843,19 @@ function promotionForm(promotion = {}) {
     <p class="device-info full">Khuyến mại tính theo ngày đăng ký: đăng ký trong thời gian khuyến mại thì được hưởng, kể cả ngày bắt đầu tập nằm sau đợt khuyến mại.</p>
     <label class="checkbox full"><input name="is_active" type="checkbox" ${promotion.is_active === 0 ? '' : 'checked'} /> Bật chương trình</label>`;
 }
-function normalizePromotion(data) { data.plan_id = data.plan_id === '' ? null : Number(data.plan_id); data.discount_value = Number(data.discount_value || 0); data.bonus_days = Number(data.bonus_days || 0); return data; }
-function newPromotion() { openModal('Thêm khuyến mại', promotionForm(), (data) => api('/api/promotions', { method: 'POST', body: JSON.stringify(normalizePromotion(data)) })); }
-function editPromotion(id) { const p = state.promotions.find((x) => x.id === id); openModal('Sửa khuyến mại', promotionForm(p), (data) => api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(normalizePromotion(data)) })); }
+function togglePromotionFields(select) {
+  const form = select.closest('form');
+  const isBonus = select.value === 'bonus_days';
+  const discountField = form.querySelector('#promoDiscountField');
+  const bonusField = form.querySelector('#promoBonusField');
+  if (discountField) discountField.style.display = isBonus ? 'none' : '';
+  if (bonusField) bonusField.style.display = isBonus ? '' : 'none';
+  const label = form.querySelector('#promoDiscountLabel');
+  if (label) label.textContent = select.value === 'discount_percent' ? 'Giá trị giảm (%)' : 'Giá trị giảm (VNĐ)';
+}
+function normalizePromotion(data) { data.plan_id = data.plan_id === '' ? null : Number(data.plan_id); data.discount_value = Number(data.discount_value || 0); data.bonus_days = Number(data.bonus_days || 0); if (data.benefit_type === 'bonus_days') data.discount_value = 0; else data.bonus_days = 0; return data; }
+function newPromotion() { openModal('Thêm khuyến mại', promotionForm(), (data) => api('/api/promotions', { method: 'POST', body: JSON.stringify(normalizePromotion(data)) })); togglePromotionFields(document.querySelector('#modalForm select[name="benefit_type"]')); }
+function editPromotion(id) { const p = state.promotions.find((x) => x.id === id); openModal('Sửa khuyến mại', promotionForm(p), (data) => api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(normalizePromotion(data)) })); togglePromotionFields(document.querySelector('#modalForm select[name="benefit_type"]')); }
 async function deletePromotion(id) { if (!confirm('Xóa chương trình khuyến mại này?')) return; await api(`/api/promotions/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 
 function localDateText(d) {
