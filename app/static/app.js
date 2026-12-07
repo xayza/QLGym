@@ -219,7 +219,7 @@ function renderPayments() {
 }
 
 function renderCheckins() {
-  const todayText = new Date().toISOString().slice(0, 10);
+  const todayText = localDateText(new Date());
   const checkins = state.checkins.filter((c) => {
     if (state.checkinFilter === 'today') return String(c.checkin_at).slice(0, 10) === todayText;
     if (state.checkinFilter === 'inside') return !c.checkout_at;
@@ -847,11 +847,15 @@ function newPromotion() { openModal('Thêm khuyến mại', promotionForm(), (da
 function editPromotion(id) { const p = state.promotions.find((x) => x.id === id); openModal('Sửa khuyến mại', promotionForm(p), (data) => api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(normalizePromotion(data)) })); }
 async function deletePromotion(id) { if (!confirm('Xóa chương trình khuyến mại này?')) return; await api(`/api/promotions/${id}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa'); }
 
+function localDateText(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 function subscriptionEndDate(startText, months, bonusDays = 0) {
   const start = startText ? new Date(`${startText}T00:00:00`) : new Date();
   const end = new Date(start.getFullYear(), start.getMonth() + Number(months), start.getDate());
   end.setDate(end.getDate() - 1 + Number(bonusDays || 0));
-  return end.toISOString().slice(0, 10);
+  return localDateText(end);
 }
 function updateSubscriptionPreview(refreshPromotions = false) {
   const form = $('#modalForm');
@@ -869,15 +873,15 @@ function updateSubscriptionPreview(refreshPromotions = false) {
   preview.innerHTML = `Giá gói ${money(plan.price_vnd)}${promotion ? ` · ${esc(promotion.name)}: ${esc(promotionBenefit(promotion))}` : ''} · <strong>Phải thu ${money(total)}</strong> · Hết hạn ${subscriptionEndDate(form.elements.start_date.value, plan.duration_months, bonus)}${memberIsNew(memberId) ? ' · Thành viên mới' : ' · Đã từng đăng ký'}`;
 }
 function newSubscription(memberId = '', planId = '', promotionId = '') {
-  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true)">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true)">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${new Date().toISOString().slice(0, 10)}" onchange="updateSubscriptionPreview()" /></label><label>Khuyến mại (tự chọn ưu đãi tốt nhất theo ngày đăng ký hôm nay)<select name="promotion_id" onchange="updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label><p id="subscriptionPreview" class="device-info full"></p>`, async (data) => {
+  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true)">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true)">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${localDateText(new Date())}" onchange="updateSubscriptionPreview()" /></label><label>Khuyến mại (tự chọn ưu đãi tốt nhất theo ngày đăng ký hôm nay)<select name="promotion_id" onchange="updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label><p id="subscriptionPreview" class="device-info full"></p>`, async (data) => {
     const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) });
     setTimeout(() => openMemberDetail(created.member_id), 350);
     return created;
   });
-  updateSubscriptionPreview();
+  updateSubscriptionPreview(true);
 }
 function renewSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id">${planOptions(s.plan_id)}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions('', s.member_id, s.plan_id)}</select></label>`, async (data) => { const created = await api(`/api/subscriptions/${id}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s.member_id), 350); return created; }); }
-function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Đổi gói', `<label>Gói mới<select name="plan_id">${planOptions()}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions('', s?.member_id, s?.plan_id)}</select></label><p class="device-info full">Giá trị phần chưa dùng của gói cũ sẽ được trừ vào hóa đơn gói mới.</p>`, async (data) => { const created = await api(`/api/subscriptions/${id}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s?.member_id), 350); return created; }); }
+function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id === id); openModal('Đổi gói', `<label>Gói mới<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions('', ${s?.member_id || 0}, this.value)">${planOptions()}</select></label><label>Khuyến mại<select name="promotion_id">${promotionOptions('', s?.member_id, s?.plan_id)}</select></label><p class="device-info full">Giá trị phần chưa dùng của gói cũ sẽ được trừ vào hóa đơn gói mới.</p>`, async (data) => { const created = await api(`/api/subscriptions/${id}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); setTimeout(() => openMemberDetail(created.member_id || s?.member_id), 350); return created; }); }
 
 function newPayment(invoiceId = '') {
   const invoice = state.invoices.find((item) => item.id === Number(invoiceId));
@@ -1210,7 +1214,7 @@ $('#newUserBtn').addEventListener('click', newUser);
 function setReportRange(kind) {
   const form = $('#reportForm');
   const now = new Date();
-  const iso = (d) => d.toISOString().slice(0, 10);
+  const iso = (d) => localDateText(d);
   if (kind === 'today') { form.elements.from.value = iso(now); form.elements.to.value = iso(now); }
   if (kind === 'month') { form.elements.from.value = iso(new Date(now.getFullYear(), now.getMonth(), 1)); form.elements.to.value = iso(now); }
   if (kind === 'year') { form.elements.from.value = iso(new Date(now.getFullYear(), 0, 1)); form.elements.to.value = iso(now); }
