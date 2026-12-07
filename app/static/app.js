@@ -150,7 +150,6 @@ async function renderDashboard() {
   ];
   $('#statGrid').innerHTML = stats.map(([label, value, action]) => `<article class="stat clickable" onclick="${action}"><span>${label}</span><strong>${value}</strong></article>`).join('');
   $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, `${item.plan_name} · ${item.reminder_tier}`)}<div class="actions"><span>Hết hạn ${esc(item.end_date)}${item.bonus_days_applied ? ` (đã gồm +${item.bonus_days_applied} ngày KM)` : ''}</span><button class="secondary small-btn" onclick="openMemberDetail(${item.member_id})">Hồ sơ</button><button class="primary small-btn" onclick="renewSubscription(${item.id})">Gia hạn</button></div></div>`).join('') : '<p>Không có gói sắp hết hạn trong 30 ngày.</p>';
-  renderActionList();
 }
 
 function renderActionList() {
