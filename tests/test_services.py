@@ -968,7 +968,9 @@ class ServiceTest(unittest.TestCase):
                                                       "end_date": "2999-01-01", "benefit_type": "bonus_days",
                                                       "bonus_days": 7, "applies_to": "new_member"})
         member = services.create_member(self.conn, {"full_name": "KM Test", "phone": "0900000802"})
-        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": promo["id"]})
+        start = (services.today() - services.timedelta(days=25)).isoformat()
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"],
+                                                 "promotion_id": promo["id"], "start_date": start})
         notes = services.get_notifications(self.conn)
         expiring = [n for n in notes if n["kind"] == "expiring"]
         self.assertTrue(any("khuyến mại" in n["detail"] for n in expiring))
