@@ -962,6 +962,21 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("expiring", kinds)
         self.assertIn("debt", kinds)
 
+    def test_notifications_mention_promotion_bonus_days(self) -> None:
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 300000, "duration_months": 1})
+        promo = services.create_promotion(self.conn, {"name": "Tặng 7 ngày", "start_date": "2020-01-01",
+                                                      "end_date": "2999-01-01", "benefit_type": "bonus_days",
+                                                      "bonus_days": 7, "applies_to": "new_member"})
+        member = services.create_member(self.conn, {"full_name": "KM Test", "phone": "0900000802"})
+        services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": promo["id"]})
+        notes = services.get_notifications(self.conn)
+        expiring = [n for n in notes if n["kind"] == "expiring"]
+        self.assertTrue(any("khuyến mại" in n["detail"] for n in expiring))
+        detail = services.member_detail(self.conn, member["id"])
+        sub = detail["subscriptions"][0]
+        self.assertEqual(sub["promotion_name"], "Tặng 7 ngày")
+        self.assertEqual(sub["bonus_days_applied"], 7)
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

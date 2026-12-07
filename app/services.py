@@ -838,8 +838,9 @@ def active_subscription(conn: sqlite3.Connection, member_id: int, on: date | Non
     day = (on or today()).isoformat()
     row = conn.execute(
         """
-        SELECT s.*, p.name AS plan_name, p.price_vnd AS plan_price_vnd
+        SELECT s.*, p.name AS plan_name, p.price_vnd AS plan_price_vnd, pr.name AS promotion_name
         FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN promotions pr ON pr.id = s.promotion_id
         WHERE s.member_id = ? AND s.status = 'active' AND s.start_date <= ? AND s.end_date >= ?
           AND (s.frozen_until IS NULL OR s.frozen_until < ?)
           AND (s.sessions_total IS NULL OR s.sessions_used < s.sessions_total)
@@ -2269,9 +2270,24 @@ def get_notifications(conn: sqlite3.Connection) -> list[dict]:
     data = dashboard(conn)
     items: list[dict] = []
     for item in data.get("expiring_soon", []):
+        bonus = int(item.get("bonus_days_applied") or 0)
+        detail = f"{item['plan_name']} · hết hạn {item['end_date']}"
+        if bonus:
+            detail += f" · gồm +{bonus} ngày khuyến mại"
         items.append({"kind": "expiring", "title": f"{item['member_name']} sắp hết hạn",
-                      "detail": f"{item['plan_name']} · hết hạn {item['end_date']}",
-                      "member_id": item["member_id"], "page": "members"})
+                      "detail": detail, "member_id": item["member_id"], "page": "members"})
+    for member in list_members(conn):
+        sub = member.get("active_subscription") or {}
+        total = sub.get("sessions_total")
+        if total is not None:
+            left = max(int(total) - int(sub.get("sessions_used") or 0), 0)
+            if 0 < left <= 2:
+                bonus = int(sub.get("bonus_days_applied") or 0)
+                detail = f"Còn {left}/{total} buổi tập"
+                if bonus:
+                    detail += f" · gói có +{bonus} ngày khuyến mại"
+                items.append({"kind": "sessions", "title": f"{member['full_name']} sắp hết buổi tập",
+                              "detail": detail, "member_id": member["id"], "page": "members"})
     for member in list_members(conn):
         if int(member.get("debt_vnd") or 0) > 0:
             items.append({"kind": "debt", "title": f"{member['full_name']} còn nợ {int(member['debt_vnd']):,}đ".replace(",", "."),

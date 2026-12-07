@@ -182,7 +182,7 @@ function renderMembers() {
     <tr>
       <td>${memberCellButton(m.full_name, m.code, m.avatar_path, `Mặt: ${m.face_code || m.code} · ${m.face_status || 'Chờ quét mặt'}`, m.id)}</td>
       <td>${esc(m.phone)}<br><small>${esc(m.email || '')}</small></td>
-      <td>${m.active_subscription ? esc(m.active_subscription.plan_name) : 'Chưa có gói'}</td>
+      <td>${m.active_subscription ? esc(m.active_subscription.plan_name) : 'Chưa có gói'}${m.active_subscription?.promotion_name ? `<br><small>🎁 ${esc(m.active_subscription.promotion_name)}${m.active_subscription.bonus_days_applied ? ` (+${m.active_subscription.bonus_days_applied} ngày)` : ''}</small>` : ''}</td>
       <td>${esc(memberRemaining(m))}</td>
       <td>${esc(m.active_subscription?.start_date || '')}</td>
       <td>${esc(m.active_subscription?.end_date || '')}${m.active_subscription?.bonus_days_applied ? `<br><small>đã gồm +${m.active_subscription.bonus_days_applied} ngày KM</small>` : ''}</td>
