@@ -141,28 +141,15 @@ async function loadAll() {
 async function renderDashboard() {
   const data = await api('/api/dashboard');
   const stats = [
-    ['Tổng hội viên', data.total_members, "setMemberFilter('all')"],
     ['Đang tập', data.active_members, "setMemberFilter('active')"],
-    ['Hết hạn', data.expired_members, "setMemberFilter('expired')"],
-    ['Check-in hôm nay', data.checkins_today, "setCheckinFilter('today')"],
     ['Đang trong phòng', data.inside_now, "setCheckinFilter('inside')"],
-    ['Lịch PT hôm nay', data.pt_sessions_today, "showPage('pt')"],
-    ['Đang bảo lưu', data.frozen_members, "setMemberFilter('frozen')"],
+    ['Vào hôm nay', data.checkins_today, "setCheckinFilter('today')"],
+    ['Sắp hết hạn', data.expiring_soon.length, ""],
     ['Doanh thu hôm nay', money(data.revenue_today_vnd), "showPage('payments')"],
     ['Doanh thu tháng', money(data.revenue_month_vnd), "showPage('payments')"],
-    ['Hội viên mới tháng này', data.new_members_month, "setMemberFilter('all')"],
-    ['Tạm khóa', data.locked_members, "setMemberFilter('locked')"],
   ];
   $('#statGrid').innerHTML = stats.map(([label, value, action]) => `<article class="stat clickable" onclick="${action}"><span>${label}</span><strong>${value}</strong></article>`).join('');
   $('#expiringList').innerHTML = data.expiring_soon.length ? data.expiring_soon.map((item) => `<div class="list-item">${memberCell(item.member_name, item.member_code, item.member_avatar, `${item.plan_name} · ${item.reminder_tier}`)}<div class="actions"><span>Hết hạn ${esc(item.end_date)}${item.bonus_days_applied ? ` (đã gồm +${item.bonus_days_applied} ngày KM)` : ''}</span><button class="secondary small-btn" onclick="openMemberDetail(${item.member_id})">Hồ sơ</button><button class="primary small-btn" onclick="renewSubscription(${item.id})">Gia hạn</button></div></div>`).join('') : '<p>Không có gói sắp hết hạn trong 30 ngày.</p>';
-  $('#popularPlans').innerHTML = data.popular_plans.length ? data.popular_plans.map((item) => `<div class="list-item"><strong>${esc(item.name)}</strong><div class="actions"><span>${item.total} lượt đăng ký</span><button class="secondary small-btn" onclick="newSubscription('', ${item.id})">Đăng ký</button></div></div>`).join('') : '<p>Chưa có gói tập.</p>';
-  $('#activePromotions').innerHTML = data.active_promotions.length ? data.active_promotions.map((item) => `<div class="list-item"><div><strong>${esc(item.name)}</strong><br><small>${esc(item.start_date)} → ${esc(item.end_date)}</small></div><div class="actions"><span>${esc(promotionBenefit(item))}</span><button class="secondary small-btn" onclick="newSubscription('', '', ${item.id})">Đăng ký</button></div></div>`).join('') : '<p>Không có khuyến mại đang chạy.</p>';
-  const trialItems = (data.trials || []).map((item) => `<div class="list-item">${memberCell(item.full_name, item.code, item.avatar_path, item.days_left >= 0 ? `Tập thử đến ${item.trial_until}` : `Hết tập thử ${item.trial_until}`)}<button class="primary small-btn" onclick="newSubscription(${item.id})">Đăng ký gói</button></div>`);
-  const birthdayItems = (data.birthdays || []).map((item) => `<div class="list-item">${memberCell(item.full_name, item.code, item.avatar_path, item.in_days === 0 ? 'Sinh nhật hôm nay' : `Sinh nhật sau ${item.in_days} ngày`)}<button class="secondary small-btn" onclick="openMemberDetail(${item.id})">Hồ sơ</button></div>`);
-  $('#trialBirthdayList').innerHTML = [...trialItems, ...birthdayItems].join('') || '<p>Không có khách tập thử hay sinh nhật sắp tới.</p>';
-  const classItems = (data.classes_today || []).map((item) => `<div class="list-item"><div><strong>${esc(item.title)}</strong><br><small>${esc(String(item.starts_at).slice(11, 16))} · ${item.booked_count}/${item.capacity} chỗ</small></div><button class="secondary small-btn" onclick="showPage('classes')">Đặt chỗ</button></div>`);
-  const stockItems = (data.low_stock_products || []).map((item) => `<div class="list-item"><div><strong>${esc(item.name)}</strong><br><small>Sắp hết hàng</small></div><span>Còn ${item.stock}</span></div>`);
-  $('#classStockList').innerHTML = [...classItems, ...stockItems].join('') || '<p>Không có lớp hôm nay, tồn kho ổn.</p>';
   renderActionList();
 }
 
