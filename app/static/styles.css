@@ -265,3 +265,18 @@ html, body { overflow-x: hidden; }
 input, select, textarea { min-width: 0; max-width: 100%; }
 img, video { max-width: 100%; }
 @media (max-width: 900px) { .app-shell { grid-template-columns: 1fr; } .sidebar { position: static; height: auto; } }
+/* Dashboard đẹp hơn: thẻ số có viền màu, số lớn, nút thao tác bo tròn */
+.stat-grid { gap: 18px; margin-bottom: 20px; }
+.stat { padding: 22px; border-top: 4px solid var(--primary); }
+.stat:nth-child(2) { border-top-color: #10b981; }
+.stat:nth-child(3) { border-top-color: #f59e0b; }
+.stat:nth-child(4) { border-top-color: #ef4444; }
+.stat:nth-child(5) { border-top-color: #2563eb; }
+.stat:nth-child(6) { border-top-color: #8b5cf6; }
+.stat span { color: var(--muted); font-size: 14px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+.stat strong { display: block; font-size: 34px; margin-top: 10px; letter-spacing: -.02em; }
+.quick-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+.quick-actions button { border-radius: 999px; padding: 11px 18px; box-shadow: 0 6px 16px rgba(37,99,235,.18); }
+.grid.two .card { padding: 24px; }
+.grid.two .card h3 { font-size: 19px; }
+.list-item { align-items: center; }
