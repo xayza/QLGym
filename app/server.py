@@ -137,6 +137,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             payload = self.read_json() if method in {"POST", "PUT"} else {}
+            if path == "/api/webhooks/sepay" and method == "POST":
+                with init_db() as conn:
+                    result = services.apply_sepay_webhook(conn, payload, self.headers.get("X-Webhook-Token"))
+                self.send_json(result)
+                return
             if path == "/api/logout" and method == "POST":
                 TOKENS.pop(self.headers.get("Authorization", "").removeprefix("Bearer ").strip(), None)
                 self.send_json({"ok": True})
@@ -262,6 +267,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 return
             elif path == "/api/settings/dahahi":
                 result = services.get_dahahi_settings(conn)
+            elif path == "/api/settings/vietqr":
+                result = services.get_vietqr_settings(conn)
             elif path == "/api/device-info":
                 port = self.server.server_address[1]
                 result = {
@@ -390,6 +397,14 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.face_scan(conn, payload)
         if path == "/api/settings/dahahi" and method == "PUT":
             return services.update_dahahi_settings(conn, payload)
+        if path == "/api/settings/vietqr" and method == "PUT":
+            return services.update_vietqr_settings(conn, payload)
+        if path == "/api/vietqr/status" and method == "GET":
+            return services.check_sepay_payment(conn, int(query.get("invoice_id", 0)))
+        if path == "/api/vietqr" and method == "GET":
+            invoice = services.get_invoice(conn, int(query.get("invoice_id", 0)))
+            amount = int(query.get("amount", 0) or services.invoice_debt(invoice))
+            return {"url": services.vietqr_url(conn, invoice, amount), "code": invoice["code"]}
         if path == "/api/dahahi/sync" and method == "POST":
             return services.sync_dahahi(conn)
         if path == "/api/dahahi/import" and method == "POST":

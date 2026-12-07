@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 import sqlite3
 import urllib.error
 import urllib.parse
@@ -922,13 +923,14 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
             (member_id, plan_id, promotion["id"] if promotion else None, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id, bonus_days),
         )
         subscription_id = int(cur.lastrowid)
-        conn.execute(
+        inv_cur = conn.execute(
             """
             INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, status, note, due_date)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (member_id, subscription_id, promotion["id"] if promotion else None, price, discount, invoice_status, "; ".join(notes), (today() + timedelta(days=7)).isoformat()),
         )
+        conn.execute("UPDATE invoices SET code = ? WHERE id = ?", (f"HD{int(inv_cur.lastrowid):06d}", int(inv_cur.lastrowid)))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -999,6 +1001,15 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     except Exception:
         conn.rollback()
         raise
+
+
+def get_invoice(conn: sqlite3.Connection, invoice_id: int) -> dict:
+    row = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy hóa đơn")
+    data = dict(row)
+    data["code"] = data.get("code") or f"HD{invoice_id:06d}"
+    return data
 
 
 def invoice_debt(invoice: dict) -> int:
@@ -1432,6 +1443,112 @@ def set_setting(conn: sqlite3.Connection, key: str, value: object) -> None:
         """,
         (key, "" if value is None else str(value)),
     )
+
+
+VIETQR_SETTING_KEYS = {
+    "bank": "vietqr_bank",
+    "account": "vietqr_account",
+    "account_name": "vietqr_account_name",
+    "sepay_token": "vietqr_sepay_token",
+}
+
+
+def get_vietqr_settings(conn: sqlite3.Connection) -> dict:
+    settings = {name: get_setting(conn, key) for name, key in VIETQR_SETTING_KEYS.items()}
+    settings["sepay_set"] = bool(settings["sepay_token"])
+    settings["sepay_token"] = ""
+    return settings
+
+
+def update_vietqr_settings(conn: sqlite3.Connection, payload: dict) -> dict:
+    current = get_vietqr_settings(conn)
+    bank = str(payload.get("bank", current["bank"])).strip()
+    account = str(payload.get("account", current["account"])).strip()
+    account_name = str(payload.get("account_name", current["account_name"])).strip()
+    if account and not account.isdigit():
+        raise GymError("Số tài khoản VietQR chỉ gồm chữ số")
+    set_setting(conn, "vietqr_bank", bank)
+    set_setting(conn, "vietqr_account", account)
+    set_setting(conn, "vietqr_account_name", account_name)
+    if payload.get("sepay_token"):
+        set_setting(conn, "vietqr_sepay_token", str(payload["sepay_token"]).strip())
+    conn.commit()
+    return get_vietqr_settings(conn)
+
+
+def vietqr_url(conn: sqlite3.Connection, invoice: dict, amount: int) -> str | None:
+    settings = get_vietqr_settings(conn)
+    if not settings["bank"] or not settings["account"] or amount <= 0:
+        return None
+    from urllib.parse import quote
+    code = invoice.get("code") or f"HD{int(invoice['id']):06d}"
+    return (
+        f"https://img.vietqr.io/image/{settings['bank']}-{settings['account']}-compact2.png"
+        f"?amount={amount}&addInfo={quote(code)}&accountName={quote(settings['account_name'])}"
+    )
+
+
+def check_sepay_payment(conn: sqlite3.Connection, invoice_id: int) -> dict:
+    """Hỏi SePay xem đã có tiền chuyển khoản với nội dung mã hóa đơn chưa; có thì ghi nhận luôn."""
+    token = get_setting(conn, "vietqr_sepay_token")
+    if not token:
+        raise GymError("Chưa cấu hình mã SePay, vào trang Thanh toán để nhập")
+    invoice = get_invoice(conn, invoice_id)
+    debt = invoice_debt(invoice)
+    if debt <= 0:
+        return {"paid": True, "amount": 0, "invoice": invoice["code"]}
+    url = (
+        "https://userapi.sepay.vn/v2/transactions?transfer_type=in&per_page=20&transaction_content="
+        + urllib.parse.quote(invoice["code"])
+    )
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise GymError(f"Không hỏi được SePay (mã {exc.code}), kiểm tra lại mã SePay")
+    except urllib.error.URLError:
+        raise GymError("Không kết nối được SePay, kiểm tra mạng")
+    items = data.get("data") or data.get("transactions") or []
+    for item in items:
+        amount = int(item.get("amount_in") or item.get("transferAmount") or 0)
+        content = str(item.get("transaction_content") or item.get("content") or "")
+        if invoice["code"] in content.upper() and amount > 0:
+            pay = min(amount, debt)
+            ref = str(item.get("reference_number") or item.get("id") or "")
+            note = f"SePay #{ref}" if ref else "SePay"
+            existing = conn.execute("SELECT id FROM payments WHERE note = ? AND invoice_id = ?", (note, invoice_id)).fetchone()
+            if existing:
+                return {"paid": True, "amount": pay, "invoice": invoice["code"], "duplicate": True}
+            record_payment(conn, {"invoice_id": invoice_id, "amount_vnd": pay, "method": "transfer", "note": note})
+            return {"paid": True, "amount": pay, "invoice": invoice["code"]}
+    return {"paid": False, "invoice": invoice["code"]}
+
+
+def apply_sepay_webhook(conn: sqlite3.Connection, payload: dict, token: str | None) -> dict:
+    stored = get_setting(conn, "vietqr_sepay_token")
+    if stored and token != stored:
+        raise GymError("Webhook không đúng mã xác thực")
+    content = str(payload.get("content") or payload.get("description") or "")
+    amount = int(payload.get("transferAmount") or payload.get("amount") or 0)
+    ref = str(payload.get("id") or payload.get("referenceCode") or "")
+    match = re.search(r"HD\d{6}", content.upper())
+    if not match or amount <= 0:
+        return {"ok": False, "reason": "Không khớp mã hóa đơn"}
+    code = match.group(0)
+    invoice = conn.execute("SELECT * FROM invoices WHERE code = ?", (code,)).fetchone()
+    if invoice is None:
+        return {"ok": False, "reason": "Không tìm thấy hóa đơn"}
+    note = f"SePay #{ref}" if ref else "SePay"
+    existing = conn.execute("SELECT id FROM payments WHERE note = ? AND invoice_id = ?", (note, invoice["id"])).fetchone()
+    if existing:
+        return {"ok": True, "duplicate": True}
+    debt = invoice_debt(dict(invoice))
+    pay = min(amount, debt)
+    if pay <= 0:
+        return {"ok": False, "reason": "Hóa đơn đã thanh toán đủ"}
+    record_payment(conn, {"invoice_id": invoice["id"], "amount_vnd": pay, "method": "transfer", "note": note})
+    return {"ok": True, "invoice": code, "amount": pay}
 
 
 DAHAHI_SETTING_KEYS = {

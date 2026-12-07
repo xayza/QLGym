@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -928,6 +929,29 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(services.GymError):
             services.update_product(self.conn, product["id"], {"price_vnd": 0})
         self.assertEqual(services.list_products(self.conn)[0]["stock"], 5)
+
+    def test_vietqr_url_and_sepay_check(self) -> None:
+        from unittest.mock import patch
+        import io
+        plan = services.create_plan(self.conn, {"name": "1 tháng", "price_vnd": 500000, "duration_months": 1})
+        member = services.create_member(self.conn, {"full_name": "VietQR", "phone": "0900000701"})
+        sub = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        invoice = services.list_invoices(self.conn, member["id"])[0]
+        self.assertTrue(invoice["code"].startswith("HD"))
+        services.update_vietqr_settings(self.conn, {"bank": "MB", "account": "123456789", "account_name": "CLUB GYM BAC CUONG", "sepay_token": "test-token"})
+        url = services.vietqr_url(self.conn, invoice, 500000)
+        self.assertIn("img.vietqr.io/image/MB-123456789", url)
+        self.assertIn(invoice["code"], url)
+        # SePay trả về giao dịch đúng mã và đủ tiền thì ghi nhận thanh toán.
+        fake = {"data": [{"amount_in": 500000, "transaction_content": f"Thanh toan {invoice['code']}", "reference_number": "REF1"}]}
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps(fake).encode()
+        with patch("app.services.urllib.request.urlopen", return_value=FakeResp()):
+            result = services.check_sepay_payment(self.conn, invoice["id"])
+        self.assertTrue(result["paid"])
+        self.assertEqual(services.list_invoices(self.conn, member["id"])[0]["status"], "paid")
 
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})

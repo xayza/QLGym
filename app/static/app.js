@@ -113,7 +113,7 @@ function memberRemaining(member) {
 async function loadAll() {
   const isTrainer = state.user?.role === 'trainer';
   const isAdmin = state.user?.role === 'admin';
-  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales] = await Promise.all([
+  const [members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales] = await Promise.all([
     api(`/api/members?q=${encodeURIComponent($('#memberSearch')?.value || '')}`),
     api('/api/plans'),
     api('/api/promotions'),
@@ -123,6 +123,7 @@ async function loadAll() {
     api(`/api/checkins?q=${encodeURIComponent($('#checkinSearch')?.value || '')}`),
     api('/api/face-events'),
     api('/api/device-info'),
+    api('/api/settings/vietqr').catch(() => ({})),
     api('/api/settings/dahahi'),
     api('/api/trainers'),
     api('/api/pt-sessions'),
@@ -132,7 +133,7 @@ async function loadAll() {
     isTrainer ? Promise.resolve([]) : api('/api/products'),
     isTrainer ? Promise.resolve([]) : api('/api/sales'),
   ]);
-  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales });
+  Object.assign(state, { members, plans, promotions, subscriptions, invoices, payments, checkins, faceEvents, deviceInfo, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales });
   if (!isTrainer) state.report = await api('/api/reports').catch(() => state.report);
   if (state.lastFaceEventId === null) state.lastFaceEventId = faceEvents[0]?.id || 0;
   renderAll();
@@ -313,9 +314,11 @@ function renderKiosk() {
       <div class="list-item unknown-face-item">
         <div><strong>Mã mặt: ${esc(event.external_member_id)}</strong><br><small>${esc(event.occurred_at)}</small></div>
         <select id="unknownMember-${event.id}">${state.members.length ? memberOptions() : '<option value="">Chưa có hội viên</option>'}</select>
-        <button class="primary small-btn" onclick="newMemberFromFace(${event.id})">Thêm hội viên</button>
-        <button class="secondary small-btn" onclick="assignFaceCode(${event.id}, '${esc(event.external_member_id)}')">Gắn hội viên</button>
-        <button class="danger small-btn" onclick="deleteFaceEvent(${event.id})">Xóa</button>
+        <div class="actions">
+          <button class="primary small-btn" onclick="newMemberFromFace(${event.id})">Thêm hội viên</button>
+          <button class="secondary small-btn" onclick="assignFaceCode(${event.id}, '${esc(event.external_member_id)}')">Gắn hội viên</button>
+          <button class="danger small-btn" onclick="deleteFaceEvent(${event.id})">Xóa</button>
+        </div>
       </div>`).join('') : '<p>Không có mặt mới cần gắn.</p>';
   }
 }
@@ -675,10 +678,12 @@ async function createMemberWithPlan(data) {
       await api(`/api/members/${member.id}`, { method: 'DELETE' }).catch(() => {});
       throw error;
     }
-    if (paidAmount > 0) {
-      await loadAll();
-      const invoice = state.invoices.find((item) => item.subscription_id === subscription.id);
-      if (invoice) await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: invoice.id, amount_vnd: paidAmount }) });
+    await loadAll();
+    const invoice = state.invoices.find((item) => item.subscription_id === subscription.id);
+    if (invoice && paidAmount > 0) {
+      await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: invoice.id, amount_vnd: paidAmount }) });
+    } else if (invoice && invoice.debt_vnd > 0) {
+      setTimeout(() => newPayment(invoice.id), 400);
     }
   }
   return member;
@@ -868,12 +873,51 @@ function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id
 
 function newPayment(invoiceId = '') {
   const invoice = state.invoices.find((item) => item.id === Number(invoiceId));
-  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản</option></select></label><label>Ghi chú<input name="note" /></label>`, async (data) => {
+  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản (quét QR)</option></select></label><div id="vietqrBox"></div><label>Ghi chú<input name="note" /></label>`, async (data) => {
     const payment = await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) });
     const paidInvoice = state.invoices.find((item) => item.id === Number(data.invoice_id));
     if (paidInvoice) setTimeout(() => openMemberDetail(paidInvoice.member_id), 350);
     return payment;
   });
+}
+async function toggleVietqr(select) {
+  const box = $('#vietqrBox');
+  if (!box) return;
+  if (select.value !== 'transfer') { box.innerHTML = ''; return; }
+  const form = select.closest('form');
+  const invoiceId = Number(form?.invoice_id?.value || 0);
+  const amount = Number(String(form?.amount_vnd?.value || '0').replace(/\D/g, '')) || 0;
+  if (!invoiceId || !amount) { box.innerHTML = '<p>Chọn hóa đơn và nhập số tiền để hiện mã QR.</p>'; return; }
+  box.innerHTML = '<p>Đang tạo mã QR…</p>';
+  try {
+    const qr = await api(`/api/vietqr?invoice_id=${invoiceId}&amount=${amount}`);
+    if (!qr.url) { box.innerHTML = '<p>Chưa nhập tài khoản VietQR. Vào trang Thanh toán để nhập ngân hàng và số tài khoản.</p>'; return; }
+    box.innerHTML = `<div style="text-align:center"><img src="${qr.url}" alt="Mã QR chuyển khoản" style="width:220px;border-radius:16px"><p>Khách quét mã này, nội dung <strong>${esc(qr.code)}</strong>. Đang chờ tiền về…</p><p id="vietqrStatus"></p></div>`;
+    const timer = setInterval(async () => {
+      try {
+        const status = await api(`/api/vietqr/status?invoice_id=${invoiceId}`);
+        if (status.paid) {
+          clearInterval(timer);
+          $('#vietqrStatus').textContent = `Đã nhận ${status.amount.toLocaleString('vi-VN')}đ — thanh toán thành công!`;
+          toast('Đã nhận tiền, hóa đơn đã thanh toán');
+          await loadAll();
+          closeModal();
+        }
+      } catch { /* chưa có tiền thì chờ tiếp */ }
+    }, 5000);
+    box.dataset.timer = timer;
+  } catch { box.innerHTML = '<p>Không tạo được mã QR, thử lại sau.</p>'; }
+}
+async function saveVietqr() {
+  const payload = { bank: $('#vietqrBank').value.trim(), account: $('#vietqrAccount').value.trim(), account_name: $('#vietqrName').value.trim(), sepay_token: $('#vietqrSepay').value.trim() };
+  state.vietqr = await api('/api/settings/vietqr', { method: 'PUT', body: JSON.stringify(payload) });
+  toast('Đã lưu thông tin VietQR');
+}
+function fillVietqrForm() {
+  const v = state.vietqr || {};
+  if ($('#vietqrBank')) $('#vietqrBank').value = v.bank || '';
+  if ($('#vietqrAccount')) $('#vietqrAccount').value = v.account || '';
+  if ($('#vietqrName')) $('#vietqrName').value = v.account_name || '';
 }
 function newCheckin(memberId = '') {
   openModal('Check-in', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Nguồn<select name="source"><option value="manual">Thủ công</option><option value="face">Quét mặt</option></select></label>`, async (data) => {

@@ -321,6 +321,8 @@ def migrate(conn: sqlite3.Connection) -> None:
             """
         )
     _add_column_if_missing(conn, "invoices", "due_date", "TEXT")
+    _add_column_if_missing(conn, "invoices", "code", "TEXT")
+    conn.execute("UPDATE invoices SET code = 'HD' || printf('%06d', id) WHERE code IS NULL OR code = ''")
     _add_column_if_missing(conn, "members", "trial_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
     _add_column_if_missing(conn, "promotions", "usage_limit", "INTEGER")

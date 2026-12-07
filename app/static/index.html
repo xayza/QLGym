@@ -119,6 +119,17 @@
 
       <section id="paymentsPage" class="page hidden">
         <div class="toolbar"><span></span><button id="newPaymentBtn" class="primary">+ Thu tiền</button></div>
+        <article class="card" style="margin-bottom:16px">
+          <h3>VietQR — nhận tiền tự động qua SePay</h3>
+          <p style="color:var(--muted);margin:0 0 12px">Nhập ngân hàng và số tài khoản để app hiện mã QR cho khách quét. Nhập mã SePay (my.sepay.vn → Cài đặt → API) để app tự kiểm tra tiền về và hiện Đã thanh toán.</p>
+          <div class="form-grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+            <label>Ngân hàng (mã, vd MB, VCB)<input id="vietqrBank" placeholder="MB" /></label>
+            <label>Số tài khoản<input id="vietqrAccount" inputmode="numeric" /></label>
+            <label>Tên tài khoản<input id="vietqrName" /></label>
+            <label>Mã SePay (API token)<input id="vietqrSepay" type="password" placeholder="Để trống nếu chưa có" /></label>
+          </div>
+          <div class="actions" style="margin-top:12px"><button class="primary small-btn" onclick="saveVietqr()">Lưu VietQR</button></div>
+        </article>
         <div class="grid two">
           <article class="card table-card"><h3>Hóa đơn / công nợ</h3><table id="invoicesTable"></table></article>
           <article class="card table-card"><h3>Lịch sử thanh toán</h3><table id="paymentsTable"></table></article>
