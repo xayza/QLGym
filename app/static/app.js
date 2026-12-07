@@ -28,6 +28,7 @@ const state = {
 };
 
 const $ = (selector) => document.querySelector(selector);
+let vietqrTimer = null;
 const money = (value) => `${Number(value || 0).toLocaleString('vi-VN')}đ`;
 const statusText = { active: 'Đang tập', pending: 'Sắp bắt đầu', frozen: 'Đang bảo lưu', expired: 'Hết hạn', locked: 'Tạm khóa', trial: 'Tập thử', booked: 'Đã đặt chỗ', waitlist: 'Danh sách chờ', attended: 'Đã tham gia', scheduled: 'Đã hẹn', completed: 'Đã dạy', no_show: 'Vắng mặt', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
 const pageMeta = {
@@ -575,7 +576,7 @@ function stopEnrollCamera() {
   enrollStream = null;
   if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
 }
-function closeModal() { stopEnrollCamera(); document.querySelector('.modal-card')?.classList.remove('wide'); $('#modal').classList.add('hidden'); }
+function closeModal() { if (vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; } stopEnrollCamera(); document.querySelector('.modal-card')?.classList.remove('wide'); $('#modal').classList.add('hidden'); }
 function memberOptions(selected = '') { return state.members.map((m) => `<option value="${m.id}" ${String(m.id) === String(selected) ? 'selected' : ''}>${esc(m.full_name)} (${esc(m.code)})</option>`).join(''); }
 function planOptions(selected = '') { return state.plans.filter((p) => p.is_active).map((p) => `<option value="${p.id}" ${String(p.id) === String(selected) ? 'selected' : ''}>${esc(p.name)} - ${money(p.price_vnd)}</option>`).join(''); }
 function invoiceOptions(selected = '') { return state.invoices.filter((i) => i.debt_vnd > 0).map((i) => `<option value="${i.id}" ${String(i.id) === String(selected) ? 'selected' : ''}>${esc(i.member_name)} - còn nợ ${money(i.debt_vnd)}</option>`).join(''); }
@@ -683,8 +684,12 @@ async function createMemberWithPlan(data) {
     }
     await loadAll();
     const invoice = state.invoices.find((item) => item.subscription_id === subscription.id);
-    if (invoice && paidAmount > 0) {
-      await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: invoice.id, amount_vnd: paidAmount }) });
+    // Thu ngay tối đa bằng công nợ còn lại: gói được giảm giá (khuyến mại) thì
+    // số nhập tay có thể vượt công nợ, thu vượt sẽ lỗi trong khi hội viên và
+    // gói đã tạo xong — chỉ thu đúng phần còn nợ.
+    const payable = invoice ? Math.min(paidAmount, invoice.debt_vnd) : 0;
+    if (invoice && payable > 0) {
+      await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: invoice.id, amount_vnd: payable }) });
     } else if (invoice && invoice.debt_vnd > 0) {
       setTimeout(() => newPayment(invoice.id), 400);
     }
@@ -865,7 +870,13 @@ function localDateText(d) {
 }
 function subscriptionEndDate(startText, months, bonusDays = 0) {
   const start = startText ? new Date(`${startText}T00:00:00`) : new Date();
-  const end = new Date(start.getFullYear(), start.getMonth() + Number(months), start.getDate());
+  // Cộng tháng rồi trừ 1 ngày, giống hệt cách tính của máy chủ: ngày 31/01
+  // gói 1 tháng hết 28/02 (không tràn sang 03/03 như Date mặc định).
+  const targetMonth = start.getMonth() + Number(months);
+  const targetYear = start.getFullYear() + Math.floor(targetMonth / 12);
+  const month = ((targetMonth % 12) + 12) % 12;
+  const lastDay = new Date(targetYear, month + 1, 0).getDate();
+  const end = new Date(targetYear, month, Math.min(start.getDate(), lastDay));
   end.setDate(end.getDate() - 1 + Number(bonusDays || 0));
   return localDateText(end);
 }
@@ -907,6 +918,8 @@ function newPayment(invoiceId = '') {
 async function toggleVietqr(select) {
   const box = $('#vietqrBox');
   if (!box) return;
+  // Đổi phương thức hoặc tạo QR mới đều dừng lần hỏi SePay cũ trước đã.
+  if (vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
   if (select.value !== 'transfer') { box.innerHTML = ''; return; }
   const form = select.closest('form');
   const invoiceId = Number(form?.invoice_id?.value || 0);
@@ -917,11 +930,12 @@ async function toggleVietqr(select) {
     const qr = await api(`/api/vietqr?invoice_id=${invoiceId}&amount=${amount}`);
     if (!qr.url) { box.innerHTML = '<p>Chưa nhập tài khoản VietQR. Vào trang Thanh toán để nhập ngân hàng và số tài khoản.</p>'; return; }
     box.innerHTML = `<div style="text-align:center"><img src="${qr.url}" alt="Mã QR chuyển khoản" style="width:220px;border-radius:16px"><p>Khách quét mã này, nội dung <strong>${esc(qr.code)}</strong>. Đang chờ tiền về…</p><p id="vietqrStatus"></p></div>`;
-    const timer = setInterval(async () => {
+    vietqrTimer = setInterval(async () => {
       try {
         const status = await api(`/api/vietqr/status?invoice_id=${invoiceId}`);
         if (status.paid) {
-          clearInterval(timer);
+          clearInterval(vietqrTimer);
+          vietqrTimer = null;
           $('#vietqrStatus').textContent = `Đã nhận ${status.amount.toLocaleString('vi-VN')}đ — thanh toán thành công!`;
           toast('Đã nhận tiền, hóa đơn đã thanh toán');
           await loadAll();
@@ -929,7 +943,6 @@ async function toggleVietqr(select) {
         }
       } catch { /* chưa có tiền thì chờ tiếp */ }
     }, 5000);
-    box.dataset.timer = timer;
   } catch { box.innerHTML = '<p>Không tạo được mã QR, thử lại sau.</p>'; }
 }
 async function saveVietqr() {

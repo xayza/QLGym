@@ -1385,14 +1385,14 @@ def resolve_face_member(conn: sqlite3.Connection, payload: dict) -> dict:
 
 
 def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | None, result: str) -> None:
-    external_event_id = str(
-        payload.get("external_event_id")
-        or payload.get("event_id")
-        or payload.get("attenId")
-        or payload.get("log_id")
-        or payload.get("record_id")
-        or ""
-    ).strip()
+    external_event_id = _face_external_event_id(payload)
+    if external_event_id:
+        # Phòng trùng: cùng một lượt quét chỉ ghi một dòng lịch sử.
+        exists = conn.execute(
+            "SELECT id FROM face_events WHERE external_event_id = ? LIMIT 1", (external_event_id,)
+        ).fetchone()
+        if exists is not None:
+            return
     occurred_at = str(payload.get("occurred_at") or payload.get("event_time") or "").strip()
     if occurred_at:
         conn.execute(
@@ -1430,7 +1430,46 @@ def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | 
     conn.commit()
 
 
+def _face_external_event_id(payload: dict) -> str:
+    """Mã lượt quét máy gửi kèm (nếu có) — dùng để chống xử lý trùng một lượt quét."""
+    return str(
+        payload.get("external_event_id")
+        or payload.get("event_id")
+        or payload.get("attenId")
+        or payload.get("log_id")
+        or payload.get("record_id")
+        or ""
+    ).strip()
+
+
 def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
+    # Máy quét gửi lại cùng một lượt quét (mạng chập chờn, webhook retry):
+    # đã xử lý rồi thì trả lại kết quả cũ, không điểm danh lại — nếu không
+    # lượt gửi lại sau 30 giây sẽ check-out oan hội viên vừa check-in.
+    event_id = _face_external_event_id(payload)
+    if event_id:
+        previous = conn.execute(
+            "SELECT * FROM face_events WHERE external_event_id = ? ORDER BY id DESC LIMIT 1",
+            (event_id,),
+        ).fetchone()
+        if previous is not None:
+            prev = dict(previous)
+            if prev["result"] == "rejected":
+                return {"accepted": False, "action": "rejected", "message": "Lượt quét này đã bị từ chối trước đó", "member": None, "checkin": None}
+            member = get_member(conn, int(prev["member_id"])) if prev.get("member_id") else None
+            open_row = None
+            if member is not None:
+                open_row = conn.execute(
+                    "SELECT * FROM checkins WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted' ORDER BY id DESC LIMIT 1",
+                    (int(member["id"]),),
+                ).fetchone()
+            return {
+                "accepted": True,
+                "action": "duplicate",
+                "message": "Đã ghi nhận lượt quét này rồi",
+                "member": member,
+                "checkin": get_checkin(conn, int(open_row["id"])) if open_row is not None else None,
+            }
     try:
         member = resolve_face_member(conn, payload)
     except GymError as exc:
@@ -1558,9 +1597,11 @@ def get_vietqr_settings(conn: sqlite3.Connection) -> dict:
 
 def update_vietqr_settings(conn: sqlite3.Connection, payload: dict) -> dict:
     current = get_vietqr_settings(conn)
-    bank = str(payload.get("bank", current["bank"])).strip()
+    bank = str(payload.get("bank", current["bank"])).strip().upper()
     account = str(payload.get("account", current["account"])).strip()
     account_name = str(payload.get("account_name", current["account_name"])).strip()
+    if bank and not re.fullmatch(r"[A-Z0-9]{2,10}", bank):
+        raise GymError("Mã ngân hàng VietQR chỉ gồm chữ cái và chữ số, ví dụ MB, VCB")
     if account and not account.isdigit():
         raise GymError("Số tài khoản VietQR chỉ gồm chữ số")
     set_setting(conn, "vietqr_bank", bank)
@@ -2099,13 +2140,18 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
         "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM expenses WHERE spent_on BETWEEN ? AND ?",
         (start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
+    # Doanh thu theo gói = tiền đã thu thật trong kỳ (thanh toán của các hóa đơn
+    # phát hành trong kỳ), không tính hóa đơn chưa trả — nếu không báo cáo
+    # phồng doanh thu bằng đúng số công nợ chưa thu.
     by_plan = conn.execute(
         """
-        SELECT p.name AS plan_name, COUNT(i.id) AS invoices, COALESCE(SUM(i.total_vnd - i.discount_vnd), 0) AS revenue_vnd
+        SELECT p.name AS plan_name, COUNT(DISTINCT i.id) AS invoices,
+               COALESCE(SUM(pay.amount_vnd), 0) AS revenue_vnd
         FROM invoices i JOIN subscriptions s ON s.id = i.subscription_id JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN payments pay ON pay.invoice_id = i.id AND date(pay.paid_at) BETWEEN ? AND ?
         WHERE date(i.issued_at) BETWEEN ? AND ? AND i.status != 'cancelled'
         GROUP BY p.id ORDER BY revenue_vnd DESC
-        """, (start.isoformat(), end.isoformat())
+        """, (start.isoformat(), end.isoformat(), start.isoformat(), end.isoformat())
     ).fetchall()
     by_method = conn.execute(
         """
@@ -2704,7 +2750,14 @@ def create_sale(conn: sqlite3.Connection, payload: dict, user_id: int | None = N
     if member_id:
         get_member(conn, int(member_id))
     total = int(product["price_vnd"]) * quantity
-    conn.execute("UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (quantity, product["id"]))
+    # Trừ kho nguyên tử: hai quầy bán cùng lúc thì chỉ một lượt trừ được,
+    # lượt còn lại báo hết hàng rõ ràng thay vì vỡ CHECK constraint.
+    cur = conn.execute(
+        "UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND stock >= ?",
+        (quantity, product["id"], quantity),
+    )
+    if cur.rowcount == 0:
+        raise GymError(f"Sản phẩm chỉ còn {product['stock']} trong kho")
     cur = conn.execute(
         "INSERT INTO sales(product_id, member_id, quantity, total_vnd, method, created_by) VALUES (?, ?, ?, ?, ?, ?)",
         (product["id"], int(member_id) if member_id else None, quantity, total, method, user_id),

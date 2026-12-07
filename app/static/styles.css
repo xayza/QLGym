@@ -171,7 +171,7 @@ button:active { transform: translateY(0); }
 .top-actions > button { flex-shrink: 0; padding: 8px 9px; }
 .top-actions #closeShopBtn { background: #dc2626; color: #fff; }
 .top-actions #closeShopBtn:hover { background: #b91c1c; }
-.global-search { position: relative; flex: 0 1 280px; min-width: 280px; }
+.global-search { position: relative; flex: 0 1 380px; min-width: 380px; }
 .global-search input { width: 100%; }
 .global-search-results { position: absolute; right: 0; top: calc(100% + 6px); width: min(360px, 90vw); background: #fff; border: 1px solid #d8e2ea; border-radius: 12px; box-shadow: 0 16px 40px rgba(16,24,40,.18); padding: 6px; z-index: 30; }
 .global-search-item { width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 6px; }
@@ -252,7 +252,7 @@ tbody tr:hover { background: #f0f9ff; }
 .report-exports { margin-left: auto; }
 .topbar-title { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
 .topbar-title h2 { white-space: nowrap; }
-.topbar-title p { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-title p { max-width: 340px; }
 .topbar-logo { background: #0f172a; border-radius: 14px; padding: 7px 12px; display: inline-flex; align-items: center; }
 .topbar-logo img { height: 36px; width: auto; display: block; }
 .topbar-logo-img { width: 150px; height: 36px; }
