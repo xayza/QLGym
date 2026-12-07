@@ -294,7 +294,7 @@ img, video { max-width: 100%; }
 /* === Làm lại giao diện cho dễ nhìn (2026-12-07) === */
 :root { --bg: #f2f6fb; --panel: #ffffff; --ink: #16233a; --muted: #5b6b82; --line: #e2e9f2; --primary: #1d6fe0; --primary-dark: #1559b8; }
 body { font-size: 15.5px; line-height: 1.55; background: var(--bg); }
-.main { padding: 28px 30px; max-width: 1280px; }
+.main { padding: 28px 30px; max-width: none; width: 100%; }
 .topbar h2 { font-size: 32px; letter-spacing: -.02em; }
 .topbar p { font-size: 15px; }
 .sidebar { padding: 24px 18px; gap: 20px; }
