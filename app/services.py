@@ -1041,6 +1041,12 @@ def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> lis
     sql += " ORDER BY i.issued_at DESC, i.id DESC"
     data = rows_to_dicts(conn.execute(sql, params).fetchall())
     for item in data:
+        paid = conn.execute(
+            "SELECT MAX(paid_at) AS last_paid, MIN(paid_at) AS first_paid FROM payments WHERE invoice_id = ?",
+            (item["id"],),
+        ).fetchone()
+        item["last_paid_at"] = paid["last_paid"]
+        item["first_paid_at"] = paid["first_paid"]
         item["debt_vnd"] = invoice_debt(item)
         item["overdue"] = bool(item["debt_vnd"] > 0 and item.get("due_date") and item["due_date"] < today().isoformat() and item["status"] != "cancelled")
     return data
