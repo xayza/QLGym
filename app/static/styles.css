@@ -290,3 +290,34 @@ img, video { max-width: 100%; }
 .unknown-face-item select { flex: 1 1 220px; min-width: 200px; }
 .unknown-face-item .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .list-item { flex-wrap: wrap; }
+
+/* === Làm lại giao diện cho dễ nhìn (2026-12-07) === */
+:root { --bg: #f2f6fb; --panel: #ffffff; --ink: #16233a; --muted: #5b6b82; --line: #e2e9f2; --primary: #1d6fe0; --primary-dark: #1559b8; }
+body { font-size: 15.5px; line-height: 1.55; background: var(--bg); }
+.main { padding: 28px 30px; max-width: 1280px; }
+.topbar h2 { font-size: 32px; letter-spacing: -.02em; }
+.topbar p { font-size: 15px; }
+.sidebar { padding: 24px 18px; gap: 20px; }
+.sidebar nav { gap: 6px; }
+.nav { padding: 13px 16px; border-radius: 12px; font-size: 15.5px; font-weight: 600; }
+.nav.active { background: linear-gradient(135deg, #0ea5e9, #2563eb); color: #fff; box-shadow: 0 8px 20px rgba(37,99,235,.35); }
+.nav small { opacity: .75; font-weight: 500; }
+.stat-grid { gap: 18px; margin-bottom: 22px; }
+.stat { padding: 22px 22px 20px; border: 1px solid var(--line); border-top: 4px solid var(--primary); box-shadow: 0 6px 18px rgba(15,23,42,.05); }
+.stat span { font-size: 13.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.stat strong { font-size: 36px; margin-top: 10px; }
+.card { padding: 24px; box-shadow: 0 6px 18px rgba(15,23,42,.05); }
+.card h3 { font-size: 18px; margin-bottom: 16px; }
+.list-item { padding: 14px 16px; border-radius: 16px; background: #f8fbff; }
+button { padding: 11px 18px; font-size: 15px; }
+.small-btn { padding: 8px 13px; font-size: 13.5px; }
+input, select, textarea { font-size: 15px; padding: 12px 14px; }
+label { font-size: 14.5px; }
+table { font-size: 14.5px; }
+th { font-size: 12.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 12px 10px; }
+td { padding: 13px 10px; }
+.modal { max-width: 640px; border-radius: 24px; padding: 26px; }
+.modal h3 { font-size: 21px; }
+.quick-actions button { font-size: 15px; }
+.badge { font-size: 12.5px; padding: 4px 10px; }
+@media (max-width: 900px) { .main { padding: 18px; } .stat strong { font-size: 30px; } }

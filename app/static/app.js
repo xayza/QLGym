@@ -703,6 +703,7 @@ function newMemberFromFace(eventId) {
   });
 }
 function frameQuality(video) {
+  if (!video.videoWidth || video.readyState < 2) return { ok: false, message: 'Camera chưa bật, kiểm tra quyền camera trên trình duyệt' };
   const canvas = document.createElement('canvas');
   canvas.width = 160; canvas.height = 120;
   const ctx = canvas.getContext('2d');
@@ -757,9 +758,15 @@ async function showCameraEnroll() {
     </div>`, async () => {});
   const video = $('#enrollVideo');
   const status = $('#enrollStatus');
+  const saveBtn = document.querySelector('#modalForm button[type="submit"]');
+  if (saveBtn) saveBtn.style.display = 'none';
   try {
     enrollStream = await navigator.mediaDevices.getUserMedia({ video: true });
     video.srcObject = enrollStream;
+    enrollStream.getTracks().forEach((track) => track.addEventListener('ended', () => {
+      if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
+      status.textContent = 'Camera đã tắt, bật lại camera rồi bấm Thêm hội viên để quét lại.';
+    }));
   } catch {
     status.textContent = 'Không mở được camera. Bấm Nhập tay không quét, hoặc bảo khách đưa mặt vào máy DAH-1017.';
     return;
