@@ -813,6 +813,64 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(result["action"], "checkin")
         self.assertEqual(result["member"]["id"], member["id"])
 
+    def test_change_subscription_failure_keeps_old_package(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Đổi Gói Hỏng", "phone": "0900000601"})
+        plan = services.create_plan(self.conn, {"price_vnd": 500000, "duration_months": 1})
+        inactive = services.create_plan(self.conn, {"price_vnd": 900000, "duration_months": 3})
+        services.update_plan(self.conn, inactive["id"], {"is_active": False})
+        target = services.create_plan(self.conn, {"price_vnd": 1200000, "duration_months": 6})
+        subscription = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": plan["id"]})
+        before = services.get_subscription(self.conn, subscription["id"])
+        with self.assertRaises(services.GymError):
+            services.change_subscription(self.conn, subscription["id"], {"plan_id": inactive["id"]})
+        after = services.get_subscription(self.conn, subscription["id"])
+        self.assertEqual(after["status"], "active")
+        self.assertEqual(after["end_date"], before["end_date"])
+        self.assertIsNotNone(services.active_subscription(self.conn, member["id"]))
+        self.assertEqual(len(services.list_subscriptions(self.conn, member["id"])), 1)
+        self.assertEqual(len(services.list_invoices(self.conn, member["id"])), 1)
+        expired = services.create_promotion(
+            self.conn,
+            {"name": "Đã hết hạn đổi gói", "start_date": "2020-01-01", "end_date": "2020-12-31", "benefit_type": "discount_percent", "discount_value": 10, "applies_to": "all"},
+        )
+        with self.assertRaises(services.GymError):
+            services.change_subscription(self.conn, subscription["id"], {"plan_id": target["id"], "promotion_id": expired["id"]})
+        after = services.get_subscription(self.conn, subscription["id"])
+        self.assertEqual(after["status"], "active")
+        self.assertEqual(after["end_date"], before["end_date"])
+        self.assertEqual(len(services.list_subscriptions(self.conn, member["id"])), 1)
+
+    def test_create_subscription_queue_skips_later_package(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Xếp Hàng Gói", "phone": "0900000602"})
+        one_month = services.create_plan(self.conn, {"price_vnd": 500000, "duration_months": 1})
+        two_months = services.create_plan(self.conn, {"price_vnd": 900000, "duration_months": 2})
+        first = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": one_month["id"], "start_date": "2027-01-01"})
+        later = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": one_month["id"], "start_date": "2027-03-15"})
+        queued = services.create_subscription(self.conn, {"member_id": member["id"], "plan_id": two_months["id"], "start_date": "2027-01-15"})
+        self.assertEqual(first["end_date"], "2027-01-31")
+        self.assertEqual(later["end_date"], "2027-04-14")
+        self.assertEqual(queued["start_date"], "2027-04-15")
+        intervals = sorted((item["start_date"], item["end_date"]) for item in services.list_subscriptions(self.conn, member["id"]))
+        for (_, prev_end), (next_start, _) in zip(intervals, intervals[1:]):
+            self.assertLess(prev_end, next_start)
+
+    def test_create_subscription_rejects_bad_input_types(self) -> None:
+        member = services.create_member(self.conn, {"full_name": "Sai Kiểu Đăng Ký", "phone": "0900000603"})
+        plan = services.create_plan(self.conn, {"price_vnd": 500000, "duration_months": 1})
+        bad_payloads = [
+            {"member_id": None, "plan_id": plan["id"]},
+            {"member_id": [member["id"]], "plan_id": plan["id"]},
+            {"member_id": member["id"], "plan_id": plan["id"], "start_date": "2027-02-30"},
+            {"member_id": member["id"], "plan_id": plan["id"], "start_date": 20270101},
+            {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": "abc"},
+            {"member_id": member["id"], "plan_id": plan["id"], "extra_discount_vnd": -1000},
+        ]
+        for payload in bad_payloads:
+            with self.assertRaises(services.GymError):
+                services.create_subscription(self.conn, payload)
+        self.assertEqual(services.list_subscriptions(self.conn, member["id"]), [])
+        self.assertEqual(services.list_invoices(self.conn, member["id"]), [])
+
     def test_checkin_rejects_member_without_valid_plan(self) -> None:
         member = services.create_member(self.conn, {"full_name": "Trần Thị B", "phone": "0900000002"})
         with self.assertRaises(services.GymError):

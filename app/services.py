@@ -22,7 +22,29 @@ def today() -> date:
 def parse_date(value: str | None, default: date | None = None) -> date:
     if not value:
         return default or today()
-    return date.fromisoformat(value)
+    if not isinstance(value, str):
+        raise GymError("Ngày tháng không hợp lệ")
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise GymError("Ngày tháng không hợp lệ") from exc
+
+
+def _parse_int(value: object, message: str = "Số nhập không hợp lệ") -> int:
+    if isinstance(value, bool):
+        raise GymError(message)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value.is_integer():
+            return int(value)
+        raise GymError(message)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError as exc:
+            raise GymError(message) from exc
+    raise GymError(message)
 
 
 def add_months(start: date, months: int) -> date:
@@ -35,6 +57,16 @@ def add_months(start: date, months: int) -> date:
 
 def subscription_end(start: date, months: int) -> date:
     return add_months(start, months) - timedelta(days=1)
+
+
+def _subscription_end_or_error(start: date, months: int, bonus_days: int = 0) -> date:
+    try:
+        end = subscription_end(start, months)
+        if bonus_days:
+            end += timedelta(days=bonus_days)
+        return end
+    except (ValueError, OverflowError) as exc:
+        raise GymError("Thời hạn gói tập không hợp lệ") from exc
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict | None:
@@ -558,7 +590,7 @@ def delete_plan(conn: sqlite3.Connection, plan_id: int) -> dict:
 def _optional_int(value: object) -> int | None:
     if value in (None, ""):
         return None
-    return int(value)
+    return _parse_int(value)
 
 
 def promotion_status(promotion: dict, on: date | None = None) -> str:
@@ -718,7 +750,7 @@ def validate_promotion_for_subscription(
 ) -> dict | None:
     if promotion_id in (None, ""):
         return None
-    promotion = get_promotion(conn, int(promotion_id))
+    promotion = get_promotion(conn, _parse_int(promotion_id, "Khuyến mại không hợp lệ"))
     # Khuyến mại tính theo ngày đăng ký (ngày lập đăng ký), không theo ngày bắt đầu tập:
     # đăng ký trong đợt khuyến mại rồi bắt đầu tập sau vẫn được hưởng.
     registered_on = registration_date or today()
@@ -792,8 +824,8 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
 
 
 def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None) -> dict:
-    member_id = int(payload.get("member_id", 0))
-    plan_id = int(payload.get("plan_id", 0))
+    member_id = _parse_int(payload.get("member_id", 0), "Hội viên không hợp lệ")
+    plan_id = _parse_int(payload.get("plan_id", 0), "Gói tập không hợp lệ")
     member = get_member(conn, member_id)
     if member["is_locked"]:
         raise GymError("Hội viên đang bị tạm khóa")
@@ -803,32 +835,25 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
     registration_date = parse_date(payload.get("registration_date")) if payload.get("registration_date") else None
     promotion = validate_promotion_for_subscription(conn, payload.get("promotion_id"), plan_id, member_id, registration_date)
     start = parse_date(payload.get("start_date"))
-    end = subscription_end(start, int(plan["duration_months"]))
-    if promotion and promotion["benefit_type"] == "bonus_days":
-        end += timedelta(days=int(promotion["bonus_days"]))
-    # Mua thêm khi gói cũ còn hạn: gói mới xếp hàng bắt đầu sau khi gói cũ kết thúc, không chồng chéo.
-    overlap = conn.execute(
-        """
-        SELECT MAX(end_date) AS last_end FROM subscriptions
-        WHERE member_id = ? AND status = 'active' AND start_date <= ? AND end_date >= ?
-        """,
-        (member_id, end.isoformat(), start.isoformat()),
-    ).fetchone()
-    if overlap is not None and overlap["last_end"]:
+    bonus_days = int(promotion["bonus_days"]) if promotion and promotion["benefit_type"] == "bonus_days" else 0
+    end = _subscription_end_or_error(start, int(plan["duration_months"]), bonus_days)
+    # Mua thêm khi gói cũ còn hạn: gói mới xếp hàng bắt đầu sau khi mọi gói chồng chéo kết thúc.
+    while True:
+        overlap = conn.execute(
+            """
+            SELECT MAX(end_date) AS last_end FROM subscriptions
+            WHERE member_id = ? AND status = 'active' AND start_date <= ? AND end_date >= ?
+            """,
+            (member_id, end.isoformat(), start.isoformat()),
+        ).fetchone()
+        if overlap is None or not overlap["last_end"]:
+            break
         start = parse_date(overlap["last_end"]) + timedelta(days=1)
-        end = subscription_end(start, int(plan["duration_months"]))
-        if promotion and promotion["benefit_type"] == "bonus_days":
-            end += timedelta(days=int(promotion["bonus_days"]))
-    cur = conn.execute(
-        """
-        INSERT INTO subscriptions(member_id, plan_id, promotion_id, start_date, end_date, sessions_total, renewed_from_id, bonus_days_applied)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (member_id, plan_id, promotion["id"] if promotion else None, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id, int(promotion["bonus_days"]) if promotion and promotion["benefit_type"] == "bonus_days" else 0),
-    )
-    subscription_id = int(cur.lastrowid)
+        end = _subscription_end_or_error(start, int(plan["duration_months"]), bonus_days)
     price = int(plan["price_vnd"])
-    extra_discount = max(int(payload.get("extra_discount_vnd", 0) or 0), 0)
+    extra_discount = _parse_int(payload.get("extra_discount_vnd", 0) or 0, "Số tiền trừ không hợp lệ")
+    if extra_discount < 0:
+        raise GymError("Số tiền trừ không hợp lệ")
     discount = min(promotion_discount(promotion, price) + extra_discount, price)
     invoice_status = "paid" if price - discount <= 0 else "unpaid"
     notes = []
@@ -836,14 +861,26 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
         notes.append(f"Khuyến mại: {promotion['name']}")
     if extra_discount:
         notes.append(f"Trừ giá trị gói cũ còn lại: {extra_discount:,}đ".replace(",", "."))
-    conn.execute(
-        """
-        INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, status, note, due_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (member_id, subscription_id, promotion["id"] if promotion else None, price, discount, invoice_status, "; ".join(notes), (today() + timedelta(days=7)).isoformat()),
-    )
-    conn.commit()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO subscriptions(member_id, plan_id, promotion_id, start_date, end_date, sessions_total, renewed_from_id, bonus_days_applied)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (member_id, plan_id, promotion["id"] if promotion else None, start.isoformat(), end.isoformat(), plan["session_limit"], renewed_from_id, bonus_days),
+        )
+        subscription_id = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO invoices(member_id, subscription_id, promotion_id, total_vnd, discount_vnd, status, note, due_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (member_id, subscription_id, promotion["id"] if promotion else None, price, discount, invoice_status, "; ".join(notes), (today() + timedelta(days=7)).isoformat()),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return get_subscription(conn, subscription_id)
 
 
@@ -857,7 +894,7 @@ def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: 
     start = max(today(), old_end + timedelta(days=1)) if old["status"] == "active" and old_end >= today() else today()
     return create_subscription(
         conn,
-        {"member_id": old["member_id"], "plan_id": payload.get("plan_id", old["plan_id"]), "start_date": start.isoformat(), "promotion_id": payload.get("promotion_id")},
+        {"member_id": old["member_id"], "plan_id": payload.get("plan_id") or old["plan_id"], "start_date": start.isoformat(), "promotion_id": payload.get("promotion_id")},
         renewed_from_id=subscription_id,
     )
 
@@ -868,8 +905,18 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
         raise GymError("Không tìm thấy đăng ký gói")
     if old["status"] in {"cancelled", "changed"}:
         raise GymError("Gói đã hủy/đổi, không đổi tiếp được")
-    if int(payload.get("plan_id", old["plan_id"])) == int(old["plan_id"]):
+    raw_plan_id = payload.get("plan_id")
+    new_plan_id = int(old["plan_id"]) if raw_plan_id in (None, "") else _parse_int(raw_plan_id, "Gói tập không hợp lệ")
+    if new_plan_id == int(old["plan_id"]):
         raise GymError("Gói mới trùng gói cũ, hãy dùng Gia hạn")
+    # Kiểm tra gói mới trước khi chạm vào gói cũ: đổi thất bại thì gói cũ phải còn nguyên.
+    member = get_member(conn, int(old["member_id"]))
+    if member["is_locked"]:
+        raise GymError("Hội viên đang bị tạm khóa")
+    new_plan = get_plan(conn, new_plan_id)
+    if not new_plan["is_active"]:
+        raise GymError("Gói tập đang ngừng bán")
+    validate_promotion_for_subscription(conn, payload.get("promotion_id"), new_plan_id, int(old["member_id"]))
     # Đổi gói: trừ giá trị phần chưa dùng của gói cũ vào hóa đơn gói mới.
     credit = 0
     invoice = conn.execute(
@@ -891,12 +938,15 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
         "UPDATE subscriptions SET status = 'changed', end_date = CASE WHEN end_date > ? THEN ? ELSE end_date END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (yesterday, yesterday, subscription_id),
     )
-    conn.commit()
-    return create_subscription(
-        conn,
-        {"member_id": old["member_id"], "plan_id": payload.get("plan_id", old["plan_id"]), "start_date": today().isoformat(), "promotion_id": payload.get("promotion_id"), "extra_discount_vnd": credit},
-        renewed_from_id=subscription_id,
-    )
+    try:
+        return create_subscription(
+            conn,
+            {"member_id": old["member_id"], "plan_id": new_plan_id, "start_date": today().isoformat(), "promotion_id": payload.get("promotion_id"), "extra_discount_vnd": credit},
+            renewed_from_id=subscription_id,
+        )
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def invoice_debt(invoice: dict) -> int:
