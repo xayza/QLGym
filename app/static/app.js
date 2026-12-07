@@ -485,11 +485,11 @@ async function exportCsv(kind) {
 }
 
 function newUser() {
-  openModal('Thêm tài khoản', `<label>Tên đăng nhập<input name="username" required /></label><label>Họ tên<input name="full_name" /></label><label>Mật khẩu<input name="password" type="password" required /></label><label>Vai trò<select name="role"><option value="staff">Nhân viên</option><option value="trainer">PT</option><option value="admin">Quản trị viên</option></select></label>`, (data) => api('/api/users', { method: 'POST', body: JSON.stringify(data) }));
+  openModal('Thêm tài khoản', `<label>Tên đăng nhập<input name="username" required /></label><label>Họ tên<input name="full_name" /></label><label>Mật khẩu<input name="password" type="password" required /></label><label>Vai trò<select name="role"><option value="staff">Nhân viên</option><option value="trainer">PT</option><option value="admin">Quản trị viên</option></select></label><p class="device-info full">Quản trị viên: mọi quyền. Nhân viên: hội viên, gói, thu tiền, điểm danh; không xem được tài khoản và chi phí. PT: chỉ xem lịch dạy và điểm danh, không xem tiền.</p>`, (data) => api('/api/users', { method: 'POST', body: JSON.stringify(data) }));
 }
 function editUser(id) {
   const u = state.users.find((item) => item.id === id);
-  openModal('Sửa tài khoản', `<label>Họ tên<input name="full_name" value="${esc(u.full_name || '')}" /></label><label>Vai trò<select name="role"><option value="staff" ${u.role === 'staff' ? 'selected' : ''}>Nhân viên</option><option value="trainer" ${u.role === 'trainer' ? 'selected' : ''}>PT</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Quản trị viên</option></select></label><label>Mật khẩu mới (để trống nếu không đổi)<input name="password" type="password" /></label><label class="checkbox full"><input name="is_active" type="checkbox" ${u.is_active ? 'checked' : ''} /> Đang dùng</label>`, (data) => api(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify({ ...data, is_active: data.is_active === 'on' }) }));
+  openModal('Sửa tài khoản', `<label>Họ tên<input name="full_name" value="${esc(u.full_name || '')}" /></label><label>Vai trò<select name="role"><option value="staff" ${u.role === 'staff' ? 'selected' : ''}>Nhân viên</option><option value="trainer" ${u.role === 'trainer' ? 'selected' : ''}>PT</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Quản trị viên</option></select></label><label>Mật khẩu mới (để trống nếu không đổi)<input name="password" type="password" /></label><p class="device-info full">Quản trị viên: mọi quyền. Nhân viên: hội viên, gói, thu tiền, điểm danh; không xem được tài khoản và chi phí. PT: chỉ xem lịch dạy và điểm danh, không xem tiền.</p><label class="checkbox full"><input name="is_active" type="checkbox" ${u.is_active ? 'checked' : ''} /> Đang dùng</label>`, (data) => api(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify({ ...data, is_active: data.is_active === 'on' }) }));
 }
 
 function freezeSubscription(id) {
@@ -896,7 +896,7 @@ function changeSubscription(id) { const s = state.subscriptions.find((x) => x.id
 
 function newPayment(invoiceId = '') {
   const invoice = state.invoices.find((item) => item.id === Number(invoiceId));
-  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản (quét QR)</option></select></label><div id="vietqrBox"></div><label>Ghi chú<input name="note" /></label>`, async (data) => {
+  openModal('Thu tiền', `<label>Hóa đơn<select name="invoice_id">${invoiceOptions(invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản (quét QR)</option></select></label><p class="device-info full">Có thể thu một phần, phần còn nợ vẫn hiện lại ở bảng công nợ.</p><div id="vietqrBox"></div><label>Ghi chú<input name="note" /></label>`, async (data) => {
     const payment = await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) });
     const paidInvoice = state.invoices.find((item) => item.id === Number(data.invoice_id));
     if (paidInvoice) setTimeout(() => openMemberDetail(paidInvoice.member_id), 350);
@@ -963,7 +963,7 @@ function openNotification(memberId, page) {
   showPage(page);
 }
 function newCheckin(memberId = '') {
-  openModal('Check-in', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Nguồn<select name="source"><option value="manual">Thủ công</option><option value="face">Quét mặt</option></select></label>`, async (data) => {
+  openModal('Check-in', `<label>Hội viên<select name="member_id">${memberOptions(memberId)}</select></label><label>Nguồn<select name="source"><option value="manual">Thủ công</option><option value="face">Quét mặt</option></select></label><p class="device-info full">Máy quét tự ghi lượt quét, không cần bấm ở đây. Chọn Thủ công khi tự bấm check-in cho khách; chỉ chọn Quét mặt khi ghi lại một lượt quét từ máy.</p>`, async (data) => {
     const checkin = await api('/api/checkins', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), source: data.source }) });
     setTimeout(() => openMemberDetail(checkin.member_id), 350);
     return checkin;
