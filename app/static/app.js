@@ -390,7 +390,7 @@ function renderUsers() {
   table($('#usersTable'), ['Tài khoản', 'Họ tên', 'Vai trò', 'Trạng thái', 'Thao tác'], state.users.map((u) => `
     <tr><td><strong>${esc(u.username)}</strong></td><td>${esc(u.full_name || '')}</td><td>${roleText[u.role] || u.role}</td><td>${u.is_active ? 'Đang dùng' : 'Đã khóa'}</td>
     <td><button class="secondary small-btn" onclick="editUser(${u.id})">Sửa</button></td></tr>`));
-  $('#auditList').innerHTML = state.auditLogs.length ? state.auditLogs.map((item) => `<div class="list-item"><div><strong>${esc(item.action)}</strong><br><small>${esc(item.detail || '')}</small></div><span>${esc(item.username || '')}<br><small>${esc(item.created_at)}</small></span></div>`).join('') : '<p>Chưa có nhật ký.</p>';
+  $('#auditList').innerHTML = state.auditLogs.length ? state.auditLogs.map((item) => `<div class="list-item"><div><strong>${esc(item.action)}</strong><br><small>${esc(item.detail || '')}</small></div><span>${esc(item.username || 'Hệ thống')}<br><small>${esc(item.created_at)}</small></span></div>`).join('') : '<p>Chưa có nhật ký.</p>';
 }
 
 
@@ -524,16 +524,6 @@ function openModal(title, fieldsHtml, onSubmit) {
     const data = Object.fromEntries(new FormData(form).entries());
     form.querySelectorAll('[data-money]').forEach((input) => { data[input.name] = input.value.replace(/\D/g, ''); });
     document.querySelectorAll('#modalForm input[type="checkbox"]').forEach((input) => { data[input.name] = input.checked; });
-    const avatarFile = form.elements.avatar_file?.files?.[0];
-    delete data.avatar_file;
-    if (avatarFile) {
-      data.avatar_path = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(avatarFile);
-      });
-    }
     try { await onSubmit(data); closeModal(); await loadAll(); toast('Đã lưu'); }
     catch (error) { toast(error.message, true); }
     finally { saving = false; if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu'; } }

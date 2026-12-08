@@ -112,7 +112,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self) -> dict:
+    def read_json(self, allow_list: bool = False) -> dict | list:
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
@@ -126,7 +126,13 @@ class QLGymHandler(BaseHTTPRequestHandler):
             data = json.loads(raw.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
             raise services.GymError("Dữ liệu gửi lên không hợp lệ")
-        return data if isinstance(data, dict) else {}
+        if isinstance(data, dict):
+            return data
+        # Webhook SePay có thể gửi 1 danh sách giao dịch: chỉ cho list qua
+        # ở đường đó, các đường khác vẫn chỉ nhận object để khỏi vỡ 500.
+        if allow_list and isinstance(data, list):
+            return data
+        return {}
 
     def current_user(self) -> dict | None:
         header = self.headers.get("Authorization", "")
@@ -172,7 +178,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
-            payload = self.read_json() if method in {"POST", "PUT"} else {}
+            payload = self.read_json(allow_list=(path == "/api/webhooks/sepay")) if method in {"POST", "PUT"} else {}
             if path == "/api/webhooks/sepay" and method == "POST":
                 with init_db() as conn:
                     result = services.apply_sepay_webhook(conn, payload, self.headers.get("X-Webhook-Token"))
@@ -371,6 +377,13 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if (path.startswith("/api/users") or path.startswith("/api/expenses")) and user.get("role") != "admin":
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
         if path.startswith("/api/settings/") and method == "PUT" and user.get("role") != "admin":
+            # Ghi lại cả lần thử đổi bị chặn: đổi tài khoản nhận tiền là thao
+            # tác nhạy cảm, admin cần biết ai đã thử. Commit ngay vì khối
+            # `with init_db()` sẽ rollback khi PermissionError thoát ra.
+            services.audit(conn, int(user["id"]) if user.get("id") is not None else None,
+                           "settings_change_denied",
+                           f"Tài khoản {user.get('username')} thử đổi cài đặt {path}")
+            conn.commit()
             raise PermissionError("Chỉ quản trị viên mới được đổi cài đặt (tài khoản nhận tiền, kết nối máy quét)")
 
         if path == "/api/members" and method == "POST":
@@ -464,9 +477,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if path == "/api/face-events" and method == "POST":
             return services.face_scan(conn, payload)
         if path == "/api/settings/dahahi" and method == "PUT":
-            return services.update_dahahi_settings(conn, payload)
+            return services.update_dahahi_settings(conn, payload, user_id=int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/settings/vietqr" and method == "PUT":
-            return services.update_vietqr_settings(conn, payload)
+            return services.update_vietqr_settings(conn, payload, user_id=int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/dahahi/sync" and method == "POST":
             return services.sync_dahahi(conn)
         if path == "/api/dahahi/import" and method == "POST":

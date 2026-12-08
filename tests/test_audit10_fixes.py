@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import date
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -124,9 +125,11 @@ class SubscriptionRaceTest(Audit10Base):
         _run_threads(freeze_or_cancel, count=8)
         final = services.get_subscription(self.conn, sub["id"])
         self.assertEqual(final["status"], "cancelled", "Đã có lệnh hủy thì gói phải hủy")
-        self.assertIsNone(
-            final.get("frozen_until"),
-            "Gói đã hủy không được mang ngày bảo lưu (bảo lưu xen kẽ hủy đã cộng ngày vào gói hủy)",
+        # Vòng 14: hủy giữ lại cửa sổ đã bảo lưu (frozen_until về hôm qua)
+        # để streak không đứt oan — nhưng gói đã hủy không được ĐANG bảo lưu.
+        self.assertTrue(
+            final.get("frozen_until") is None or final["frozen_until"] < date.today().isoformat(),
+            "Gói đã hủy không được mang ngày bảo lưu còn hiệu lực (bảo lưu xen kẽ hủy đã cộng ngày vào gói hủy)",
         )
 
     def test_concurrent_create_subscription_no_overlap(self) -> None:

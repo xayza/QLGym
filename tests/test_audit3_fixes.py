@@ -214,7 +214,11 @@ class Audit3Test(unittest.TestCase):
         )
         resumed = services.resume_subscription(self.conn, sub["id"])
         self.assertEqual(resumed["end_date"], original_end)
-        self.assertIsNone(resumed["frozen_until"])
+        # Vòng 14: mở bảo lưu giữ lại cửa sổ đã bảo lưu (frozen_until về hôm
+        # qua thay vì xóa trắng) để streak Ngày đi tập không đứt vì nghỉ
+        # có phép — gói vẫn không còn đang bảo lưu (frozen_until < hôm nay).
+        self.assertEqual(resumed["frozen_until"], (date.today() - services.timedelta(days=1)).isoformat())
+        self.assertEqual(resumed["frozen_from"], date.today().isoformat())
 
     def test_freeze_twice_blocked(self) -> None:
         member = self.member("0900000121")

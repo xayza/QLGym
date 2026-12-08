@@ -21,3 +21,6 @@ Các harness trích hàm thật từ `app/static/app.js` rồi chạy kịch b�
 - `test_audit10_no_print_cancelled_receipt.js` — hóa đơn đã hủy không còn nút In biên nhận.
 
 Chạy: `node tests/js_audit/test_b3_paid_amount_cap.js` (tương tự cho 2 file còn lại).
+- `test_audit12_face_burst.js` — máy quét dồn 60 sự kiện mới cùng lúc: đánh dấu đã đọc hết tới id lớn nhất, chỉ hiện tối đa 5 mới nhất, các cái đã bỏ không hiện lại ở lần poll sau.
+- `test_audit14_audit_actor.js` — nhật ký thao tác hệ thống hiện người làm là "Hệ thống" thay vì trống.
+- `test_audit14_no_avatar_file.js` — không còn mã chết đọc file ảnh đại diện trong hàm lưu form.
