@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import base64
+import contextlib
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
+import threading
+from datetime import date
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -139,6 +144,7 @@ CREATE TABLE IF NOT EXISTS payments (
     note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON payments(paid_at);
+CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id, paid_at);
 
 CREATE TABLE IF NOT EXISTS checkins (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -183,6 +189,8 @@ CREATE TABLE IF NOT EXISTS member_face_enrollments (
     enrolled_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_face_enrollments_member ON member_face_enrollments(member_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_face_enrollments_ext ON member_face_enrollments(external_member_id, status);
 
 CREATE TABLE IF NOT EXISTS face_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,6 +203,10 @@ CREATE TABLE IF NOT EXISTS face_events (
     occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     raw_payload TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_face_events_member ON face_events(member_id, result, id DESC);
+CREATE INDEX IF NOT EXISTS idx_face_events_occurred ON face_events(occurred_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_face_events_ext_event ON face_events(external_event_id);
+CREATE INDEX IF NOT EXISTS idx_face_events_ext_member ON face_events(external_member_id, occurred_at);
 
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
@@ -305,11 +317,98 @@ CREATE TABLE IF NOT EXISTS member_measurements (
 def connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH))
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA cache_size = -8000")
     return conn
+
+
+def db_file_for_conn(conn: sqlite3.Connection) -> Path | None:
+    for row in conn.execute("PRAGMA database_list").fetchall():
+        if row[1] == "main" and row[2]:
+            return Path(row[2]).resolve()
+    return None
+
+
+def db_dir_for_conn(conn: sqlite3.Connection) -> Path | None:
+    db_file = db_file_for_conn(conn)
+    return db_file.parent if db_file is not None else None
+
+
+def persist_face_image(value: str, db_dir: Path | None) -> str:
+    """Chuyển chuỗi Base64 data:image/... thành file ảnh nhẹ trong <db_dir>/faces/
+    để tránh phình dữ liệu SQLite và giảm hàng trăm lần dung lượng JSON trên máy yếu.
+    """
+    text = str(value or "").strip()
+    if not text or db_dir is None or not text.startswith("data:image/") or ";base64," not in text:
+        return text
+    header, b64_data = text.split(";base64,", 1)
+    mime_sub = header.removeprefix("data:image/").split(";")[0].strip().lower()
+    ext = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp"}.get(mime_sub, "jpg")
+    try:
+        raw_bytes = base64.b64decode(b64_data, validate=False)
+    except Exception:
+        return text
+    if not raw_bytes or len(raw_bytes) > 5_000_000:
+        return text
+    digest = hashlib.sha256(raw_bytes).hexdigest()[:20]
+    filename = f"{digest}.{ext}"
+    faces_dir = db_dir / "faces"
+    faces_dir.mkdir(parents=True, exist_ok=True)
+    target = faces_dir / filename
+    if not target.exists():
+        tmp = faces_dir / f".{filename}.tmp"
+        tmp.write_bytes(raw_bytes)
+        os.replace(tmp, target)
+    return f"/faces/{filename}"
+
+
+def externalize_payload_images(payload: dict, db_dir: Path | None) -> dict:
+    """Tách mọi trường ảnh Base64 trong payload máy quét ra file trên ổ cứng."""
+    if not isinstance(payload, dict) or db_dir is None:
+        return payload
+    image_keys = ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")
+    changed = False
+    cleaned = dict(payload)
+    for key in image_keys:
+        val = cleaned.get(key)
+        if isinstance(val, str) and val.startswith("data:image/"):
+            new_val = persist_face_image(val, db_dir)
+            if new_val != val:
+                cleaned[key] = new_val
+                changed = True
+    return cleaned if changed else payload
+
+
+def _migrate_inline_face_images(conn: sqlite3.Connection) -> int:
+    db_dir = db_dir_for_conn(conn)
+    if db_dir is None:
+        return 0
+    converted = 0
+    for row in conn.execute("SELECT id, avatar_path FROM members WHERE avatar_path LIKE 'data:image/%'").fetchall():
+        new_url = persist_face_image(row["avatar_path"], db_dir)
+        if new_url != row["avatar_path"]:
+            conn.execute("UPDATE members SET avatar_path = ? WHERE id = ?", (new_url, row["id"]))
+            converted += 1
+    for row in conn.execute("SELECT id, raw_payload FROM face_events WHERE raw_payload LIKE '%data:image/%'").fetchall():
+        try:
+            parsed = json.loads(row["raw_payload"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            cleaned = externalize_payload_images(parsed, db_dir)
+            if cleaned is not parsed:
+                conn.execute(
+                    "UPDATE face_events SET raw_payload = ? WHERE id = ?",
+                    (json.dumps(cleaned, ensure_ascii=False), row["id"]),
+                )
+                converted += 1
+    return converted
 
 
 def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, definition: str) -> bool:
@@ -353,7 +452,28 @@ def migrate(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("UPDATE invoices SET code = 'HD' || printf('%06d', id) WHERE code IS NULL OR code = ''")
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id, paid_at);
+        CREATE INDEX IF NOT EXISTS idx_face_enrollments_member ON member_face_enrollments(member_id, status, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_face_enrollments_ext ON member_face_enrollments(external_member_id, status);
+        CREATE INDEX IF NOT EXISTS idx_face_events_member ON face_events(member_id, result, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_face_events_occurred ON face_events(occurred_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_face_events_ext_event ON face_events(external_event_id);
+        CREATE INDEX IF NOT EXISTS idx_face_events_ext_member ON face_events(external_member_id, occurred_at);
+        """
+    )
     _normalize_stored_phones(conn)
+    _migrate_inline_face_images(conn)
+    conn.execute(
+        """
+        UPDATE face_events
+        SET result = 'enrolled'
+        WHERE result = 'rejected'
+          AND member_id IS NOT NULL
+          AND occurred_at <= COALESCE((SELECT created_at FROM members WHERE members.id = face_events.member_id), '')
+        """
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS app_settings (
@@ -432,8 +552,21 @@ def _normalize_stored_phones(conn: sqlite3.Connection) -> None:
             conn.execute("RELEASE phone_norm")
 
 
+_INIT_LOCK = threading.RLock()
+_INITIALIZED_DBS: dict[Path, tuple[int, int]] = {}
+
+
+def _db_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_ctime_ns, st.st_ino)
+    except OSError:
+        return None
+
+
 def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
-    conn = connect(db_path)
+    path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    conn = connect(path)
     conn.executescript(SCHEMA)
     migrate(conn)
     row = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()
@@ -443,4 +576,158 @@ def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection
             ("admin", hash_password("admin123"), "Quản trị viên"),
         )
     conn.commit()
+    sig = _db_signature(path)
+    if sig is not None:
+        with _INIT_LOCK:
+            _INITIALIZED_DBS[path] = sig
     return conn
+
+
+@contextlib.contextmanager
+def db_session(db_path: str | os.PathLike[str] | None = None):
+    """Mở kết nối SQLite cho một phiên làm việc, tự commit/rollback và LUÔN đóng kết nối.
+
+    Khắc phục lỗi `with init_db() as conn:` trong sqlite3 không gọi `conn.close()`
+    gây rò rỉ file handle trên Windows và chạy lại migrate() ở mọi request HTTP.
+    """
+    path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    sig = _db_signature(path)
+    with _INIT_LOCK:
+        needs_init = sig is None or _INITIALIZED_DBS.get(path) != sig
+    if needs_init:
+        conn = init_db(path)
+    else:
+        conn = connect(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def auto_backup_db(
+    db_path: str | os.PathLike[str] | None = None,
+    *,
+    keep_days: int = 10,
+    force: bool = False,
+) -> Path | None:
+    """Tạo bản sao lưu tự động theo ngày tại <db_dir>/backups/qlgym-YYYY-MM-DD.db
+    và xoay vòng giữ tối đa `keep_days` bản gần nhất để không đầy ổ cứng máy yếu.
+    """
+    src_path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    if not src_path.is_file():
+        return None
+    backups_dir = src_path.parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    dest = backups_dir / f"qlgym-{date.today().isoformat()}.db"
+    if dest.exists() and not force:
+        return dest
+    tmp_dest = backups_dir / f".{dest.name}.tmp"
+    src_conn = sqlite3.connect(src_path, timeout=10.0)
+    try:
+        dst_conn = sqlite3.connect(tmp_dest)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
+    os.replace(tmp_dest, dest)
+    existing = sorted(backups_dir.glob("qlgym-*.db"), key=lambda p: p.name, reverse=True)
+    for old_file in existing[max(keep_days, 1):]:
+        try:
+            old_file.unlink()
+        except OSError:
+            pass
+    return dest
+
+
+def database_health(conn: sqlite3.Connection) -> dict:
+    db_file = db_file_for_conn(conn)
+    db_size = db_file.stat().st_size if db_file and db_file.is_file() else 0
+    wal_file = Path(f"{db_file}-wal") if db_file else None
+    wal_size = wal_file.stat().st_size if wal_file and wal_file.is_file() else 0
+    db_dir = db_file.parent if db_file else None
+    faces_dir = (db_dir / "faces") if db_dir else None
+    face_files = list(faces_dir.glob("*.*")) if faces_dir and faces_dir.is_dir() else []
+    faces_bytes = sum(f.stat().st_size for f in face_files if f.is_file())
+    backups_dir = (db_dir / "backups") if db_dir else None
+    backups = sorted(backups_dir.glob("qlgym-*.db"), key=lambda p: p.name, reverse=True) if backups_dir and backups_dir.is_dir() else []
+    counts = {}
+    for table in ("members", "subscriptions", "invoices", "payments", "checkins", "face_events"):
+        counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    unknown_faces = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM face_events WHERE result = 'rejected' AND member_id IS NULL AND external_member_id != ''"
+        ).fetchone()[0]
+    )
+    integrity = str(conn.execute("PRAGMA quick_check").fetchone()[0])
+    return {
+        "db_size_kb": round((db_size + wal_size) / 1024, 1),
+        "faces_count": len(face_files),
+        "faces_size_kb": round(faces_bytes / 1024, 1),
+        "backups_count": len(backups),
+        "latest_backup": backups[0].name if backups else "",
+        "counts": counts,
+        "unknown_faces": unknown_faces,
+        "integrity": integrity,
+    }
+
+
+def optimize_database(conn: sqlite3.Connection) -> dict:
+    """Dọn nhẹ dữ liệu: tách ảnh Base64 còn sót, dọn lượt mặt lạ rác cũ > 7 ngày,
+    cắt bớt raw_payload cũ ngoài 200 lượt gần nhất, gộp WAL, tối ưu index và sao lưu.
+    """
+    converted = _migrate_inline_face_images(conn)
+    deleted_stale_unknown = conn.execute(
+        """
+        DELETE FROM face_events
+        WHERE result = 'rejected' AND member_id IS NULL
+          AND occurred_at < datetime('now', '-7 days')
+        """
+    ).rowcount
+    trimmed_payloads = conn.execute(
+        """
+        UPDATE face_events
+        SET raw_payload = '{}'
+        WHERE id < COALESCE((SELECT MAX(id) - 200 FROM face_events), 0)
+          AND raw_payload != '{}' AND raw_payload != ''
+        """
+    ).rowcount
+    conn.commit()
+    db_dir = db_dir_for_conn(conn)
+    removed_orphan_files = 0
+    if db_dir is not None and (db_dir / "faces").is_dir():
+        referenced: set[str] = set()
+        for (ap,) in conn.execute("SELECT avatar_path FROM members WHERE avatar_path LIKE '/faces/%'").fetchall():
+            referenced.add(Path(ap).name)
+        for (rp,) in conn.execute("SELECT raw_payload FROM face_events WHERE raw_payload LIKE '%/faces/%'").fetchall():
+            for token in str(rp).split("/faces/")[1:]:
+                fname = token.split('"')[0].split("'")[0].split()[0]
+                if fname:
+                    referenced.add(fname)
+        for f in (db_dir / "faces").glob("*.*"):
+            if f.name.startswith("."):
+                continue
+            if f.name not in referenced:
+                try:
+                    f.unlink()
+                    removed_orphan_files += 1
+                except OSError:
+                    pass
+    conn.execute("PRAGMA optimize")
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.OperationalError:
+        pass
+    db_file = db_file_for_conn(conn)
+    backup_path = auto_backup_db(db_file, force=True) if db_file else None
+    health = database_health(conn)
+    return {
+        "converted_images": converted,
+        "deleted_stale_unknown": max(deleted_stale_unknown, 0),
+        "trimmed_payloads": max(trimmed_payloads, 0),
+        "removed_orphan_files": removed_orphan_files,
+        "backup_file": backup_path.name if backup_path else "",
+        "health": health,
+    }

@@ -1,7 +1,7 @@
 // Vòng 9 E4: form sửa hội viên/gói/khuyến mại phải gửi kèm version lúc mở
 // form (khóa lạc quan) để máy chủ chặn ghi đè khi đã có người sửa trước.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 for (const fn of ['memberForm', 'planForm', 'promotionForm']) {
   const start = src.indexOf('function ' + fn + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + fn);

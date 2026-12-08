@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import services
-from .db import init_db
+from .db import DEFAULT_DB_PATH, auto_backup_db, database_health, db_session, init_db, optimize_database
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # token -> {"user": ..., "created_at": epoch}. Token hết hạn sau 24h:
@@ -40,7 +40,7 @@ def get_token_user(token: str) -> dict | None:
         TOKENS.pop(token, None)
         return None
     try:
-        with init_db() as conn:
+        with db_session() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (entry["user_id"],)).fetchone()
     except Exception:
         return None
@@ -180,7 +180,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
             path = parsed.path
             payload = self.read_json(allow_list=(path == "/api/webhooks/sepay")) if method in {"POST", "PUT"} else {}
             if path == "/api/webhooks/sepay" and method == "POST":
-                with init_db() as conn:
+                with db_session() as conn:
                     result = services.apply_sepay_webhook(conn, payload, self.headers.get("X-Webhook-Token"))
                 self.send_json(result)
                 return
@@ -189,7 +189,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
                 return
             if path == "/api/login" and method == "POST":
-                with init_db() as conn:
+                with db_session() as conn:
                     user = services.authenticate(conn, str(payload.get("username", "")), str(payload.get("password", "")))
                 token = secrets.token_urlsafe(32)
                 TOKENS[token] = {
@@ -212,7 +212,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 user = {"id": None, "role": "device"}
             else:
                 user = self.require_user()
-            with init_db() as conn:
+            with db_session() as conn:
                 result = self.route_write(conn, method, path, payload, user)
             self.send_json(result)
         except PermissionError as exc:
@@ -236,7 +236,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
             raise PermissionError("PT không có quyền xem tài chính")
         if path in {"/api/users", "/api/audit-logs"} and user.get("role") != "admin":
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
-        with init_db() as conn:
+        with db_session() as conn:
             if path == "/api/dashboard":
                 result = services.strip_dashboard_financials(services.dashboard(conn), user.get("role", ""))
             elif path == "/api/members":
@@ -260,7 +260,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
             elif path == "/api/checkins":
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
             elif path == "/api/face-events":
-                result = services.list_face_events(conn)
+                since_id = int(query.get("since_id", 0) or 0)
+                result = services.list_face_events(conn, since_id=since_id)
+            elif path == "/api/data/health":
+                if user.get("role") != "admin":
+                    raise PermissionError("Chỉ quản trị viên mới xem chẩn đoán dữ liệu")
+                result = database_health(conn)
             elif path == "/api/reports":
                 result = services.report_summary(conn, query.get("from", ""), query.get("to", ""))
             elif path == "/api/expenses":
@@ -286,11 +291,18 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
                 with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
                     tmp_path = tmp.name
-                target = sqlite3.connect(tmp_path)
-                conn.backup(target)
-                target.close()
-                body = open(tmp_path, "rb").read()
-                os.unlink(tmp_path)
+                try:
+                    target = sqlite3.connect(tmp_path)
+                    try:
+                        conn.backup(target)
+                    finally:
+                        target.close()
+                    body = Path(tmp_path).read_bytes()
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Disposition", f'attachment; filename="qlgym-backup-{_dt.now().strftime("%Y%m%d-%H%M%S")}.db"')
@@ -466,10 +478,21 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.record_payment(conn, payload, int(user["id"]))
         if path == "/api/checkins" and method == "POST":
             return services.check_in(conn, payload, int(user["id"]) if user.get("id") is not None else None)
+        if path == "/api/data/optimize" and method == "POST":
+            if user.get("role") != "admin":
+                raise PermissionError("Chỉ quản trị viên mới có quyền tối ưu dữ liệu")
+            res = optimize_database(conn)
+            services.audit(conn, int(user["id"]), "optimize_database", f"Dọn nhẹ dữ liệu & tạo bản sao lưu {res.get('backup_file', '')}")
+            conn.commit()
+            return res
         if path == "/api/shutdown" and method == "POST":
             if user.get("role") == "trainer":
                 raise PermissionError("PT không được đóng cửa")
             result = services.close_all_open_checkins(conn)
+            try:
+                auto_backup_db(force=True)
+            except Exception:
+                pass
             threading.Thread(target=self._shutdown_soon, daemon=True).start()
             return result
         if checkout_match and method == "POST":
@@ -491,6 +514,22 @@ class QLGymHandler(BaseHTTPRequestHandler):
         raise services.GymError("Không tìm thấy API")
 
     def serve_static(self, path: str) -> None:
+        if path.startswith("/faces/"):
+            db_root = Path(os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve().parent
+            faces_dir = (db_root / "faces").resolve()
+            file_path = (faces_dir / path.removeprefix("/faces/").lstrip("/")).resolve()
+            if faces_dir not in file_path.parents or not file_path.is_file():
+                self.send_json({"error": "Không tìm thấy ảnh"}, 404)
+                return
+            body = file_path.read_bytes()
+            content_type = mimetypes.guess_type(file_path.name)[0] or "image/jpeg"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path in {"/", ""}:
             file_path = STATIC_DIR / "index.html"
         else:
@@ -507,6 +546,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             content_type += "; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if file_path.suffix in {".html", ".css", ".js"}:
+            self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -515,7 +556,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
 def dahahi_poll_loop() -> None:
     while True:
         try:
-            with init_db() as conn:
+            with db_session() as conn:
                 settings = services.get_dahahi_settings(conn)
                 if settings["enabled"] and (settings["domain"] or settings["api_url"]):
                     last_sync = settings["last_sync_at"]
@@ -535,6 +576,7 @@ def dahahi_poll_loop() -> None:
 def run(host: str = "127.0.0.1", port: int = 8765) -> None:
     try:
         init_db().close()
+        auto_backup_db()
     except sqlite3.OperationalError as exc:
         # OperationalError là con của DatabaseError nên phải bắt trước.
         if "locked" in str(exc):

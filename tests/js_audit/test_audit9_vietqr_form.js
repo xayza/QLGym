@@ -2,7 +2,7 @@
 // sẽ XÓA ngân hàng/số tài khoản (fillVietqrForm không ai gọi).
 // renderAll (chạy sau mỗi lần tải dữ liệu) phải gọi fillVietqrForm().
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 function grabFn(name) {
   const start = src.indexOf('function ' + name + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + name);

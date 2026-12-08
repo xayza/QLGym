@@ -2,7 +2,7 @@
 // đổi khi loadAll() chạy sau một thao tác lưu. Cần có hẹn giờ hỏi riêng
 // /api/notifications rồi vẽ lại chuông.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 if (!/setInterval\([^]*?api\(['"`]\/api\/notifications['"`]\)/s.test(src)) {
   throw new Error('không có hẹn giờ tự hỏi /api/notifications — chuông cũ đi khi app mở lâu');
 }

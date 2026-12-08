@@ -1,7 +1,7 @@
 // Audit 6: openNotification — mỗi loại chuông phải mở đúng chỗ.
 // Trích hàm thật từ app/static/app.js, stub $ / openMemberDetail / showPage.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const fnSrc = src.match(/function openNotification\(memberId, page\) \{[\s\S]*?\n\}/)[0];
 
 const calls = [];

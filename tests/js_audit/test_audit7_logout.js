@@ -1,7 +1,7 @@
 // Vòng 7: bấm Đăng xuất phải hủy phiên thật trên server (POST /api/logout),
 // không chỉ xóa token trong trình duyệt rồi để token cũ dùng tiếp được 24h.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 function grabFn(name) {
   const start = src.indexOf('function ' + name + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + name);

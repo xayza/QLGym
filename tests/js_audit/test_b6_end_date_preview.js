@@ -1,6 +1,6 @@
 // B6: xem trước ngày hết hạn phải khớp cách tính của máy chủ (kẹp cuối tháng).
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const localDateTextSrc = src.match(/function localDateText\(d\) \{[\s\S]*?\n\}/)[0];
 const fnSrc = src.match(/function subscriptionEndDate\([\s\S]*?\n\}/)[0];
 eval(localDateTextSrc + "\n" + fnSrc);

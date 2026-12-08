@@ -2,7 +2,7 @@
 // trong 5 giây mà xếp hết 20 cái thì hiện liên tiếp hơn 100 giây.
 // pollFaceEvents phải cắt hàng đợi còn tối đa 5 cái chờ mới nhất.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const start = src.indexOf('async function pollFaceEvents');
 if (start < 0) throw new Error('không tìm thấy pollFaceEvents');
 const body = src.slice(start, src.indexOf('\n}\n', start));

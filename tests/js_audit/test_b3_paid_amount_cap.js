@@ -1,6 +1,6 @@
 // B3: "Thu tiền ngay" vượt công nợ (do khuyến mại giảm giá) thì chỉ thu đúng phần còn nợ.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const fnSrc = src.match(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/)[0];
 eval(fnSrc);
 

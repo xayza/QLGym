@@ -24,7 +24,8 @@ OLD_TZ = os.environ.get("TZ")
 
 def set_tz_bangkok() -> None:
     os.environ["TZ"] = "Asia/Bangkok"
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 def restore_tz() -> None:
@@ -32,7 +33,8 @@ def restore_tz() -> None:
         os.environ.pop("TZ", None)
     else:
         os.environ["TZ"] = OLD_TZ
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 def utc_str_for_local(hour: int, minute: int = 0, days_ago: int = 0) -> str:
@@ -252,7 +254,7 @@ class PhoneTest(ServiceTest):
         self.conn.commit()
         from app.db import init_db as _init
 
-        _init(self.db_path)
+        _init(self.db_path).close()
         row = self.conn.execute("SELECT phone FROM members WHERE code = 'HV9001'").fetchone()
         self.assertEqual(row["phone"], "0901000002")
 
@@ -541,7 +543,7 @@ class LiveServerTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.db_path = Path(cls.tmp.name) / "live.db"
         os.environ["QLGYM_DB"] = str(cls.db_path)
-        init_db(cls.db_path)
+        init_db(cls.db_path).close()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), QLGymHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)

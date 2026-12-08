@@ -18,7 +18,8 @@ OLD_TZ = os.environ.get("TZ")
 
 def set_tz_bangkok() -> None:
     os.environ["TZ"] = "Asia/Bangkok"
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 def restore_tz() -> None:
@@ -26,7 +27,8 @@ def restore_tz() -> None:
         os.environ.pop("TZ", None)
     else:
         os.environ["TZ"] = OLD_TZ
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 def d(days: int) -> date:

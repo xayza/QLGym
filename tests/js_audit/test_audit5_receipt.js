@@ -1,6 +1,6 @@
 // Vòng 5 F1: biên nhận phải có mã hóa đơn và ngày thanh toán.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 function grab(re) { const m = src.match(re); if (!m) throw new Error('không tìm thấy: ' + re); return m[0]; }
 const pieces = [
   grab(/function esc\(value\) \{[\s\S]*?\n\}/),

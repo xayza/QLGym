@@ -1,6 +1,6 @@
 // Vòng 5 F5: gõ tìm kiếm hội viên / lịch sử ra vào phải debounce, không gọi loadAll mỗi phím.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 function grabListener(id) {
   const line = src.split('\n').find((l) => l.includes(`$('#${id}').addEventListener('input'`));

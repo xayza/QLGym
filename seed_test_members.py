@@ -13,13 +13,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import services
-from app.db import init_db
+from app.db import db_session
 
 TODAY = date.today()
 
 
 def main() -> None:
-    with init_db() as conn:
+    with db_session() as conn:
         plans = {}
         for months, price in [(1, 300000), (3, 800000), (6, 1500000), (12, 2700000)]:
             try:

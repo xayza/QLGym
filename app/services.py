@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
-from .db import normalize_phone, verify_password
+from .db import db_dir_for_conn, externalize_payload_images, normalize_phone, persist_face_image, verify_password
 
 
 class GymError(ValueError):
@@ -323,7 +323,7 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     face_seen = conn.execute(
         """
         SELECT id FROM face_events
-        WHERE member_id = ? AND result IN ('checkin', 'checkout', 'duplicate')
+        WHERE member_id = ? AND result IN ('checkin', 'checkout', 'duplicate', 'enrolled')
         ORDER BY id DESC LIMIT 1
         """,
         (int(member["id"]),),
@@ -341,6 +341,144 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     data["visits_total"] = int(attendance["visits"] or 0)
     data["last_checkin_at"] = _to_local_text(attendance["last_checkin"])
     return data
+
+
+def _batch_enrich_members(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+    """Làm giàu danh sách hội viên bằng 6 câu truy vấn gộp thay vì 8*N câu truy vấn lẻ,
+    giúp máy yếu chạy mượt ngay cả khi phòng tập có hàng nghìn hội viên.
+    """
+    if not rows:
+        return []
+    day_text = today().isoformat()
+    tz_mod = _tz_modifier()
+    member_ids = [int(r["id"]) for r in rows]
+    placeholders = ",".join("?" for _ in member_ids)
+
+    frozen_ids = {
+        int(r["member_id"])
+        for r in conn.execute(
+            f"SELECT DISTINCT member_id FROM subscriptions WHERE member_id IN ({placeholders}) AND status = 'active' AND frozen_until IS NOT NULL AND frozen_until >= ?",
+            (*member_ids, day_text),
+        ).fetchall()
+    }
+    upcoming_ids = {
+        int(r["member_id"])
+        for r in conn.execute(
+            f"SELECT DISTINCT member_id FROM subscriptions WHERE member_id IN ({placeholders}) AND status = 'active' AND start_date > ?",
+            (*member_ids, day_text),
+        ).fetchall()
+    }
+    active_by_member: dict[int, dict] = {}
+    for sub_row in conn.execute(
+        f"""
+        SELECT s.*, p.name AS plan_name, p.price_vnd AS plan_price_vnd, pr.name AS promotion_name
+        FROM subscriptions s
+        JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN promotions pr ON pr.id = s.promotion_id
+        WHERE s.member_id IN ({placeholders})
+          AND s.status = 'active' AND s.start_date <= ? AND s.end_date >= ?
+          AND (s.frozen_until IS NULL OR s.frozen_until < ?)
+          AND (s.sessions_total IS NULL OR s.sessions_used < s.sessions_total)
+        ORDER BY s.end_date DESC, s.id DESC
+        """,
+        (*member_ids, day_text, day_text, day_text),
+    ).fetchall():
+        mid = int(sub_row["member_id"])
+        if mid not in active_by_member:
+            active = dict(sub_row)
+            start_day = parse_date(active["start_date"])
+            end_day = parse_date(active["end_date"])
+            active["total_days"] = max((end_day - start_day).days + 1, 0)
+            active["days_remaining"] = max((end_day - today()).days + 1, 0)
+            if active.get("sessions_total") is not None:
+                active["sessions_remaining"] = max(int(active["sessions_total"]) - int(active["sessions_used"]), 0)
+            active_by_member[mid] = active
+
+    debt_by_member = {
+        int(r["member_id"]): int(r["debt"] or 0)
+        for r in conn.execute(
+            f"""
+            SELECT member_id, COALESCE(SUM(MAX(total_vnd - discount_vnd - paid_vnd, 0)), 0) AS debt
+            FROM invoices
+            WHERE member_id IN ({placeholders}) AND status != 'cancelled'
+            GROUP BY member_id
+            """,
+            tuple(member_ids),
+        ).fetchall()
+    }
+
+    face_ext_by_member: dict[int, str] = {}
+    for r in conn.execute(
+        f"""
+        SELECT member_id, external_member_id
+        FROM member_face_enrollments
+        WHERE member_id IN ({placeholders}) AND status = 'enrolled'
+        ORDER BY id DESC
+        """,
+        tuple(member_ids),
+    ).fetchall():
+        mid = int(r["member_id"])
+        if mid not in face_ext_by_member:
+            face_ext_by_member[mid] = str(r["external_member_id"])
+
+    face_seen_ids = {
+        int(r["member_id"])
+        for r in conn.execute(
+            f"""
+            SELECT DISTINCT member_id FROM face_events
+            WHERE member_id IN ({placeholders}) AND result IN ('checkin', 'checkout', 'duplicate', 'enrolled')
+            """,
+            tuple(member_ids),
+        ).fetchall()
+    }
+
+    att_by_member = {
+        int(r["member_id"]): r
+        for r in conn.execute(
+            f"""
+            SELECT member_id, COUNT(*) AS visits, COUNT(DISTINCT date(checkin_at, ?)) AS workout_days, MAX(checkin_at) AS last_checkin
+            FROM checkins
+            WHERE member_id IN ({placeholders}) AND result = 'accepted'
+            GROUP BY member_id
+            """,
+            (tz_mod, *member_ids),
+        ).fetchall()
+    }
+
+    result: list[dict] = []
+    for member in rows:
+        mid = int(member["id"])
+        data = dict(member)
+        active = active_by_member.get(mid)
+        if member["deleted_at"]:
+            status = "deleted"
+        elif member["is_locked"]:
+            status = "locked"
+        elif mid in frozen_ids:
+            status = "frozen"
+        elif active is not None:
+            status = "active"
+        elif (member["trial_until"] if "trial_until" in member.keys() else None) and member["trial_until"] >= day_text:
+            status = "trial"
+        elif mid in upcoming_ids:
+            status = "pending"
+        else:
+            status = "expired"
+        data["status"] = status
+        data["active_subscription"] = active
+        data["debt_vnd"] = debt_by_member.get(mid, 0)
+        face_ext = face_ext_by_member.get(mid, "")
+        data["face_external_id"] = face_ext
+        data["face_code"] = face_ext or str(member["code"])
+        seen = mid in face_seen_ids
+        data["face_seen"] = seen
+        data["face_status"] = "Đã nhận mặt" if seen else "Chờ quét mặt"
+        att = att_by_member.get(mid)
+        data["workout_days_total"] = int(att["workout_days"] or 0) if att else 0
+        data["visits_total"] = int(att["visits"] or 0) if att else 0
+        data["last_checkin_at"] = _to_local_text(att["last_checkin"]) if att else None
+        result.append(data)
+    return result
 
 
 def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
@@ -368,18 +506,22 @@ def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
             """,
             (q, q, q, q),
         ).fetchall()
-    members = [enrich_member(conn, row) for row in rows]
     if query:
         # Tìm không dấu: 'nguyen' vẫn ra 'Nguyễn'.
         needle = _strip_diacritics(query)
-        seen = {m["id"] for m in members}
+        seen = {int(r["id"]) for r in rows}
+        extra_rows = []
         for row in conn.execute("SELECT * FROM members WHERE deleted_at IS NULL").fetchall():
             if int(row["id"]) in seen:
                 continue
             hay = " ".join((_strip_diacritics(row["full_name"]), _strip_diacritics(row["code"]), _strip_diacritics(row["phone"])))
             if needle in hay:
-                members.append(enrich_member(conn, row))
+                extra_rows.append(row)
                 seen.add(int(row["id"]))
+        if extra_rows:
+            rows = list(rows) + extra_rows
+    members = _batch_enrich_members(conn, list(rows))
+    if query:
         members.sort(key=lambda m: m["full_name"].lower())
     return members
 
@@ -493,7 +635,7 @@ def create_member(conn: sqlite3.Connection, payload: dict, created_by: int | Non
                 str(payload.get("gender", "")).strip(),
                 birth_date,
                 str(payload.get("address", "")).strip(),
-                str(payload.get("avatar_path", "")).strip(),
+                persist_face_image(str(payload.get("avatar_path", "")).strip(), db_dir_for_conn(conn)),
                 str(payload.get("note", "")).strip(),
                 is_locked,
             ),
@@ -585,7 +727,7 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict, user_
                 str(payload.get("gender", current["gender"])).strip(),
                 birth_date,
                 str(payload.get("address", current["address"])).strip(),
-                str(payload.get("avatar_path", current["avatar_path"])).strip(),
+                persist_face_image(str(payload.get("avatar_path", current["avatar_path"])).strip(), db_dir_for_conn(conn)),
                 str(payload.get("note", current["note"])).strip(),
                 1 if payload.get("is_locked", current["is_locked"]) else 0,
                 member_id,
@@ -628,7 +770,11 @@ def set_member_face_code(conn: sqlite3.Connection, member_id: int, payload: dict
         raise GymError("Mã mặt này trùng mã hội viên của người khác")
     upsert_face_enrollment(conn, member_id, external_id)
     conn.execute(
-        "UPDATE face_events SET member_id = ? WHERE external_member_id = ? AND member_id IS NULL",
+        """
+        UPDATE face_events
+        SET member_id = ?, result = CASE WHEN result = 'rejected' THEN 'enrolled' ELSE result END
+        WHERE external_member_id = ? AND member_id IS NULL
+        """,
         (member_id, external_id),
     )
     conn.commit()
@@ -1356,12 +1502,19 @@ def invoice_debt(invoice: dict) -> int:
 
 def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> list[dict]:
     sql = """
-        SELECT i.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name, pr.name AS promotion_name
+        SELECT i.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar,
+               p.name AS plan_name, pr.name AS promotion_name,
+               pay_agg.last_paid AS last_paid_at, pay_agg.first_paid AS first_paid_at
         FROM invoices i
         JOIN members m ON m.id = i.member_id
         LEFT JOIN subscriptions s ON s.id = i.subscription_id
         LEFT JOIN plans p ON p.id = s.plan_id
         LEFT JOIN promotions pr ON pr.id = i.promotion_id
+        LEFT JOIN (
+            SELECT invoice_id, MAX(paid_at) AS last_paid, MIN(paid_at) AS first_paid
+            FROM payments
+            GROUP BY invoice_id
+        ) pay_agg ON pay_agg.invoice_id = i.id
     """
     params: tuple = ()
     if member_id:
@@ -1369,15 +1522,10 @@ def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> lis
         params = (member_id,)
     sql += " ORDER BY i.issued_at DESC, i.id DESC"
     data = rows_to_dicts(conn.execute(sql, params).fetchall())
+    today_iso = today().isoformat()
     for item in data:
-        paid = conn.execute(
-            "SELECT MAX(paid_at) AS last_paid, MIN(paid_at) AS first_paid FROM payments WHERE invoice_id = ?",
-            (item["id"],),
-        ).fetchone()
-        item["last_paid_at"] = paid["last_paid"]
-        item["first_paid_at"] = paid["first_paid"]
         item["debt_vnd"] = invoice_debt(item)
-        item["overdue"] = bool(item["debt_vnd"] > 0 and item.get("due_date") and item["due_date"] < today().isoformat() and item["status"] != "cancelled")
+        item["overdue"] = bool(item["debt_vnd"] > 0 and item.get("due_date") and item["due_date"] < today_iso and item["status"] != "cancelled")
     return data
 
 
@@ -1722,6 +1870,7 @@ def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | 
         ).fetchone()
         if exists is not None:
             return
+    stored_payload = externalize_payload_images(payload, db_dir_for_conn(conn))
     occurred_at = str(payload.get("occurred_at") or payload.get("event_time") or "").strip()
     occurred_at = _to_utc_text(occurred_at) if occurred_at else ""
     if occurred_at:
@@ -1738,7 +1887,7 @@ def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | 
                 payload.get("match_score"),
                 result,
                 occurred_at,
-                json.dumps(payload, ensure_ascii=False),
+                json.dumps(stored_payload, ensure_ascii=False),
             ),
         )
     else:
@@ -1754,7 +1903,7 @@ def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | 
                 external_event_id,
                 payload.get("match_score"),
                 result,
-                json.dumps(payload, ensure_ascii=False),
+                json.dumps(stored_payload, ensure_ascii=False),
             ),
         )
     conn.commit()
@@ -1857,7 +2006,10 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
             record_face_event(conn, payload, None, "rejected")
         return {"accepted": False, "action": "rejected", "message": str(exc), "member": None, "checkin": None}
     member_id = int(member["id"])
-    scan_image = str(_first_value(payload, ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")) or "").strip()
+    scan_image = persist_face_image(
+        str(_first_value(payload, ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")) or "").strip(),
+        db_dir_for_conn(conn),
+    )
     if scan_image and not member.get("avatar_path"):
         conn.execute("UPDATE members SET avatar_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (scan_image, member_id))
         conn.commit()
@@ -1886,7 +2038,8 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
             (member_id,),
         ).fetchone()
     try:
-        if open_row is not None and float(open_row["seconds_ago"] or 0) < 30:
+        force_checkout = str(payload.get("direction") or "").strip().lower() in {"out", "checkout"}
+        if open_row is not None and not force_checkout and float(open_row["seconds_ago"] or 0) < 30:
             record_face_event(conn, payload, member_id, "duplicate")
             return {
                 "accepted": True,
@@ -1927,21 +2080,43 @@ def delete_face_event(conn: sqlite3.Connection, event_id: int) -> dict:
     return {"deleted": True, "id": event_id}
 
 
-def list_face_events(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(
-        """
-        SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
-        FROM face_events e
-        LEFT JOIN members m ON m.id = e.member_id
-        ORDER BY e.occurred_at DESC, e.id DESC
-        LIMIT 50
-        """
-    ).fetchall()
+def list_face_events(conn: sqlite3.Connection, since_id: int = 0, limit: int = 50) -> list[dict]:
+    safe_limit = max(1, min(int(limit or 50), 200))
+    if since_id and int(since_id) > 0:
+        rows = conn.execute(
+            """
+            SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+            FROM face_events e
+            LEFT JOIN members m ON m.id = e.member_id
+            WHERE e.id > ?
+            ORDER BY e.occurred_at DESC, e.id DESC
+            LIMIT ?
+            """,
+            (int(since_id), safe_limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+            FROM face_events e
+            LEFT JOIN members m ON m.id = e.member_id
+            ORDER BY e.occurred_at DESC, e.id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
     events = [_localize_times(event, ("occurred_at",)) for event in rows_to_dicts(rows)]
-    for event in events:
-        if event["result"] == "rejected" and event.get("member_id"):
-            member = get_member(conn, int(event["member_id"]))
-            event["reason"] = "Hội viên đang bị tạm khóa" if member["is_locked"] else subscription_block_reason(conn, int(event["member_id"]))
+    rejected_mids = sorted({int(e["member_id"]) for e in events if e["result"] == "rejected" and e.get("member_id")})
+    if rejected_mids:
+        placeholders = ",".join("?" for _ in rejected_mids)
+        locked_map = {
+            int(r["id"]): bool(r["is_locked"])
+            for r in conn.execute(f"SELECT id, is_locked FROM members WHERE id IN ({placeholders})", tuple(rejected_mids)).fetchall()
+        }
+        for event in events:
+            if event["result"] == "rejected" and event.get("member_id"):
+                mid = int(event["member_id"])
+                event["reason"] = "Hội viên đang bị tạm khóa" if locked_map.get(mid) else subscription_block_reason(conn, mid)
     return events
 
 
@@ -2873,9 +3048,10 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
         LEFT JOIN checkins c ON c.member_id = m.id AND c.result = 'accepted'
         WHERE m.deleted_at IS NULL
         GROUP BY m.id
-        HAVING last_checkin IS NULL OR date(last_checkin, ?) <= date(?, '-14 days')
+        HAVING (last_checkin IS NULL AND MIN(s.start_date) <= date(?, '-14 days'))
+            OR date(last_checkin, ?) <= date(?, '-14 days')
         ORDER BY last_checkin
-        """, (today().isoformat(), _tz_modifier(), today().isoformat())
+        """, (today().isoformat(), today().isoformat(), _tz_modifier(), today().isoformat())
     ).fetchall()
     new_members = conn.execute(
         "SELECT COUNT(*) AS total FROM members WHERE date(created_at, ?) BETWEEN ? AND ? AND deleted_at IS NULL",

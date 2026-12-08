@@ -1,7 +1,7 @@
 // Audit 6: frameQuality — khóa hành vi kiểm tra sáng/nét/chính giữa của camera.
 // Trích hàm thật từ app/static/app.js, chạy với canvas/video giả lập.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const fnSrc = src.match(/function frameQuality\(video\) \{[\s\S]*?\n\}/)[0];
 
 // Canvas giả: getImageData trả pixel theo hàm gray(x, y) do test cung cấp.

@@ -3,7 +3,7 @@
 // pollFaceEvents phải gom mọi sự kiện mới (id > lastFaceEventId) và đưa vào
 // hàng đợi; showScanToast phải hiện lần lượt từng cái trong hàng đợi.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 function grabFn(name) {
   const start = src.indexOf('function ' + name + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + name);

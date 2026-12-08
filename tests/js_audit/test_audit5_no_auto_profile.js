@@ -1,6 +1,6 @@
 // Vòng 5 F2: sau khi thu tiền / check-in tay, hồ sơ hội viên KHÔNG được tự bật lên.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 function grabFn(name) {
   const start = src.indexOf('function ' + name + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + name);

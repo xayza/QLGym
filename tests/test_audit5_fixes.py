@@ -47,20 +47,27 @@ class SeedIdempotencyTest(unittest.TestCase):
     """Chạy seed 2 lần liên tiếp không được trùng khuyến mại/sản phẩm."""
 
     def test_seed_twice_no_duplicates(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "seed.db"
-            module = load_seed_module(db_path)
-            module.main()
-            module.main()
-            conn = init_db(db_path)
-            try:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM promotions").fetchone()[0], 3)
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM members").fetchone()[0], 8)
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 4)
-            finally:
-                conn.close()
+        old_db = os.environ.get("QLGYM_DB")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                db_path = Path(tmp) / "seed.db"
+                module = load_seed_module(db_path)
+                module.main()
+                module.main()
+                conn = init_db(db_path)
+                try:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM promotions").fetchone()[0], 3)
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM members").fetchone()[0], 8)
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 4)
+                finally:
+                    conn.close()
+        finally:
+            if old_db is None:
+                os.environ.pop("QLGYM_DB", None)
+            else:
+                os.environ["QLGYM_DB"] = old_db
 
 
 class AuditActorTest(ServiceTest):

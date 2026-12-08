@@ -173,7 +173,7 @@ class LiveServerTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.db_path = Path(cls.tmp.name) / "live.db"
         os.environ["QLGYM_DB"] = str(cls.db_path)
-        init_db(cls.db_path)
+        init_db(cls.db_path).close()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), QLGymHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)

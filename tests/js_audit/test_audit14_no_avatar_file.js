@@ -2,7 +2,7 @@
 // (memberForm chỉ có avatar_path ẩn, ảnh mặt lấy từ máy quét) nên nhánh
 // đọc avatar_file trong hàm lưu form là mã chết — dọn đi như vòng 9 E6.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 if (/avatar_file/.test(src)) {
   throw new Error('còn nhánh đọc avatar_file trong khi không form nào có ô tải file ảnh');
 }

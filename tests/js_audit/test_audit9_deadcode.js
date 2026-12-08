@@ -3,7 +3,7 @@
 // (fillVietqrForm không nằm trong danh sách này: nó phải được GỌI, xem
 // test_audit9_vietqr_form.js.)
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const dead = [
   'renderActionList', 'previewAvatar', 'renderPt', 'renderClasses',
   'deleteTrainer', 'updatePtSession', 'bookClassPrompt', 'viewClassBookings',

@@ -2,7 +2,7 @@
 // dấu đã đọc HẾT (lastFaceEventId nhảy tới id lớn nhất), chỉ hiện tối đa 5
 // thông báo mới nhất, và 495 cái còn lại không được hiện lại ở lần poll sau.
 const fs = require('fs');
-const src = fs.readFileSync('/home/hatch/workspace/qlgym-app/app/static/app.js', 'utf8');
+const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 function grabAsyncFn(name) {
   const start = src.indexOf('async function ' + name + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + name);

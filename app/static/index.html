@@ -3,41 +3,132 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Club Gym Bắc Cường</title>
+  <title>Club Gym Bắc Cường — Quản lý phòng tập</title>
   <link rel="icon" type="image/png" href="data:image/png;base64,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" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261208d" />
 </head>
 <body>
   <div id="loginView" class="login-shell">
     <section class="login-card">
-      <div class="brand-logo login-logo" role="img" aria-label="Club Gym Bắc Cường"></div>
+      <div class="login-brand-plate">
+        <div class="brand-logo login-logo" role="img" aria-label="Club Gym Bắc Cường"></div>
+      </div>
+      <div class="login-pill">Hệ thống quản lý phòng tập Local · LAN Face ID</div>
       <h1>Club Gym Bắc Cường</h1>
-      <p>Quản lý phòng gym local, dữ liệu lưu trên máy.</p>
+      <p>Quản lý hội viên, gói tập, thu tiền VietQR và điểm danh khuôn mặt tự động ngay trên máy chủ tại quầy.</p>
       <form id="loginForm">
-        <label>Tên đăng nhập<input name="username" value="admin" autocomplete="username" required /></label>
-        <label>Mật khẩu<input name="password" type="password" value="admin123" autocomplete="current-password" required /></label>
-        <button class="primary" type="submit">Đăng nhập</button>
+        <label>
+          <span>Tên đăng nhập</span>
+          <div class="input-icon-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg>
+            <input name="username" value="admin" autocomplete="username" placeholder="Nhập tài khoản..." required />
+          </div>
+        </label>
+        <label>
+          <span>Mật khẩu</span>
+          <div class="input-icon-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input name="password" type="password" value="admin123" autocomplete="current-password" placeholder="Nhập mật khẩu..." required />
+          </div>
+        </label>
+        <button class="primary login-submit" type="submit">Đăng nhập vào quầy</button>
       </form>
-      <small>Tài khoản thử: admin / admin123</small>
+      <div class="login-hint">
+        <small>Tài khoản mặc định: <strong>admin</strong> / <strong>admin123</strong></small>
+      </div>
     </section>
   </div>
 
   <div id="appView" class="app-shell hidden">
     <aside class="sidebar">
-      <div><div class="brand-logo sidebar-logo" role="img" aria-label="Club Gym Bắc Cường"></div><small>Quản lý phòng gym</small></div>
-      <nav>
-        <button data-page="dashboard" class="nav active"><span>Tổng quan</span><small>Hôm nay</small></button>
-        <button data-page="members" class="nav"><span>Hội viên</span><small>Hồ sơ</small></button>
-        <button data-page="plans" class="nav"><span>Gói tập</span><small>Giá & hạn</small></button>
-        <button data-page="promotions" class="nav"><span>Khuyến mại</span><small>Ưu đãi</small></button>
-        <button data-page="payments" class="nav"><span>Thanh toán</span><small>Công nợ</small></button>
-        <button data-page="checkins" class="nav"><span>Lịch sử ra vào</span><small>Tra cứu</small></button>
-        <button data-page="pos" class="nav"><span>Bán hàng</span><small>Nước & sản phẩm</small></button>
-        <button data-page="reports" class="nav"><span>Báo cáo</span><small>Doanh thu & chi phí</small></button>
-        <button data-page="users" class="nav"><span>Tài khoản</span><small>Phân quyền</small></button>
+      <div class="sidebar-brand">
+        <div class="brand-logo sidebar-logo" role="img" aria-label="Club Gym Bắc Cường"></div>
+        <div class="sidebar-brand-sub">
+          <span class="status-dot"></span>
+          <small>Quản lý vận hành phòng tập</small>
+        </div>
+      </div>
+
+      <nav aria-label="Menu chính">
+        <button data-page="dashboard" class="nav active">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span>Tổng quan</span>
+          </span>
+          <small>Hôm nay</small>
+        </button>
+        <button data-page="members" class="nav">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Hội viên</span>
+          </span>
+          <small>Hồ sơ</small>
+        </button>
+        <button data-page="subscriptions" class="nav">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></svg>
+            <span>Đăng ký gói</span>
+          </span>
+          <small>Bảo lưu</small>
+        </button>
+        <button data-page="plans" class="nav">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6.5 6.5 11 11"/><path d="m21 21-1-1"/><path d="m3 3 1 1"/><path d="m18 22 4-4"/><path d="m2 6 4-4"/><path d="m3 10 7-7"/><path d="m14 21 7-7"/></svg>
+            <span>Gói tập</span>
+          </span>
+          <small>Giá & hạn</small>
+        </button>
+        <button data-page="promotions" class="nav">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5" rx="1"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>
+            <span>Khuyến mại</span>
+          </span>
+          <small>Ưu đãi</small>
+        </button>
+        <button data-page="payments" class="nav" data-role-hide="trainer">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span>Thanh toán</span>
+          </span>
+          <small>Công nợ</small>
+        </button>
+        <button data-page="checkins" class="nav">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7 18a5 5 0 0 1 10 0"/></svg>
+            <span>Điểm danh</span>
+          </span>
+          <small>Ra vào</small>
+        </button>
+        <button data-page="pos" class="nav" data-role-hide="trainer">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+            <span>Bán hàng</span>
+          </span>
+          <small>Quầy nước</small>
+        </button>
+        <button data-page="reports" class="nav" data-role-hide="trainer">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span>Báo cáo</span>
+          </span>
+          <small>Thống kê</small>
+        </button>
+        <button data-page="users" class="nav" data-role-only="admin">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Tài khoản</span>
+          </span>
+          <small>Phân quyền</small>
+        </button>
       </nav>
+
       <div class="sidebar-foot">
-        <div id="userInfo"></div>
+        <div class="user-card">
+          <div class="user-avatar-chip" id="userAvatarChip">AD</div>
+          <div class="user-meta">
+            <div id="userInfo">Quản trị viên</div>
+          </div>
+        </div>
         <button id="logoutBtn" class="ghost">Đăng xuất</button>
       </div>
     </aside>
@@ -51,44 +142,129 @@
             <p id="pageSubtitle">Theo dõi nhanh tình hình phòng tập hôm nay.</p>
           </div>
         </div>
+
         <div class="top-actions">
           <div class="global-search">
-            <input id="globalSearch" placeholder="Tìm hội viên: tên, SĐT, mã" autocomplete="off" />
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="globalSearch" placeholder="Tìm nhanh hội viên (tên, SĐT, mã) — nhấn /" autocomplete="off" />
             <div id="globalSearchResults" class="global-search-results hidden"></div>
           </div>
+
           <div class="bell-wrap">
-            <button id="bellBtn" class="secondary bell-btn" onclick="toggleBell(event)" aria-label="Thông báo">🔔<span id="bellBadge" class="bell-badge hidden">0</span></button>
+            <button id="bellBtn" class="secondary bell-btn" onclick="toggleBell(event)" aria-label="Thông báo" title="Thông báo hệ thống">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="19" height="19" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+              <span id="bellBadge" class="bell-badge hidden">0</span>
+            </button>
             <div id="bellPanel" class="bell-panel hidden"></div>
           </div>
-          <button id="quickMemberBtn" class="secondary">+ Hội viên</button>
-          <button id="quickSubscriptionBtn" class="secondary">+ Đăng ký</button>
-          <button id="quickCheckinBtn" class="secondary">Check-in</button>
-          <button id="quickPaymentBtn" class="primary">Thu tiền</button>
-          <button id="refreshBtn" class="secondary">Làm mới</button>
-          <button id="closeShopBtn" class="secondary">Đóng cửa</button>
+
+          <button id="quickMemberBtn" class="secondary">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            <span>Hội viên</span>
+          </button>
+          <button id="quickSubscriptionBtn" class="secondary">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Đăng ký</span>
+          </button>
+          <button id="quickCheckinBtn" class="secondary">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+            <span>Check-in</span>
+          </button>
+          <button id="quickPaymentBtn" class="primary" data-role-hide="trainer">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span>Thu tiền</span>
+          </button>
+          <button id="refreshBtn" class="secondary" title="Tải lại dữ liệu mới nhất">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            <span>Làm mới</span>
+          </button>
+          <button id="closeShopBtn" class="secondary" title="Check-out toàn bộ khách còn trong phòng và tắt ứng dụng">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            <span>Đóng cửa</span>
+          </button>
         </div>
       </header>
 
       <section id="dashboardPage" class="page">
         <div class="quick-actions">
-          <button class="primary" onclick="newMember()">+ Hội viên</button>
-          <button class="secondary" onclick="showPage('payments')">Thu tiền</button>
-          <button class="secondary" onclick="newSale()">Bán hàng</button>
-          <button class="secondary" onclick="showPage('checkins')">Điểm danh</button>
+          <button class="primary" onclick="newMember()">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            <span>Thêm hội viên mới</span>
+          </button>
+          <button class="secondary" onclick="newSubscription()">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span>Đăng ký gói tập</span>
+          </button>
+          <button class="secondary" data-role-hide="trainer" onclick="showPage('payments')">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span>Thu tiền &amp; công nợ</span>
+          </button>
+          <button class="secondary" data-role-hide="trainer" onclick="newSale()">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+            <span>Bán nước / sản phẩm</span>
+          </button>
+          <button class="secondary" onclick="showPage('checkins')">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Điểm danh &amp; máy quét</span>
+          </button>
         </div>
+
         <div id="statGrid" class="stat-grid"></div>
-        <div class="grid two">
+
+        <div class="grid two dashboard-grid">
           <article class="card">
-            <h3>Sắp hết hạn</h3>
+            <div class="section-head">
+              <div>
+                <h3>Gói sắp hết hạn</h3>
+                <small class="section-sub">Trong vòng 30 ngày tới chưa xếp gói nối tiếp</small>
+              </div>
+              <button class="secondary small-btn" type="button" onclick="showPage('subscriptions')">Xem tất cả</button>
+            </div>
             <div id="expiringList" class="list"></div>
+          </article>
+
+          <article class="card">
+            <div class="section-head">
+              <div>
+                <h3>Đang tập trong phòng</h3>
+                <small class="section-sub">Khách đã check-in và chưa check-out</small>
+              </div>
+              <button class="secondary small-btn" type="button" onclick="setCheckinFilter('inside')">Lịch sử ra vào</button>
+            </div>
+            <div id="insideNowList" class="list"></div>
+          </article>
+
+          <article class="card">
+            <div class="section-head">
+              <div>
+                <h3>Gói tập được chọn nhiều</h3>
+                <small class="section-sub">Phân bổ lượt đăng ký theo gói tập</small>
+              </div>
+              <button class="secondary small-btn" type="button" onclick="showPage('plans')">Quản lý gói</button>
+            </div>
+            <div id="popularPlansList" class="list"></div>
+          </article>
+
+          <article class="card">
+            <div class="section-head">
+              <div>
+                <h3>Ưu đãi &amp; Nhắc việc hôm nay</h3>
+                <small class="section-sub">Khuyến mại đang mở, sinh nhật, tập thử &amp; tồn kho</small>
+              </div>
+              <button class="secondary small-btn" type="button" onclick="showPage('promotions')">Khuyến mại</button>
+            </div>
+            <div id="dashboardHighlights" class="list"></div>
           </article>
         </div>
       </section>
 
       <section id="membersPage" class="page hidden">
         <div class="toolbar">
-          <input id="memberSearch" placeholder="Tìm theo tên, SĐT, mã hội viên" />
-          <button id="newMemberBtn" class="primary">+ Hội viên</button>
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="memberSearch" placeholder="Tìm theo tên, SĐT, mã hội viên..." />
+          </div>
+          <button id="newMemberBtn" class="primary">+ Thêm hội viên</button>
         </div>
         <div class="member-filters" id="memberFilters">
           <button class="secondary small-btn active" data-filter="all">Tất cả</button>
@@ -106,44 +282,77 @@
       </section>
 
       <section id="plansPage" class="page hidden">
-        <div class="toolbar"><span></span><button id="newPlanBtn" class="primary">+ Gói tập</button></div>
+        <div class="toolbar">
+          <p class="toolbar-note">Thiết lập thời hạn, đơn giá và giới hạn số buổi cho các gói tập đang mở bán.</p>
+          <button id="newPlanBtn" class="primary">+ Thêm gói tập</button>
+        </div>
         <div class="card table-card"><table id="plansTable"></table></div>
       </section>
 
       <section id="promotionsPage" class="page hidden">
-        <div class="toolbar"><span></span><button id="newPromotionBtn" class="primary">+ Khuyến mại</button></div>
+        <div class="toolbar">
+          <p class="toolbar-note">Hệ thống tự động gợi ý chương trình ưu đãi có lợi nhất khi đăng ký gói mới hoặc gia hạn.</p>
+          <button id="newPromotionBtn" class="primary">+ Thêm khuyến mại</button>
+        </div>
         <div class="card table-card"><table id="promotionsTable"></table></div>
       </section>
 
       <section id="subscriptionsPage" class="page hidden">
-        <div class="toolbar"><span></span><button id="newSubscriptionBtn" class="primary">+ Đăng ký gói</button></div>
+        <div class="toolbar">
+          <p class="toolbar-note">Quản lý toàn bộ hợp đồng gói tập: gia hạn, đổi gói, bảo lưu, chuyển nhượng và hoàn tiền hủy gói.</p>
+          <button id="newSubscriptionBtn" class="primary">+ Đăng ký gói</button>
+        </div>
         <div class="card table-card"><table id="subscriptionsTable"></table></div>
       </section>
 
       <section id="paymentsPage" class="page hidden">
-        <div class="toolbar"><span></span><button id="newPaymentBtn" class="primary">+ Thu tiền</button></div>
-        <article class="card" style="margin-bottom:16px">
-          <h3>VietQR — nhận tiền tự động qua SePay</h3>
-          <p style="color:var(--muted);margin:0 0 12px">Nhập ngân hàng và số tài khoản để app hiện mã QR cho khách quét. Nhập mã SePay (my.sepay.vn → Cài đặt → API) để app tự kiểm tra tiền về và hiện Đã thanh toán.</p>
-          <div class="form-grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
-            <label>Ngân hàng (mã, vd MB, VCB)<input id="vietqrBank" placeholder="MB" /></label>
-            <label>Số tài khoản<input id="vietqrAccount" inputmode="numeric" /></label>
-            <label>Tên tài khoản<input id="vietqrName" /></label>
-            <label>Mã SePay (API token)<input id="vietqrSepay" type="password" placeholder="Để trống nếu chưa có" /></label>
+        <div class="toolbar">
+          <div id="paymentSummaryStrip" class="summary-strip"></div>
+          <button id="newPaymentBtn" class="primary">+ Thu tiền</button>
+        </div>
+
+        <details id="vietqrPanel" class="card collapsible-card" style="margin-bottom:16px">
+          <summary class="collapsible-head">
+            <div>
+              <h3>Cấu hình VietQR &amp; nhận tiền tự động qua SePay</h3>
+              <p>Hiện mã QR chuyển khoản đúng số tiền &amp; tự động gạch nợ khi có biến động số dư SePay.</p>
+            </div>
+            <span id="vietqrConfigBadge" class="badge partial">Cài đặt</span>
+          </summary>
+          <div class="collapsible-body">
+            <div class="form-grid four-col" data-role-only="admin">
+              <label>Ngân hàng (mã, vd MB, VCB)<input id="vietqrBank" placeholder="MB" /></label>
+              <label>Số tài khoản<input id="vietqrAccount" inputmode="numeric" placeholder="Nhập số tài khoản..." /></label>
+              <label>Tên chủ tài khoản<input id="vietqrName" placeholder="NGUYEN VAN A" /></label>
+              <label>Mã SePay (API token)<input id="vietqrSepay" type="password" placeholder="Để trống nếu chưa đổi" /></label>
+            </div>
+            <div class="actions" style="margin-top:14px" data-role-only="admin">
+              <button class="primary small-btn" type="button" onclick="saveVietqr()">Lưu cấu hình VietQR</button>
+            </div>
           </div>
-          <div class="actions" style="margin-top:12px"><button class="primary small-btn" onclick="saveVietqr()">Lưu VietQR</button></div>
-        </article>
+        </details>
+
         <div class="payments-stack">
-          <article class="card table-card"><h3>Hóa đơn / công nợ</h3><table id="invoicesTable"></table></article>
-          <article class="card table-card"><h3>Lịch sử thanh toán</h3><table id="paymentsTable"></table></article>
+          <article class="card table-card">
+            <div class="card-head"><h3>Hóa đơn &amp; Công nợ</h3></div>
+            <table id="invoicesTable"></table>
+          </article>
+          <article class="card table-card">
+            <div class="card-head"><h3>Lịch sử thu tiền</h3></div>
+            <table id="paymentsTable"></table>
+          </article>
         </div>
       </section>
 
       <section id="checkinsPage" class="page hidden">
         <div class="toolbar">
-          <input id="checkinSearch" placeholder="Tìm lịch sử theo tên, SĐT, mã" />
-          <button id="newCheckinBtn" class="primary">+ Check-in</button>
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="checkinSearch" placeholder="Tìm lịch sử ra vào theo tên, SĐT, mã..." />
+          </div>
+          <button id="newCheckinBtn" class="primary">+ Check-in thủ công</button>
         </div>
+
         <div class="member-filters" id="checkinFilters">
           <button class="secondary small-btn active" data-filter="all">Tất cả</button>
           <button class="secondary small-btn" data-filter="today">Hôm nay</button>
@@ -151,57 +360,80 @@
           <button class="secondary small-btn" data-filter="face">Quét mặt</button>
           <button class="secondary small-btn" data-filter="manual">Thủ công</button>
         </div>
-        <p id="deviceInfo" class="device-info"></p>
-        <article class="card dahahi-card">
-          <div>
-            <h3>Kết nối máy quét mặt DAHAHI DAH-1017</h3>
-            <p>Cắm máy DAH-1017 vào LAN cùng mạng với máy tính chạy QLGym. Nhập website DAHAHI, API Secret Key và mã thiết bị. Hội viên đưa mặt vào máy đăng ký, máy tự tạo mã và app tự gắn mã đó cho hội viên.</p>
-          </div>
-          <form id="dahahiForm" class="dahahi-form">
-            <label>Website DAHAHI<input name="domain" placeholder="https://..." /></label>
-            <label>API URL (nếu hãng cấp riêng)<input name="api_url" placeholder="Để trống nếu dùng website" /></label>
-            <label>App key<input name="app_key" /></label>
-            <label>API Secret Key<input name="secret_key" type="password" placeholder="Đã lưu thì để trống" /></label>
-            <label>Mã thiết bị<input name="device_code" /></label>
-            <label>Đồng bộ mỗi (phút)<input name="poll_minutes" type="number" min="1" /></label>
-            <label class="checkbox"><input name="enabled" type="checkbox" /> Tự đồng bộ DAHAHI</label>
-            <div class="actions">
-              <button class="primary" type="submit">Lưu kết nối</button>
-              <button class="secondary" id="dahahiSyncBtn" type="button">Đồng bộ ngay</button>
-            </div>
-            <p id="dahahiStatus" class="device-info"></p>
-          </form>
-        </article>
-        <article class="card simulate-card">
-          <h3>Chưa có máy? Quét thử giả lập</h3>
-          <p>Bấm nút dưới đây để app đóng vai máy DAH-1017 gửi một lượt quét. Dùng để test luồng điểm danh, thông báo và tự gắn mã mặt ngay trên máy tính, không cần máy thật.</p>
-          <div class="actions">
-            <select id="simulateMember"></select>
-            <button class="primary" id="simulateScanBtn" type="button">Quét mặt giả lập</button>
-            <button class="secondary" id="simulateUnknownBtn" type="button">Mặt lạ giả lập</button>
-            <button class="secondary" id="openCameraBtn" type="button">Mở camera laptop</button>
-          </div>
-          <div id="cameraBox" class="camera-box hidden">
-            <video id="cameraVideo" autoplay playsinline muted></video>
-            <div class="actions">
-              <button class="primary" id="captureScanBtn" type="button">Chụp mặt &amp; quét thử</button>
-              <button class="secondary" id="closeCameraBtn" type="button">Tắt camera</button>
+
+        <article id="unknownFaceCard" class="card unknown-face-card">
+          <div class="section-head">
+            <div>
+              <h3>Mặt mới chưa gắn hội viên</h3>
+              <p style="margin:4px 0 0">Nếu khách đã quét trên máy DAH-1017 nhưng mã khác mã hội viên, gắn 1 lần tại đây để tự động nhận từ lần sau.</p>
             </div>
           </div>
-        </article>
-        <article class="card unknown-face-card">
-          <h3>Mặt mới chưa gắn hội viên</h3>
-          <p>Nếu hội viên đã đưa mặt vào DAH-1017 nhưng mã trên máy khác mã hội viên, gắn mã đó một lần ở đây. Sau đó app tự nhận các lần quét tiếp theo.</p>
           <div id="unknownFaces" class="list"></div>
         </article>
-        <div class="card table-card"><table id="checkinsTable"></table></div>
+
+        <div class="card table-card" style="margin-bottom:16px"><table id="checkinsTable"></table></div>
+
+        <div class="grid two checkin-tools-grid">
+          <details class="card collapsible-card dahahi-card" open>
+            <summary class="collapsible-head">
+              <div>
+                <h3>Kết nối máy quét mặt DAHAHI DAH-1017</h3>
+                <p>Đồng bộ qua LAN / Cloud API DAHAHI &amp; nhận Webhook trực tiếp</p>
+              </div>
+              <span class="badge frozen">Thiết bị</span>
+            </summary>
+            <div class="collapsible-body">
+              <p id="deviceInfo" class="device-info"></p>
+              <form id="dahahiForm" class="dahahi-form">
+                <label>Website DAHAHI<input name="domain" placeholder="https://..." /></label>
+                <label>API URL (nếu hãng cấp riêng)<input name="api_url" placeholder="Để trống nếu dùng website" /></label>
+                <label>App key<input name="app_key" /></label>
+                <label>API Secret Key<input name="secret_key" type="password" placeholder="Đã lưu thì để trống" /></label>
+                <label>Mã thiết bị<input name="device_code" /></label>
+                <label>Đồng bộ mỗi (phút)<input name="poll_minutes" type="number" min="1" /></label>
+                <label class="checkbox full"><input name="enabled" type="checkbox" /> Tự đồng bộ DAHAHI định kỳ</label>
+                <div class="actions">
+                  <button class="primary small-btn" type="submit">Lưu kết nối</button>
+                  <button class="secondary small-btn" id="dahahiSyncBtn" type="button">Đồng bộ ngay</button>
+                </div>
+                <p id="dahahiStatus" class="device-info"></p>
+              </form>
+            </div>
+          </details>
+
+          <details class="card collapsible-card simulate-card" open>
+            <summary class="collapsible-head">
+              <div>
+                <h3>Quét thử giả lập &amp; Camera Laptop</h3>
+                <p>Kiểm thử nhanh luồng thông báo điểm danh và tự gắn mã khuôn mặt ngay trên máy tính</p>
+              </div>
+              <span class="badge trial">Kiểm thử</span>
+            </summary>
+            <div class="collapsible-body">
+              <div class="actions" style="margin-top:4px">
+                <select id="simulateMember"></select>
+                <button class="primary small-btn" id="simulateScanBtn" type="button">Quét Check-in giả lập</button>
+                <button class="secondary small-btn" id="simulateCheckoutBtn" type="button">Quét Check-out giả lập</button>
+                <button class="secondary small-btn" id="simulateUnknownBtn" type="button">Mặt lạ giả lập</button>
+                <button class="secondary small-btn" id="openCameraBtn" type="button">Mở camera laptop</button>
+              </div>
+              <div id="cameraBox" class="camera-box hidden">
+                <video id="cameraVideo" autoplay playsinline muted></video>
+                <div class="actions" style="margin-top:10px">
+                  <button class="primary small-btn" id="captureScanBtn" type="button">Chụp mặt &amp; quét thử</button>
+                  <button class="secondary small-btn" id="closeCameraBtn" type="button">Tắt camera</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
       </section>
 
       <section id="ptPage" class="page hidden">
         <div class="toolbar"><button id="newTrainerBtn" class="primary">+ PT</button><button id="newPtSessionBtn" class="secondary">+ Lịch PT</button></div>
         <div class="grid two">
-          <article class="card table-card"><h3>Huấn luyện viên</h3><table id="trainersTable"></table></article>
-          <article class="card table-card"><h3>Lịch PT</h3><table id="ptSessionsTable"></table></article>
+          <article class="card table-card"><div class="card-head"><h3>Huấn luyện viên</h3></div><table id="trainersTable"></table></article>
+          <article class="card table-card"><div class="card-head"><h3>Lịch PT</h3></div><table id="ptSessionsTable"></table></article>
         </div>
       </section>
 
@@ -211,10 +443,19 @@
       </section>
 
       <section id="posPage" class="page hidden">
-        <div class="toolbar"><button id="newProductBtn" class="primary">+ Sản phẩm</button><button id="newSaleBtn" class="secondary">Bán hàng</button></div>
+        <div class="toolbar">
+          <p class="toolbar-note">Quản lý nước uống, thực phẩm bổ sung, phụ kiện tập luyện và ghi nhận doanh thu tại quầy.</p>
+          <div class="actions">
+            <button id="newSaleBtn" class="primary">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+              <span>Bán hàng</span>
+            </button>
+            <button id="newProductBtn" class="secondary">+ Thêm sản phẩm</button>
+          </div>
+        </div>
         <div class="grid two">
-          <article class="card table-card"><h3>Sản phẩm & tồn kho</h3><table id="productsTable"></table></article>
-          <article class="card table-card"><h3>Lịch sử bán</h3><table id="salesTable"></table></article>
+          <article class="card table-card"><div class="card-head"><h3>Sản phẩm &amp; Tồn kho</h3></div><table id="productsTable"></table></article>
+          <article class="card table-card"><div class="card-head"><h3>Lịch sử bán hàng</h3></div><table id="salesTable"></table></article>
         </div>
       </section>
 
@@ -233,36 +474,66 @@
             <button class="secondary small-btn" type="button" onclick="exportCsv('payments')">Xuất thanh toán</button>
             <button class="secondary small-btn" type="button" onclick="exportCsv('checkins')">Xuất ra vào</button>
             <button class="secondary small-btn" type="button" onclick="exportCsv('subscriptions')">Xuất đăng ký</button>
-            <button class="secondary small-btn" type="button" onclick="downloadBackup()">Sao lưu</button>
+            <button class="secondary small-btn" type="button" data-role-only="admin" onclick="downloadBackup()">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Sao lưu DB</span>
+            </button>
           </span>
         </form>
-        <div id="reportStats" class="stat-grid"></div>
+        <div id="reportStats" class="stat-grid four-col-stats"></div>
         <div class="grid two">
-          <article class="card"><h3>Doanh thu theo gói</h3><div id="reportByPlan" class="list"></div></article>
-          <article class="card"><h3>Giờ cao điểm</h3><div id="reportPeakHours" class="list"></div></article>
+          <article class="card"><h3>Doanh thu theo gói tập</h3><div id="reportByPlan" class="list"></div></article>
+          <article class="card"><h3>Khung giờ cao điểm</h3><div id="reportPeakHours" class="list"></div></article>
           <article class="card"><h3>Hội viên lâu chưa đến (14+ ngày)</h3><div id="reportAtRisk" class="list"></div></article>
-          <article class="card table-card"><div class="card-head"><h3>Chi phí</h3><button id="newExpenseBtn" class="primary small-btn">+ Chi phí</button></div><table id="expensesTable"></table></article>
+          <article class="card table-card">
+            <div class="card-head">
+              <h3>Chi phí vận hành</h3>
+              <button id="newExpenseBtn" class="primary small-btn" data-role-only="admin">+ Chi phí</button>
+            </div>
+            <table id="expensesTable"></table>
+          </article>
         </div>
       </section>
 
       <section id="usersPage" class="page hidden">
-        <div class="toolbar"><span></span><button id="newUserBtn" class="primary">+ Tài khoản</button></div>
-        <div class="grid two">
-          <article class="card table-card"><h3>Tài khoản & phân quyền</h3><table id="usersTable"></table></article>
-          <article class="card"><h3>Nhật ký thao tác</h3><div id="auditList" class="list"></div></article>
+        <div class="toolbar">
+          <p class="toolbar-note">Phân quyền Quản trị viên, Nhân viên lễ tân, Huấn luyện viên (PT) và kiểm soát nhật ký vận hành.</p>
+          <button id="newUserBtn" class="primary">+ Thêm tài khoản</button>
         </div>
+        <div class="grid two">
+          <article class="card table-card"><div class="card-head"><h3>Tài khoản &amp; Phân quyền</h3></div><table id="usersTable"></table></article>
+          <article class="card"><h3>Nhật ký thao tác hệ thống</h3><div id="auditList" class="list audit-scroll"></div></article>
+        </div>
+        <article class="card" style="margin-top:16px">
+          <div class="section-head">
+            <div>
+              <h3>Dữ liệu, Sao lưu tự động &amp; Tối ưu máy yếu</h3>
+              <small class="section-sub">Ảnh mặt tự động tách ra thư mục nhẹ <code>data/faces/</code>, sao lưu tự động mỗi ngày vào <code>data/backups/</code></small>
+            </div>
+            <div class="actions">
+              <button type="button" class="secondary small-btn" onclick="downloadBackup()">Tải bản sao lưu (.db)</button>
+              <button type="button" class="primary small-btn" id="optimizeDbBtn" onclick="runOptimizeDb()">Dọn nhẹ &amp; Sao lưu ngay</button>
+            </div>
+          </div>
+          <div id="dbHealthBox" class="summary-strip"></div>
+        </article>
       </section>
     </main>
   </div>
 
-  <div id="modal" class="modal hidden">
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-card">
-      <div class="modal-head"><h3 id="modalTitle"></h3><button id="modalClose" class="icon">×</button></div>
+      <div class="modal-head">
+        <h3 id="modalTitle"></h3>
+        <button id="modalClose" class="icon" type="button" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
       <form id="modalForm"></form>
     </div>
   </div>
   <div id="scanToast" class="scan-toast hidden"></div>
   <div id="toast" class="toast hidden"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261208d"></script>
 </body>
 </html>
