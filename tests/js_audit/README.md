@@ -24,3 +24,4 @@ Chạy: `node tests/js_audit/test_b3_paid_amount_cap.js` (tương tự cho 2 fil
 - `test_audit12_face_burst.js` — máy quét dồn 60 sự kiện mới cùng lúc: đánh dấu đã đọc hết tới id lớn nhất, chỉ hiện tối đa 5 mới nhất, các cái đã bỏ không hiện lại ở lần poll sau.
 - `test_audit14_audit_actor.js` — nhật ký thao tác hệ thống hiện người làm là "Hệ thống" thay vì trống.
 - `test_audit14_no_avatar_file.js` — không còn mã chết đọc file ảnh đại diện trong hàm lưu form.
+- `test_audit20_toast_rejected_kept.js` — cắt hàng đợi toast còn 5 nhưng giữ thông báo rejected.

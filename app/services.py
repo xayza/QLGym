@@ -222,6 +222,20 @@ def next_member_code(conn: sqlite3.Connection) -> str:
     return f"HV{int(row['max_id']) + 1:04d}"
 
 
+def _trial_active(conn: sqlite3.Connection, member_id: int, trial_until: object, day_text: str) -> bool:
+    """Tập thử chỉ còn hiệu lực khi chưa từng bắt đầu gói nào: đã đăng ký
+    gói (dù đang bảo lưu, hết buổi hay đã hủy) thì tập thử bị thay thế,
+    không được hồi sinh để vào tập miễn phí qua mặt gói. Gói xếp hàng
+    chưa bắt đầu thì tập thử vẫn dùng được tới ngày gói bắt đầu."""
+    if not trial_until or str(trial_until) < day_text:
+        return False
+    started = conn.execute(
+        "SELECT id FROM subscriptions WHERE member_id = ? AND start_date <= ? LIMIT 1",
+        (member_id, day_text),
+    ).fetchone()
+    return started is None
+
+
 def member_status(conn: sqlite3.Connection, member: sqlite3.Row, on: date | None = None) -> str:
     if member["deleted_at"]:
         return "deleted"
@@ -238,7 +252,7 @@ def member_status(conn: sqlite3.Connection, member: sqlite3.Row, on: date | None
     if active:
         return "active"
     trial_until = member["trial_until"] if "trial_until" in member.keys() else None
-    if trial_until and trial_until >= day_text:
+    if _trial_active(conn, int(member["id"]), trial_until, day_text):
         return "trial"
     day = (on or today()).isoformat()
     upcoming = conn.execute(
@@ -368,6 +382,14 @@ def _batch_enrich_members(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> 
             (*member_ids, day_text),
         ).fetchall()
     }
+    # Đã từng bắt đầu gói thì tập thử bị thay thế (xem _trial_active).
+    started_ids = {
+        int(r["member_id"])
+        for r in conn.execute(
+            f"SELECT DISTINCT member_id FROM subscriptions WHERE member_id IN ({placeholders}) AND start_date <= ?",
+            (*member_ids, day_text),
+        ).fetchall()
+    }
     active_by_member: dict[int, dict] = {}
     for sub_row in conn.execute(
         f"""
@@ -458,7 +480,7 @@ def _batch_enrich_members(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> 
             status = "frozen"
         elif active is not None:
             status = "active"
-        elif (member["trial_until"] if "trial_until" in member.keys() else None) and member["trial_until"] >= day_text:
+        elif (member["trial_until"] if "trial_until" in member.keys() else None) and member["trial_until"] >= day_text and mid not in started_ids:
             status = "trial"
         elif mid in upcoming_ids:
             status = "pending"
@@ -888,7 +910,17 @@ def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
 
 def delete_member(conn: sqlite3.Connection, member_id: int, user_id: int | None = None) -> dict:
     member = get_member(conn, member_id)
-    if active_subscription(conn, member_id) is not None:
+    # Lượt quên check-out hôm trước tự đóng như đường điểm danh, không
+    # chặn xóa oan; lượt đang trong phòng thật vẫn chặn ở dưới.
+    close_stale_open_checkin(conn, member_id)
+    # Gói xếp hàng chưa bắt đầu / đang bảo lưu / hết buổi vẫn là gói còn
+    # hiệu lực (active_subscription chỉ thấy gói đang tập được hôm nay):
+    # xóa hội viên lúc này là mất gói đã trả tiền.
+    live_sub = conn.execute(
+        "SELECT id FROM subscriptions WHERE member_id = ? AND status = 'active' AND end_date >= ? LIMIT 1",
+        (member_id, today().isoformat()),
+    ).fetchone()
+    if live_sub is not None:
         raise GymError("Hội viên còn gói đang hoạt động, hủy gói trước khi xóa")
     if int(member.get("debt_vnd") or 0) > 0:
         raise GymError("Hội viên còn công nợ, thu đủ hoặc hủy hóa đơn trước khi xóa")
@@ -1338,7 +1370,7 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
 
 
 @_serialized
-def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None, created_by: int | None = None) -> dict:
+def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None, created_by: int | None = None, queue_after_existing: bool = True) -> dict:
     member_id = _parse_int(payload.get("member_id", 0), "Hội viên không hợp lệ")
     plan_id = _parse_int(payload.get("plan_id", 0), "Gói tập không hợp lệ")
     member = get_member(conn, member_id)
@@ -1359,7 +1391,9 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
     bonus_days = int(promotion["bonus_days"]) if promotion and promotion["benefit_type"] == "bonus_days" else 0
     end = _subscription_end_or_error(start, int(plan["duration_months"]), bonus_days)
     # Mua thêm khi gói cũ còn hạn: gói mới xếp hàng bắt đầu sau khi mọi gói chồng chéo kết thúc.
-    while True:
+    # Đổi gói thì gói mới thay gói hiện tại chạy từ hôm nay, chuỗi xếp hàng
+    # phía sau dời ra sau gói mới (change_subscription lo phần dời).
+    while queue_after_existing:
         overlap = conn.execute(
             """
             SELECT MAX(end_date) AS last_end FROM subscriptions
@@ -1415,6 +1449,7 @@ def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: 
         raise GymError("Không tìm thấy đăng ký gói")
     if old["status"] in {"cancelled", "changed"}:
         raise GymError("Gói đã hủy/đổi, hãy đăng ký gói mới thay vì gia hạn")
+    close_stale_open_checkin(conn, int(old["member_id"]))
     # Gói này đã có gói gia hạn xếp hàng thì không gia hạn nữa — bấm 2 lần
     # (hoặc 2 người cùng bấm) không được tạo 2 gói + 2 hóa đơn. Muốn gia hạn
     # tiếp thì gia hạn gói mới xếp hàng sau.
@@ -1453,6 +1488,7 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     if not new_plan["is_active"]:
         raise GymError("Gói tập đang ngừng bán")
     validate_promotion_for_subscription(conn, payload.get("promotion_id"), new_plan_id, int(old["member_id"]))
+    close_stale_open_checkin(conn, int(old["member_id"]))
     # Đổi gói: trừ giá trị phần chưa dùng của gói cũ vào hóa đơn gói mới.
     credit = 0
     invoice = conn.execute(
@@ -1475,13 +1511,26 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
         (yesterday, yesterday, subscription_id),
     )
     audit(conn, user_id, "change_subscription", f"Đổi gói #{subscription_id} sang gói #{new_plan_id}, trừ {credit}đ giá trị chưa dùng")
+    # Gói cũ đã bắt đầu: gói mới thay thế chạy từ hôm nay, không xếp sau
+    # chuỗi gia hạn đã mua (xếp sau thì hội viên không có gói nào chạy
+    # hôm nay); chuỗi xếp hàng dời ra sau gói mới như khi bảo lưu.
+    replaces_started = parse_date(old["start_date"]) <= today()
     try:
-        return create_subscription(
+        new_sub = create_subscription(
             conn,
             {"member_id": old["member_id"], "plan_id": new_plan_id, "start_date": today().isoformat(), "promotion_id": payload.get("promotion_id"), "extra_discount_vnd": credit},
             renewed_from_id=subscription_id,
             created_by=user_id,
+            queue_after_existing=not replaces_started,
         )
+        if replaces_started:
+            _shift_overlapping_queued(
+                conn, int(old["member_id"]), int(new_sub["id"]),
+                parse_date(new_sub["end_date"]),
+            )
+            conn.commit()
+            new_sub = get_subscription(conn, int(new_sub["id"]))
+        return new_sub
     except Exception:
         conn.rollback()
         raise
@@ -1663,7 +1712,9 @@ def check_in(conn: sqlite3.Connection, payload: dict, user_id: int | None = None
     if open_row is not None:
         raise GymError("Hội viên đang trong phòng tập, cần check-out trước")
     subscription = active_subscription(conn, member_id, event_day)
-    trial_active = bool(member.get("trial_until") and member["trial_until"] >= (event_day or today()).isoformat())
+    trial_active = _trial_active(
+        conn, member_id, member.get("trial_until"), (event_day or today()).isoformat()
+    )
     if subscription is None and not trial_active:
         raise GymError(subscription_block_reason(conn, member_id, event_day))
     if occurred_at:
@@ -2038,7 +2089,31 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
             (member_id,),
         ).fetchone()
     try:
-        force_checkout = str(payload.get("direction") or "").strip().lower() in {"out", "checkout"}
+        direction = str(payload.get("direction") or "").strip().lower()
+        force_checkout = direction in {"out", "checkout"}
+        force_checkin = direction in {"in", "checkin"}
+        if force_checkout and open_row is None:
+            # Máy/nút bấm nói rõ là lượt RA mà hội viên chưa vào: không được
+            # rơi xuống check_in bên dưới thành điểm danh vào oan.
+            record_face_event(conn, payload, member_id, "rejected")
+            return {
+                "accepted": False,
+                "action": "rejected",
+                "message": "Hội viên chưa check-in, không check-out được",
+                "member": get_member(conn, member_id),
+                "checkin": None,
+            }
+        if force_checkin and open_row is not None:
+            # Nói rõ là lượt VÀO mà đang trong phòng: giữ nguyên lượt đang mở,
+            # không toggle thành check-out như quét thường sau 30 giây.
+            record_face_event(conn, payload, member_id, "duplicate")
+            return {
+                "accepted": True,
+                "action": "duplicate",
+                "message": "Hội viên đang trong phòng",
+                "member": get_member(conn, member_id),
+                "checkin": get_checkin(conn, int(open_row["id"])),
+            }
         if open_row is not None and not force_checkout and float(open_row["seconds_ago"] or 0) < 30:
             record_face_event(conn, payload, member_id, "duplicate")
             return {
@@ -2083,13 +2158,16 @@ def delete_face_event(conn: sqlite3.Connection, event_id: int) -> dict:
 def list_face_events(conn: sqlite3.Connection, since_id: int = 0, limit: int = 50) -> list[dict]:
     safe_limit = max(1, min(int(limit or 50), 200))
     if since_id and int(since_id) > 0:
+        # Poll tăng dần phải trả lượt CŨ nhất chưa thấy trước (id tăng dần):
+        # trả mới-nhất-trước kèm LIMIT thì khi hơn 50 lượt mới dồn, phía JS
+        # nhảy since_id tới id lớn nhất và mất hẳn đoạn giữa không hiện lại.
         rows = conn.execute(
             """
             SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
             FROM face_events e
             LEFT JOIN members m ON m.id = e.member_id
             WHERE e.id > ?
-            ORDER BY e.occurred_at DESC, e.id DESC
+            ORDER BY e.id ASC
             LIMIT ?
             """,
             (int(since_id), safe_limit),
@@ -2214,6 +2292,21 @@ def _sepay_note(ref: str, tx_date: str) -> str:
     return "SePay"
 
 
+def _audit_sepay_unmatched(conn: sqlite3.Connection, code: str, amount: int, note: str) -> None:
+    """Tiền QR về hóa đơn đã hủy: không ghi vào hóa đơn được, nhưng phải để
+    lại nhật ký cho lễ tân biết mà hoàn lại cho khách — im lặng là mất tiền
+    của khách. Chống trùng theo ghi chú giao dịch để poll/webhook gửi lại
+    không spam nhật ký."""
+    detail = f"SePay nhận {amount:,}đ cho hóa đơn {code} đã hủy ({note}), cần hoàn lại cho khách".replace(",", ".")
+    existing = conn.execute(
+        "SELECT id FROM audit_logs WHERE action = 'sepay_unmatched' AND detail = ? LIMIT 1",
+        (detail,),
+    ).fetchone()
+    if existing is None:
+        audit(conn, None, "sepay_unmatched", detail)
+        conn.commit()
+
+
 def check_sepay_payment(conn: sqlite3.Connection, invoice_id: int) -> dict:
     """Hỏi SePay xem đã có tiền chuyển khoản với nội dung mã hóa đơn chưa; có thì ghi nhận luôn."""
     token = get_setting(conn, "vietqr_sepay_token")
@@ -2269,7 +2362,11 @@ def check_sepay_payment(conn: sqlite3.Connection, invoice_id: int) -> dict:
         # không ghi lần 2 và không báo lỗi "vượt công nợ" oan. Chỉ khóa
         # đoạn này, không khóa lúc gọi SePay qua mạng.
         with _WRITE_LOCK:
-            fresh_debt = invoice_debt(get_invoice(conn, invoice_id))
+            fresh_invoice = get_invoice(conn, invoice_id)
+            if fresh_invoice["status"] == "cancelled":
+                _audit_sepay_unmatched(conn, invoice["code"], amount, note)
+                return {"paid": False, "amount": 0, "invoice": invoice["code"], "cancelled": True}
+            fresh_debt = invoice_debt(fresh_invoice)
             if fresh_debt <= 0:
                 return {"paid": True, "amount": 0, "invoice": invoice["code"], "duplicate": True}
             pay = min(amount, fresh_debt)
@@ -2413,6 +2510,9 @@ def _apply_sepay_webhook_item(conn: sqlite3.Connection, payload: dict,
     if invoice is None:
         return {"ok": False, "reason": "Không tìm thấy hóa đơn"}
     note = _sepay_note(ref, tx_date)
+    if invoice["status"] == "cancelled":
+        _audit_sepay_unmatched(conn, code, amount, note)
+        return {"ok": False, "reason": "Hóa đơn đã hủy, tiền cần hoàn lại cho khách"}
     debt = invoice_debt(dict(invoice))
     pay = min(amount, debt)
     if pay <= 0:
@@ -2421,6 +2521,9 @@ def _apply_sepay_webhook_item(conn: sqlite3.Connection, payload: dict,
     # SePay gửi webhook lại 2 lần cùng lúc thì lần sau phải thấy lần trước đã ghi.
     with _WRITE_LOCK:
         fresh = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice["id"],)).fetchone()
+        if fresh["status"] == "cancelled":
+            _audit_sepay_unmatched(conn, code, amount, note)
+            return {"ok": False, "reason": "Hóa đơn đã hủy, tiền cần hoàn lại cho khách"}
         fresh_debt = invoice_debt(dict(fresh))
         if fresh_debt <= 0:
             return {"ok": True, "duplicate": True}
@@ -2619,7 +2722,7 @@ def import_dahahi_records(conn: sqlite3.Connection, records: list[dict], device_
             summary["rejected"] += 1
             continue
         member_id = int(member["id"])
-        image = _dahahi_image(record)
+        image = persist_face_image(_dahahi_image(record), db_dir_for_conn(conn))
         if image and not member.get("avatar_path"):
             conn.execute("UPDATE members SET avatar_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (image, member_id))
             conn.commit()
@@ -2632,8 +2735,19 @@ def import_dahahi_records(conn: sqlite3.Connection, records: list[dict], device_
             """,
             (_to_utc_text(occurred_at), member_id),
         ).fetchone()
+        direction = str(record.get("direction") or "").strip().lower()
+        force_checkout = direction in {"out", "checkout"}
+        force_checkin = direction in {"in", "checkin"}
         try:
-            if open_row is not None and float(open_row["seconds_ago"] or 0) < 30:
+            if force_checkout and open_row is None:
+                # Đồng bộ nói rõ lượt RA mà chưa vào: rejected, không
+                # toggle thành điểm danh vào oan như quét thường.
+                record_face_event(conn, payload, member_id, "rejected")
+                summary["rejected"] += 1
+            elif force_checkin and open_row is not None:
+                record_face_event(conn, payload, member_id, "duplicate")
+                summary["duplicate"] += 1
+            elif open_row is not None and not force_checkout and float(open_row["seconds_ago"] or 0) < 30:
                 record_face_event(conn, payload, member_id, "duplicate")
                 summary["duplicate"] += 1
             elif open_row is not None:
@@ -2817,6 +2931,87 @@ def subscription_used_value(conn: sqlite3.Connection, subscription: dict) -> int
     return round(net_price * used_days / total_days)
 
 
+def _shift_overlapping_queued(conn: sqlite3.Connection, member_id: int, exclude_id: int, current_end: date) -> None:
+    """Bảo lưu kéo dài ngày kết thúc gói hiện tại: gói xếp hàng phía sau
+    (gia hạn đã mua) phải dời theo để không chồng chéo 2 gói cùng chạy.
+    Chỉ dời gói tương lai bị chồng, giữ nguyên thời lượng; gói ở xa
+    không bị động vào."""
+    rows = conn.execute(
+        "SELECT id, start_date, end_date FROM subscriptions"
+        " WHERE member_id = ? AND id != ? AND status = 'active' AND start_date > ?"
+        " ORDER BY start_date, id",
+        (member_id, exclude_id, today().isoformat()),
+    ).fetchall()
+    cur_end = current_end
+    for row in rows:
+        start = parse_date(row["start_date"])
+        end = parse_date(row["end_date"])
+        if start > cur_end:
+            continue
+        delta = (cur_end + timedelta(days=1) - start).days
+        new_start = start + timedelta(days=delta)
+        new_end = end + timedelta(days=delta)
+        conn.execute(
+            "UPDATE subscriptions SET start_date = ?, end_date = ?,"
+            " queue_shift_days = queue_shift_days + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (new_start.isoformat(), new_end.isoformat(), delta, row["id"]),
+        )
+        # Hạn thu dời theo ngày bắt đầu mới, trừ hóa đơn đã quá hạn từ
+        # trước (due_date trước ngày bắt đầu cũ): bảo lưu không tha quá hạn.
+        conn.execute(
+            "UPDATE invoices SET due_date = CASE WHEN due_date >= ?"
+            " THEN MAX(COALESCE(due_date, ?), ?) ELSE due_date END"
+            " WHERE subscription_id = ? AND status != 'cancelled'",
+            (start.isoformat(), new_start.isoformat(), new_start.isoformat(), row["id"]),
+        )
+        cur_end = new_end
+
+
+def _shift_contiguous_queued_back(
+    conn: sqlite3.Connection, member_id: int, exclude_id: int, old_end: date, remaining: int
+) -> None:
+    """Mở bảo lưu sớm: gói xếp hàng nối tiếp ngay sau gói này (gia hạn mua
+    lúc đang bảo lưu) dời ngược lại cùng số ngày, không để hở quãng trống
+    không có gói nào chạy. Gói tương lai ở xa không nối tiếp thì giữ nguyên."""
+    expected_start = old_end + timedelta(days=1)
+    rows = conn.execute(
+        "SELECT id, start_date, end_date, queue_shift_days FROM subscriptions"
+        " WHERE member_id = ? AND id != ? AND status = 'active' AND start_date >= ?"
+        " ORDER BY start_date, id",
+        (member_id, exclude_id, expected_start.isoformat()),
+    ).fetchall()
+    for row in rows:
+        start = parse_date(row["start_date"])
+        end = parse_date(row["end_date"])
+        if start != expected_start:
+            continue
+        # Gói bị bảo lưu dời đi bao nhiêu thì dời ngược bấy nhiêu: gói sau
+        # quãng gói đã hủy chỉ bị dời một phần, dời ngược đủ remaining sẽ
+        # kéo nó sớm hơn ngày gốc. Gói mua lúc đang bảo lưu (chưa bị dời
+        # lần nào) thì dời ngược đủ remaining để không hở quãng trống.
+        shifted = int(row["queue_shift_days"] or 0)
+        back = min(remaining, shifted) if shifted else remaining
+        new_start = start - timedelta(days=back)
+        conn.execute(
+            "UPDATE subscriptions SET start_date = ?, end_date = ?,"
+            " queue_shift_days = queue_shift_days - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (
+                new_start.isoformat(),
+                (end - timedelta(days=back)).isoformat(),
+                back if shifted else 0,
+                row["id"],
+            ),
+        )
+        # Hạn thu đã dời theo lúc bảo lưu thì dời ngược về ngày bắt đầu
+        # mới; hóa đơn quá hạn từ trước (due trước ngày bắt đầu cũ) giữ nguyên.
+        conn.execute(
+            "UPDATE invoices SET due_date = ?"
+            " WHERE subscription_id = ? AND status != 'cancelled' AND due_date >= ?",
+            (new_start.isoformat(), row["id"], start.isoformat()),
+        )
+        expected_start = end + timedelta(days=1)
+
+
 @_serialized
 def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     subscription = get_subscription(conn, subscription_id)
@@ -2828,6 +3023,7 @@ def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
         raise GymError("Gói đã hết hạn, không bảo lưu được")
     if subscription.get("frozen_until") and subscription["frozen_until"] >= today().isoformat():
         raise GymError("Gói đang trong thời gian bảo lưu")
+    close_stale_open_checkin(conn, int(subscription["member_id"]))
     open_row = conn.execute(
         "SELECT id FROM checkins WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted' LIMIT 1",
         (subscription["member_id"],),
@@ -2843,6 +3039,7 @@ def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
         "UPDATE subscriptions SET frozen_from = ?, frozen_until = ?, end_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (today().isoformat(), frozen_until.isoformat(), new_end.isoformat(), subscription_id),
     )
+    _shift_overlapping_queued(conn, int(subscription["member_id"]), subscription_id, new_end)
     audit(conn, user_id, "freeze_subscription", f"Gói #{subscription_id} bảo lưu {days} ngày: {payload.get('reason', '')}")
     conn.commit()
     return get_subscription(conn, subscription_id)
@@ -2855,7 +3052,11 @@ def resume_subscription(conn: sqlite3.Connection, subscription_id: int, user_id:
     if not frozen_until or frozen_until < today().isoformat():
         raise GymError("Gói không đang bảo lưu")
     remaining = (parse_date(frozen_until) - today()).days + 1
-    new_end = parse_date(subscription["end_date"]) - timedelta(days=remaining)
+    old_end = parse_date(subscription["end_date"])
+    new_end = old_end - timedelta(days=remaining)
+    _shift_contiguous_queued_back(
+        conn, int(subscription["member_id"]), subscription_id, old_end, remaining
+    )
     # Giữ lại cửa sổ đã bảo lưu (frozen_from..hôm qua) thay vì xóa trắng:
     # ngày bảo lưu là nghỉ có phép, streak Ngày đi tập không đứt vì nó.
     conn.execute(
@@ -2872,6 +3073,9 @@ def cancel_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] in {"cancelled", "changed"}:
         raise GymError("Gói đã kết thúc")
+    # Lượt quên check-out hôm trước đóng cuối ngày hôm qua, không ghi giờ
+    # ra là lúc hủy hôm nay; lượt đang trong phòng thật vẫn đóng ngay.
+    close_stale_open_checkin(conn, int(subscription["member_id"]))
     open_row = conn.execute(
         "SELECT id FROM checkins WHERE member_id = ? AND subscription_id = ? AND checkout_at IS NULL AND result = 'accepted' ORDER BY id DESC LIMIT 1",
         (subscription["member_id"], subscription_id),
@@ -2930,8 +3134,28 @@ def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payloa
         raise GymError("Hội viên nhận đang bị tạm khóa")
     if target_id == int(subscription["member_id"]):
         raise GymError("Hội viên nhận trùng hội viên hiện tại")
-    if active_subscription(conn, target_id) is not None:
-        raise GymError("Hội viên nhận đang có gói còn hạn, không nhận thêm gói chuyển nhượng")
+    # Lượt quên check-out hôm trước tự đóng, không chặn chuyển nhượng oan;
+    # lượt đang trong phòng thật (kể cả ân hạn qua nửa đêm) vẫn chặn.
+    close_stale_open_checkin(conn, int(subscription["member_id"]))
+    open_row = conn.execute(
+        "SELECT id FROM checkins WHERE member_id = ? AND subscription_id = ? AND checkout_at IS NULL AND result = 'accepted' LIMIT 1",
+        (subscription["member_id"], subscription_id),
+    ).fetchone()
+    if open_row is not None:
+        raise GymError("Hội viên cũ đang trong phòng tập, check-out trước khi chuyển nhượng")
+    # Chặn theo chồng chéo ngày thật: gói xếp hàng tương lai không chồng
+    # gói hiện tại của người nhận thì chuyển được; ngược lại gói hiện tại
+    # chồng gói xếp hàng của người nhận thì không (2 gói cùng chạy).
+    overlap = conn.execute(
+        """
+        SELECT id FROM subscriptions
+        WHERE member_id = ? AND status = 'active' AND start_date <= ? AND end_date >= ?
+        LIMIT 1
+        """,
+        (target_id, subscription["end_date"], subscription["start_date"]),
+    ).fetchone()
+    if overlap is not None:
+        raise GymError("Hội viên nhận đang có gói chồng thời gian với gói chuyển nhượng")
     future_pt = conn.execute(
         "SELECT id FROM pt_sessions WHERE member_id = ? AND status = 'scheduled' AND scheduled_at >= ? LIMIT 1",
         (subscription["member_id"], _local_now_text()),
@@ -3042,17 +3266,69 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
     ).fetchall()
     at_risk = conn.execute(
         """
-        SELECT m.id, m.full_name, m.code, m.phone, m.avatar_path, MAX(c.checkin_at) AS last_checkin, s.end_date
+        SELECT m.id, m.full_name, m.code, m.phone, m.avatar_path, MAX(c.checkin_at) AS last_checkin, MAX(s.end_date) AS end_date, MIN(s.start_date) AS min_start
         FROM members m
         JOIN subscriptions s ON s.member_id = m.id AND s.status = 'active' AND s.end_date >= ?
         LEFT JOIN checkins c ON c.member_id = m.id AND c.result = 'accepted'
-        WHERE m.deleted_at IS NULL
+        WHERE m.deleted_at IS NULL AND m.is_locked = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM subscriptions f
+              WHERE f.member_id = m.id AND f.status = 'active'
+                AND f.frozen_until IS NOT NULL AND f.frozen_until >= ?
+          )
         GROUP BY m.id
-        HAVING (last_checkin IS NULL AND MIN(s.start_date) <= date(?, '-14 days'))
-            OR date(last_checkin, ?) <= date(?, '-14 days')
+        HAVING MIN(s.start_date) <= date(?, '-14 days')
+           AND (last_checkin IS NULL OR date(last_checkin, ?) <= date(?, '-14 days'))
         ORDER BY last_checkin
-        """, (today().isoformat(), today().isoformat(), _tz_modifier(), today().isoformat())
+        """, (today().isoformat(), today().isoformat(), today().isoformat(), _tz_modifier(), today().isoformat())
     ).fetchall()
+    # Bảo lưu là nghỉ có phép: trừ những ngày bảo lưu nằm trong quãng vắng
+    # mặt khỏi số ngày vắng. Vừa mở bảo lưu dài hôm qua thì chưa phải
+    # "nghỉ 14+ ngày", nhưng bảo lưu ngắn giữa quãng vắng dài vẫn liệt kê.
+    at_risk_rows = rows_to_dicts(at_risk)
+    if at_risk_rows:
+        placeholders = ",".join("?" for _ in at_risk_rows)
+        freeze_windows: dict[int, list[tuple[date, date]]] = {}
+        for r in conn.execute(
+            f"""
+            SELECT member_id, frozen_from, frozen_until FROM subscriptions
+            WHERE member_id IN ({placeholders}) AND frozen_from IS NOT NULL AND frozen_until IS NOT NULL
+            """,
+            tuple(int(r["id"]) for r in at_risk_rows),
+        ).fetchall():
+            freeze_windows.setdefault(int(r["member_id"]), []).append(
+                (parse_date(r["frozen_from"]), parse_date(r["frozen_until"]))
+            )
+        kept = []
+        for item in at_risk_rows:
+            absence_start = (
+                parse_date(_local_date_of(str(item["last_checkin"])))
+                if item.get("last_checkin")
+                else parse_date(item["min_start"])
+            )
+            absent_days = (today() - absence_start).days
+            # Gộp các cửa sổ bảo lưu chồng nhau trước khi cộng: hai gói cùng
+            # bảo lưu một quãng mà cộng đôi thì ngày nghỉ có phép bị trừ
+            # gấp đôi, người vắng thật lâu bị giấu khỏi danh sách.
+            overlaps = []
+            for frozen_from, frozen_until in freeze_windows.get(int(item["id"]), []):
+                overlap_start = max(frozen_from, absence_start)
+                overlap_end = min(frozen_until, today())
+                if overlap_end >= overlap_start:
+                    overlaps.append((overlap_start, overlap_end))
+            excused = 0
+            merged_end = None
+            for overlap_start, overlap_end in sorted(overlaps):
+                if merged_end is None or overlap_start > merged_end + timedelta(days=1):
+                    excused += (overlap_end - overlap_start).days + 1
+                    merged_end = overlap_end
+                elif overlap_end > merged_end:
+                    excused += (overlap_end - merged_end).days
+                    merged_end = overlap_end
+            if absent_days - excused >= 14:
+                item.pop("min_start", None)
+                kept.append(item)
+        at_risk_rows = kept
     new_members = conn.execute(
         "SELECT COUNT(*) AS total FROM members WHERE date(created_at, ?) BETWEEN ? AND ? AND deleted_at IS NULL",
         (_tz_modifier(), start.isoformat(), end.isoformat()),
@@ -3083,7 +3359,7 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
         "by_plan": rows_to_dicts(by_plan),
         "by_method": rows_to_dicts(by_method),
         "peak_hours": rows_to_dicts(peak_hours),
-        "at_risk": [_localize_times(item, ("last_checkin",)) for item in rows_to_dicts(at_risk)],
+        "at_risk": [_localize_times(item, ("last_checkin",)) for item in at_risk_rows],
         "expenses": list_expenses(conn, start.isoformat(), end.isoformat()),
     }
 
@@ -3406,7 +3682,10 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     trials = []
     for item in members:
         trial_until = item.get("trial_until")
-        if not trial_until or item.get("active_subscription"):
+        # Chỉ liệt kê người thật sự đang tập thử: đã bắt đầu gói (dù bảo
+        # lưu/hết buổi/đã hủy) thì tập thử đã bị thay thế (xem _trial_active),
+        # active_subscription trống không có nghĩa là đang tập thử.
+        if not trial_until or item.get("status") != "trial":
             continue
         days_left = (parse_date(trial_until) - today()).days
         if days_left >= -7:

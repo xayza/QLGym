@@ -87,11 +87,33 @@ class QLGymHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def send_json(self, payload: object, status: int = 200) -> None:
+    def send_json(self, payload: object, status: int = 200, headers: dict | None = None) -> None:
         body = json_bytes(payload)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        # Phiên cũ chỉ có token trong localStorage: gắn cookie kèm theo để
+        # <img src="/faces/..."> (không gửi được Authorization) vẫn xem được
+        # ảnh mặt sau khi /faces bắt đăng nhập. Token sai thì get_token_user
+        # ở đường /faces tự loại, cookie này không tự cấp quyền gì thêm.
+        auth = self.headers.get("Authorization", "")
+        if not (headers or {}).get("Set-Cookie") and auth.startswith("Bearer "):
+            token = auth.removeprefix("Bearer ").strip()
+            cookie_token = ""
+            for part in self.headers.get("Cookie", "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == "qlgym_token":
+                    cookie_token = value.strip()
+            # Cookie cũ hỏng/khác phiên (máy dùng chung, phiên trước đã đăng
+            # xuất) không được chặn gắn cookie của phiên hiện tại; ngược lại
+            # Bearer hỏng cũng không được ghi đè cookie đang tốt.
+            if token and token != cookie_token and get_token_user(token) is not None:
+                self.send_header(
+                    "Set-Cookie",
+                    f"qlgym_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TOKEN_TTL_SECONDS}",
+                )
         self.end_headers()
         self.wfile.write(body)
 
@@ -186,7 +208,10 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/logout" and method == "POST":
                 TOKENS.pop(self.headers.get("Authorization", "").removeprefix("Bearer ").strip(), None)
-                self.send_json({"ok": True})
+                self.send_json(
+                    {"ok": True},
+                    headers={"Set-Cookie": "qlgym_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"},
+                )
                 return
             if path == "/api/login" and method == "POST":
                 with db_session() as conn:
@@ -197,7 +222,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     "session_version": int(user.get("session_version") or 0),
                     "created_at": time.time(),
                 }
-                self.send_json({"token": token, "user": user})
+                self.send_json(
+                    {"token": token, "user": user},
+                    headers={
+                        "Set-Cookie": f"qlgym_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TOKEN_TTL_SECONDS}"
+                    },
+                )
                 return
             device_token = os.environ.get("QLGYM_FACE_TOKEN", "")
             client_ip = self.client_address[0] if self.client_address else ""
@@ -515,6 +545,16 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
     def serve_static(self, path: str) -> None:
         if path.startswith("/faces/"):
+            # Ảnh mặt là dữ liệu cá nhân: phải đăng nhập mới xem được (Bearer
+            # hoặc cookie qlgym_token gắn lúc đăng nhập cho thẻ <img>).
+            cookie_token = ""
+            for part in self.headers.get("Cookie", "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == "qlgym_token":
+                    cookie_token = value.strip()
+            if self.current_user() is None and get_token_user(cookie_token) is None:
+                self.send_json({"error": "Chưa đăng nhập"}, 401)
+                return
             db_root = Path(os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve().parent
             faces_dir = (db_root / "faces").resolve()
             file_path = (faces_dir / path.removeprefix("/faces/").lstrip("/")).resolve()
@@ -525,7 +565,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             content_type = mimetypes.guess_type(file_path.name)[0] or "image/jpeg"
             self.send_response(200)
             self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, max-age=86400")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

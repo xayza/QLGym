@@ -646,6 +646,16 @@ function showScanToast(event, durationMs = 7000) {
   startTimer(durationMs);
 }
 
+function trimScanToastQueue(queue) {
+  // Cap 5 toast chờ, nhưng không nuốt thông báo rejected (hết hạn/bảo lưu/
+  // tạm khóa — lễ tân cần thấy): cắt lượt thường cũ nhất trước, chỉ cắt
+  // rejected khi hàng đợi toàn rejected.
+  while (queue.length > 5) {
+    const idx = queue.findIndex((event) => event.result !== 'rejected');
+    queue.splice(idx >= 0 ? idx : 0, 1);
+  }
+}
+
 async function pollFaceEvents() {
   if (!state.token) return;
   const endpoint = state.lastFaceEventId !== null ? `/api/face-events?since_id=${state.lastFaceEventId}` : '/api/face-events';
@@ -667,7 +677,7 @@ async function pollFaceEvents() {
   }
   await loadAll(true);
   fresh.forEach((event) => state.scanToastQueue.push(event));
-  while (state.scanToastQueue.length > 5) state.scanToastQueue.shift();
+  trimScanToastQueue(state.scanToastQueue);
   if (!state.scanToastShowing) {
     const first = state.scanToastQueue.shift();
     if (first) showScanToast(first);

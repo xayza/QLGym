@@ -41,6 +41,9 @@ function makeEvents(fromId, toId) {
   return list;
 }
 
+// Vòng 20: pollFaceEvents dùng trimScanToastQueue — nạp cả hàm phụ.
+const trimStart = src.indexOf('function trimScanToastQueue');
+if (trimStart >= 0) eval(src.slice(trimStart, src.indexOf('\n}\n', trimStart) + 3));
 eval(grabAsyncFn('pollFaceEvents'));
 
 (async () => {

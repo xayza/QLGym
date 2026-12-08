@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     sessions_total INTEGER,
     sessions_used INTEGER NOT NULL DEFAULT 0,
     bonus_days_applied INTEGER NOT NULL DEFAULT 0,
+    queue_shift_days INTEGER NOT NULL DEFAULT 0,
     frozen_until TEXT,
     status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'changed', 'cancelled')) DEFAULT 'active',
     renewed_from_id INTEGER REFERENCES subscriptions(id),
@@ -345,16 +347,33 @@ def persist_face_image(value: str, db_dir: Path | None) -> str:
     để tránh phình dữ liệu SQLite và giảm hàng trăm lần dung lượng JSON trên máy yếu.
     """
     text = str(value or "").strip()
-    if not text or db_dir is None or not text.startswith("data:image/") or ";base64," not in text:
+    if not text or not text.startswith("data:image/") or ";base64," not in text:
         return text
-    header, b64_data = text.split(";base64,", 1)
-    mime_sub = header.removeprefix("data:image/").split(";")[0].strip().lower()
-    ext = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp"}.get(mime_sub, "jpg")
+    _header, b64_data = text.split(";base64,", 1)
     try:
-        raw_bytes = base64.b64decode(b64_data, validate=False)
+        raw_bytes = base64.b64decode("".join(b64_data.split()), validate=True)
     except Exception:
-        return text
+        # Base64 hỏng: bỏ ảnh, không lưu nguyên chuỗi rác (có thể dài hàng MB)
+        # vào DB/JSON như trước.
+        return ""
     if not raw_bytes or len(raw_bytes) > 5_000_000:
+        return ""
+    # Chỉ nhận ảnh thật theo magic bytes, không tin mime khai báo: nội dung
+    # HTML/SVG đội lốt data:image/png mà lưu thành file .jpg rồi phục vụ
+    # trên cùng origin là đường stored-XSS/sniffing. Đuôi file theo magic.
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = "png"
+    elif raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        ext = "webp"
+    elif raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        ext = "gif"
+    elif raw_bytes.startswith(b"BM"):
+        ext = "bmp"
+    else:
+        return ""
+    if db_dir is None:
         return text
     digest = hashlib.sha256(raw_bytes).hexdigest()[:20]
     filename = f"{digest}.{ext}"
@@ -362,27 +381,44 @@ def persist_face_image(value: str, db_dir: Path | None) -> str:
     faces_dir.mkdir(parents=True, exist_ok=True)
     target = faces_dir / filename
     if not target.exists():
-        tmp = faces_dir / f".{filename}.tmp"
+        tmp = faces_dir / f".{filename}.{secrets.token_hex(4)}.tmp"
         tmp.write_bytes(raw_bytes)
         os.replace(tmp, target)
     return f"/faces/{filename}"
 
 
 def externalize_payload_images(payload: dict, db_dir: Path | None) -> dict:
-    """Tách mọi trường ảnh Base64 trong payload máy quét ra file trên ổ cứng."""
+    """Tách mọi trường ảnh Base64 trong payload máy quét ra file trên ổ cứng.
+
+    Payload máy quét thật hay lồng ảnh trong data/person/... nên phải đi
+    đệ quy cả dict/list con, không chỉ khóa ở tầng ngoài cùng — nếu không
+    chuỗi Base64 hàng MB vẫn nằm trong raw_payload và bị trả về trình duyệt
+    ở mỗi lượt poll.
+    """
     if not isinstance(payload, dict) or db_dir is None:
         return payload
     image_keys = ("attenImage", "image", "image_url", "photo", "photo_url", "avatar", "avatar_path", "face_image")
-    changed = False
-    cleaned = dict(payload)
-    for key in image_keys:
-        val = cleaned.get(key)
-        if isinstance(val, str) and val.startswith("data:image/"):
-            new_val = persist_face_image(val, db_dir)
-            if new_val != val:
-                cleaned[key] = new_val
-                changed = True
-    return cleaned if changed else payload
+
+    def walk(node):
+        if isinstance(node, dict):
+            changed = False
+            cleaned = {}
+            for key, val in node.items():
+                if key in image_keys and isinstance(val, str) and val.startswith("data:image/"):
+                    new_val = persist_face_image(val, db_dir)
+                    cleaned[key] = new_val
+                    changed = changed or new_val != val
+                else:
+                    new_val = walk(val)
+                    cleaned[key] = new_val
+                    changed = changed or new_val is not val
+            return cleaned if changed else node
+        if isinstance(node, list):
+            items = [walk(item) for item in node]
+            return items if any(new is not old for new, old in zip(items, node)) else node
+        return node
+
+    return walk(payload)
 
 
 def _migrate_inline_face_images(conn: sqlite3.Connection) -> int:
@@ -399,6 +435,23 @@ def _migrate_inline_face_images(conn: sqlite3.Connection) -> int:
         try:
             parsed = json.loads(row["raw_payload"] or "{}")
         except ValueError:
+            # JSON hỏng (cắt cụt) vẫn chứa Base64 hàng MB và bị trả nguyên
+            # về trình duyệt mỗi lượt poll: thay chuỗi ảnh bằng đường dẫn
+            # file (hoặc bỏ hẳn nếu ảnh hỏng) ngay trong chuỗi thô.
+            def _replace(match: re.Match) -> str:
+                return persist_face_image(match.group(0), db_dir)
+
+            cleaned_text = re.sub(
+                r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+",
+                _replace,
+                row["raw_payload"],
+            )
+            if cleaned_text != row["raw_payload"]:
+                conn.execute(
+                    "UPDATE face_events SET raw_payload = ? WHERE id = ?",
+                    (cleaned_text, row["id"]),
+                )
+                converted += 1
             continue
         if isinstance(parsed, dict):
             cleaned = externalize_payload_images(parsed, db_dir)
@@ -429,6 +482,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "invoices", "code", "TEXT")
     _add_column_if_missing(conn, "members", "trial_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
+    # Số ngày gói xếp hàng đã bị dời do bảo lưu gói trước: mở bảo lưu
+    # sớm chỉ dời ngược đúng phần đã dời, không kéo gói sớm hơn ngày gốc.
+    _add_column_if_missing(conn, "subscriptions", "queue_shift_days", "INTEGER NOT NULL DEFAULT 0")
     _add_column_if_missing(conn, "subscriptions", "frozen_from", "TEXT")
     _add_column_if_missing(conn, "promotions", "usage_limit", "INTEGER")
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
@@ -620,9 +676,40 @@ def auto_backup_db(
     backups_dir = src_path.parent / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
     dest = backups_dir / f"qlgym-{date.today().isoformat()}.db"
+
+    def prune() -> None:
+        # Chỉ xoay vòng file sao lưu theo ngày do app tạo: file tên lạ trong
+        # thư mục (bản chép tay qlgym-manual.db...) không bị xóa oan, và
+        # cũng không chiếm suất keep_days đẩy bản hôm nay ra bị xóa. Tên
+        # giống ngày nhưng ngày không thật (qlgym-2026-13-99.db) hoặc ngày
+        # tương lai xa (qlgym-9999-12-31.db) xếp trên bản hôm nay theo tên
+        # nên cũng phải loại khỏi suất xoay vòng, không đụng vào chúng.
+        def is_real_backup(p: Path) -> bool:
+            match = re.fullmatch(r"qlgym-(\d{4}-\d{2}-\d{2})\.db", p.name)
+            if not match:
+                return False
+            try:
+                return date.fromisoformat(match.group(1)) <= date.today()
+            except ValueError:
+                return False
+
+        existing = sorted(
+            (p for p in backups_dir.glob("qlgym-*.db") if is_real_backup(p)),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        for old_file in existing[max(keep_days, 1):]:
+            try:
+                old_file.unlink()
+            except OSError:
+                pass
+
     if dest.exists() and not force:
+        # Vẫn xoay vòng: bản hôm nay đã có mà không dọn thì file cũ nằm mãi
+        # tới ngày mai mới được xóa (keep_days giảm cũng không có tác dụng).
+        prune()
         return dest
-    tmp_dest = backups_dir / f".{dest.name}.tmp"
+    tmp_dest = backups_dir / f".{dest.name}.{secrets.token_hex(4)}.tmp"
     src_conn = sqlite3.connect(src_path, timeout=10.0)
     try:
         dst_conn = sqlite3.connect(tmp_dest)
@@ -633,12 +720,7 @@ def auto_backup_db(
     finally:
         src_conn.close()
     os.replace(tmp_dest, dest)
-    existing = sorted(backups_dir.glob("qlgym-*.db"), key=lambda p: p.name, reverse=True)
-    for old_file in existing[max(keep_days, 1):]:
-        try:
-            old_file.unlink()
-        except OSError:
-            pass
+    prune()
     return dest
 
 
@@ -652,7 +734,20 @@ def database_health(conn: sqlite3.Connection) -> dict:
     face_files = list(faces_dir.glob("*.*")) if faces_dir and faces_dir.is_dir() else []
     faces_bytes = sum(f.stat().st_size for f in face_files if f.is_file())
     backups_dir = (db_dir / "backups") if db_dir else None
-    backups = sorted(backups_dir.glob("qlgym-*.db"), key=lambda p: p.name, reverse=True) if backups_dir and backups_dir.is_dir() else []
+    def _is_real_backup(p: Path) -> bool:
+        match = re.fullmatch(r"qlgym-(\d{4}-\d{2}-\d{2})\.db", p.name)
+        if not match:
+            return False
+        try:
+            return date.fromisoformat(match.group(1)) <= date.today()
+        except ValueError:
+            return False
+
+    backups = (
+        sorted((p for p in backups_dir.glob("qlgym-*.db") if _is_real_backup(p)), key=lambda p: p.name, reverse=True)
+        if backups_dir and backups_dir.is_dir()
+        else []
+    )
     counts = {}
     for table in ("members", "subscriptions", "invoices", "payments", "checkins", "face_events"):
         counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])

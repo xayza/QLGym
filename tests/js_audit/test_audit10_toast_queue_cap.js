@@ -9,7 +9,8 @@ const body = src.slice(start, src.indexOf('\n}\n', start));
 if (!/scanToastQueue/.test(body)) {
   throw new Error('pollFaceEvents không dùng hàng đợi scanToastQueue');
 }
-if (!/scanToastQueue\.length\s*>\s*\d+/.test(body) && !/slice\(-\d+\)/.test(body)) {
+// Vòng 20: giới hạn chuyển vào trimScanToastQueue (giữ rejected), poll chỉ gọi hàm đó.
+if (!/scanToastQueue\.length\s*>\s*\d+/.test(body) && !/slice\(-\d+\)/.test(body) && !/trimScanToastQueue\(state\.scanToastQueue\)/.test(body)) {
   throw new Error('hàng đợi thông báo quét mặt không có giới hạn — 20 lần quét dồn lại hiện hơn 100 giây');
 }
 console.log('F1 OK: hàng đợi thông báo quét mặt có giới hạn');
