@@ -112,7 +112,7 @@ class LowSpecAndDataOptimizationTest(unittest.TestCase):
         self.assertGreater(health["db_size_kb"], 0)
 
     def test_face_scan_explicit_checkout_direction(self) -> None:
-        plan = services.list_plans(self.conn)[0]
+        plan = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 1})
         m = services.create_member(self.conn, {"full_name": "Test Checkout", "phone": "0988777666"})
         services.create_subscription(self.conn, {"member_id": m["id"], "plan_id": plan["id"]})
 
