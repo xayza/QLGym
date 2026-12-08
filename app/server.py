@@ -5,8 +5,10 @@ import json
 import mimetypes
 import os
 import socket
+import sqlite3
 import re
 import secrets
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -18,7 +20,40 @@ from . import services
 from .db import init_db
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# token -> {"user": ..., "created_at": epoch}. Token hết hạn sau 24h:
+# token cũ rò rỉ không dùng được mãi.
+TOKEN_TTL_SECONDS = 24 * 3600
 TOKENS: dict[str, dict] = {}
+
+
+def get_token_user(token: str) -> dict | None:
+    """Trả về user của token còn hạn; token hết hạn thì xóa và trả None.
+
+    Vai trò/trạng thái tra cứu mới từ DB mỗi lần dùng: đổi quyền, khóa tài
+    khoản hay đổi mật khẩu thì phiên cũ bị đá ra ngay, không chờ hết 24 giờ.
+    """
+    entry = TOKENS.get(token)
+    if entry is None or not isinstance(entry, dict) or "user_id" not in entry:
+        TOKENS.pop(token, None)
+        return None
+    if time.time() - float(entry.get("created_at") or 0) > TOKEN_TTL_SECONDS:
+        TOKENS.pop(token, None)
+        return None
+    try:
+        with init_db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (entry["user_id"],)).fetchone()
+    except Exception:
+        return None
+    if row is None or not row["is_active"]:
+        TOKENS.pop(token, None)
+        return None
+    current_version = int(row["session_version"] or 0) if "session_version" in row.keys() else 0
+    if current_version != int(entry.get("session_version") or 0):
+        TOKENS.pop(token, None)
+        return None
+    user = dict(row)
+    user.pop("password_hash", None)
+    return user
 
 
 def json_bytes(payload: object) -> bytes:
@@ -97,7 +132,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
             return None
-        return TOKENS.get(header.removeprefix("Bearer ").strip())
+        return get_token_user(header.removeprefix("Bearer ").strip())
 
     def require_user(self) -> dict:
         user = self.current_user()
@@ -118,7 +153,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 401)
         except services.GymError as exc:
             self.send_json({"error": str(exc)}, 400)
-        except ValueError:
+        except (ValueError, TypeError):
+            # Dữ liệu sai kiểu (số thành chữ, null thay số...) báo 400 rõ ràng, không 500.
             self.send_json({"error": "Dữ liệu nhập không hợp lệ, kiểm tra lại số và ngày tháng"}, 400)
         except Exception as exc:  # pragma: no cover - server guard
             self.send_json({"error": f"Lỗi hệ thống: {exc}"}, 500)
@@ -150,7 +186,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 with init_db() as conn:
                     user = services.authenticate(conn, str(payload.get("username", "")), str(payload.get("password", "")))
                 token = secrets.token_urlsafe(32)
-                TOKENS[token] = user
+                TOKENS[token] = {
+                    "user_id": user["id"],
+                    "session_version": int(user.get("session_version") or 0),
+                    "created_at": time.time(),
+                }
                 self.send_json({"token": token, "user": user})
                 return
             device_token = os.environ.get("QLGYM_FACE_TOKEN", "")
@@ -173,10 +213,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 401)
         except services.GymError as exc:
             self.send_json({"error": str(exc)}, 400)
-        except ValueError:
+        except (ValueError, TypeError):
+            # Dữ liệu sai kiểu (số thành chữ, null thay số...) báo 400 rõ ràng, không 500.
             self.send_json({"error": "Dữ liệu nhập không hợp lệ, kiểm tra lại số và ngày tháng"}, 400)
-        except (ValueError, json.JSONDecodeError) as exc:
-            self.send_json({"error": f"Dữ liệu không hợp lệ: {exc}"}, 400)
         except Exception as exc:  # pragma: no cover - server guard
             self.send_json({"error": f"Lỗi hệ thống: {exc}"}, 500)
 
@@ -186,18 +225,20 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
     def handle_api_get(self, path: str, query: dict) -> None:
         user = self.require_user()
-        finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export", "/api/sales", "/api/products", "/api/backup"}
+        finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export", "/api/sales", "/api/products", "/api/backup", "/api/vietqr", "/api/vietqr/status"}
         if user.get("role") == "trainer" and path in finance_paths:
             raise PermissionError("PT không có quyền xem tài chính")
         if path in {"/api/users", "/api/audit-logs"} and user.get("role") != "admin":
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
         with init_db() as conn:
             if path == "/api/dashboard":
-                result = services.dashboard(conn)
+                result = services.strip_dashboard_financials(services.dashboard(conn), user.get("role", ""))
             elif path == "/api/members":
                 result = services.list_members(conn, query.get("q", ""))
+                result = services.strip_member_list_financials(result, user.get("role", ""))
             elif re.fullmatch(r"/api/members/\d+/detail", path):
                 result = services.member_detail(conn, int(path.split("/")[3]))
+                result = services.strip_member_detail_financials(result, user.get("role", ""))
             elif path == "/api/plans":
                 result = services.list_plans(conn)
             elif path == "/api/promotions":
@@ -267,7 +308,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     rows = services.list_subscriptions(conn)
                 else:
                     raise services.GymError("Loại xuất dữ liệu không hợp lệ")
-                self.send_csv(f"qlgym-{kind}.csv", rows)
+                from datetime import datetime as _dt
+
+                self.send_csv(f"qlgym-{kind}-{_dt.now().strftime('%Y%m%d')}.csv", rows)
                 return
             elif path == "/api/settings/dahahi":
                 result = services.get_dahahi_settings(conn)
@@ -275,6 +318,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.get_notifications(conn)
             elif path == "/api/settings/vietqr":
                 result = services.get_vietqr_settings(conn)
+            elif path == "/api/vietqr/status":
+                result = services.check_sepay_payment(conn, int(query.get("invoice_id", 0)))
+            elif path == "/api/vietqr":
+                invoice = services.get_invoice(conn, int(query.get("invoice_id", 0)))
+                amount = int(query.get("amount", 0) or services.invoice_debt(invoice))
+                result = {"url": services.vietqr_url(conn, invoice, amount), "code": invoice["code"]}
             elif path == "/api/device-info":
                 port = self.server.server_address[1]
                 result = {
@@ -312,17 +361,24 @@ class QLGymHandler(BaseHTTPRequestHandler):
         class_booking_match = re.fullmatch(r"/api/class-bookings/(\d+)/cancel", path)
         product_match = re.fullmatch(r"/api/products/(\d+)", path)
 
-        if user.get("role") == "trainer" and not (path.startswith("/api/pt-sessions") or path.startswith("/api/checkins") or path.startswith("/api/classes")):
-            raise PermissionError("PT chỉ thao tác được lịch PT và điểm danh")
+        # PT chỉ được ghi điểm danh. Lịch PT/lớp học chỉ đọc với PT: tài khoản PT
+        # không gắn với hồ sơ PT nào (form Thêm PT không có ô chọn tài khoản),
+        # nên không biết "lịch của ai" để chặn PT tạo lịch cho PT khác với giá
+        # tùy ý rồi tự chấm hoàn thành để ghi hoa hồng. Admin/nhân viên vẫn tạo
+        # và chấm lịch PT bình thường.
+        if user.get("role") == "trainer" and not path.startswith("/api/checkins"):
+            raise PermissionError("PT chỉ thao tác được điểm danh")
         if (path.startswith("/api/users") or path.startswith("/api/expenses")) and user.get("role") != "admin":
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
+        if path.startswith("/api/settings/") and method == "PUT" and user.get("role") != "admin":
+            raise PermissionError("Chỉ quản trị viên mới được đổi cài đặt (tài khoản nhận tiền, kết nối máy quét)")
 
         if path == "/api/members" and method == "POST":
-            return services.create_member(conn, payload)
+            return services.create_member(conn, payload, int(user["id"]) if user.get("id") is not None else None)
         if member_match and method == "PUT":
-            return services.update_member(conn, int(member_match.group(1)), payload)
+            return services.update_member(conn, int(member_match.group(1)), payload, user_id=int(user["id"]) if user.get("id") is not None else None)
         if member_match and method == "DELETE":
-            return services.delete_member(conn, int(member_match.group(1)))
+            return services.delete_member(conn, int(member_match.group(1)), user_id=int(user["id"]) if user.get("id") is not None else None)
         if member_face_match and method == "POST":
             return services.set_member_face_code(conn, int(member_face_match.group(1)), payload)
         if path == "/api/plans" and method == "POST":
@@ -338,11 +394,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if promotion_match and method == "DELETE":
             return services.delete_promotion(conn, int(promotion_match.group(1)))
         if path == "/api/subscriptions" and method == "POST":
-            return services.create_subscription(conn, payload)
+            return services.create_subscription(conn, payload, created_by=int(user["id"]) if user.get("id") is not None else None)
         if renew_match and method == "POST":
-            return services.renew_subscription(conn, int(renew_match.group(1)), payload)
+            return services.renew_subscription(conn, int(renew_match.group(1)), payload, user_id=int(user["id"]) if user.get("id") is not None else None)
         if change_match and method == "POST":
-            return services.change_subscription(conn, int(change_match.group(1)), payload)
+            return services.change_subscription(conn, int(change_match.group(1)), payload, user_id=int(user["id"]) if user.get("id") is not None else None)
         if freeze_match and method == "POST":
             return services.freeze_subscription(conn, int(freeze_match.group(1)), payload, int(user["id"]))
         if resume_match and method == "POST":
@@ -358,7 +414,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if face_event_match and method == "DELETE":
             return services.delete_face_event(conn, int(face_event_match.group(1)))
         if restore_member_match and method == "POST":
-            return services.restore_member(conn, int(restore_member_match.group(1)))
+            return services.restore_member(conn, int(restore_member_match.group(1)), user_id=int(user["id"]) if user.get("id") is not None else None)
         if payment_match and method == "DELETE":
             return services.delete_payment(conn, int(payment_match.group(1)), int(user["id"]))
         if sale_match and method == "DELETE":
@@ -396,7 +452,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if path == "/api/payments" and method == "POST":
             return services.record_payment(conn, payload, int(user["id"]))
         if path == "/api/checkins" and method == "POST":
-            return services.check_in(conn, payload)
+            return services.check_in(conn, payload, int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/shutdown" and method == "POST":
             if user.get("role") == "trainer":
                 raise PermissionError("PT không được đóng cửa")
@@ -404,19 +460,13 @@ class QLGymHandler(BaseHTTPRequestHandler):
             threading.Thread(target=self._shutdown_soon, daemon=True).start()
             return result
         if checkout_match and method == "POST":
-            return services.check_out(conn, int(checkout_match.group(1)))
+            return services.check_out(conn, int(checkout_match.group(1)), user_id=int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/face-events" and method == "POST":
             return services.face_scan(conn, payload)
         if path == "/api/settings/dahahi" and method == "PUT":
             return services.update_dahahi_settings(conn, payload)
         if path == "/api/settings/vietqr" and method == "PUT":
             return services.update_vietqr_settings(conn, payload)
-        if path == "/api/vietqr/status" and method == "GET":
-            return services.check_sepay_payment(conn, int(query.get("invoice_id", 0)))
-        if path == "/api/vietqr" and method == "GET":
-            invoice = services.get_invoice(conn, int(query.get("invoice_id", 0)))
-            amount = int(query.get("amount", 0) or services.invoice_debt(invoice))
-            return {"url": services.vietqr_url(conn, invoice, amount), "code": invoice["code"]}
         if path == "/api/dahahi/sync" and method == "POST":
             return services.sync_dahahi(conn)
         if path == "/api/dahahi/import" and method == "POST":
@@ -470,9 +520,27 @@ def dahahi_poll_loop() -> None:
 
 
 def run(host: str = "127.0.0.1", port: int = 8765) -> None:
-    init_db().close()
+    try:
+        init_db().close()
+    except sqlite3.OperationalError as exc:
+        # OperationalError là con của DatabaseError nên phải bắt trước.
+        if "locked" in str(exc):
+            print("Cơ sở dữ liệu đang bị khóa: có thể QLGym đang chạy ở một cửa sổ khác.", file=sys.stderr)
+            print("Tắt cửa sổ QLGym kia rồi mở lại app.", file=sys.stderr)
+        else:
+            print(f"Không mở được dữ liệu QLGym: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    except sqlite3.DatabaseError:
+        print("Không mở được dữ liệu QLGym: file dữ liệu bị hỏng (không phải file SQLite).", file=sys.stderr)
+        print("Khôi phục từ file sao lưu qlgym-backup-*.db: chép đè lên data/qlgym.db rồi mở lại app.", file=sys.stderr)
+        raise SystemExit(1) from None
+    try:
+        server = ThreadingHTTPServer((host, port), QLGymHandler)
+    except OSError as exc:
+        print(f"Không mở được cổng {port}: đã có ứng dụng khác dùng rồi? ({exc})", file=sys.stderr)
+        print("Tắt ứng dụng kia rồi mở lại QLGym, hoặc chạy với cổng khác: python run.py --port 8766", file=sys.stderr)
+        raise SystemExit(1) from exc
     threading.Thread(target=dahahi_poll_loop, daemon=True).start()
-    server = ThreadingHTTPServer((host, port), QLGymHandler)
     print(f"QLGym đang chạy tại http://127.0.0.1:{port}")
     print(f"Máy quét mặt trong LAN gọi webhook tới http://<IP-may-tinh>:{port}/api/face-events")
     server.serve_forever()

@@ -1,23 +1,115 @@
 from __future__ import annotations
 
 import calendar
+import functools
 import json
+import math
 import re
 import sqlite3
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 
-from .db import verify_password
+from .db import normalize_phone, verify_password
 
 
 class GymError(ValueError):
     pass
 
 
+_WRITE_LOCK = threading.RLock()
+
+
+def _serialized(fn):
+    """Khóa ghi: hai quầy thu tiền/check-in cùng lúc không được đọc số liệu cũ rồi ghi đè nhau."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _WRITE_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+def _strip_diacritics(text: str) -> str:
+    """Bỏ dấu tiếng Việt để tìm 'nguyen' vẫn ra 'Nguyễn'."""
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFD", str(text or ""))
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return stripped.replace("đ", "d").replace("Đ", "d").lower()
+
+
 def today() -> date:
     return date.today()
+
+
+def _local_utc_offset() -> timedelta:
+    """Chênh lệch giờ địa phương so với UTC (máy Sếp ở Bangkok là +7 giờ)."""
+    return datetime.now().astimezone().utcoffset() or timedelta(0)
+
+
+def _tz_modifier() -> str:
+    """Modifier cho date()/strftime() của SQLite để đổi mốc UTC sang giờ địa phương.
+
+    SQLite lưu CURRENT_TIMESTAMP theo giờ UTC, còn nghiệp vụ tính theo ngày
+    địa phương; không đổi thì giao dịch 00:00-07:00 giờ Bangkok bị tính sang
+    ngày hôm trước (doanh thu hôm nay thiếu, quét mặt buổi sáng không check-out được).
+    """
+    minutes = int(_local_utc_offset().total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "-"
+    return f"{sign}{abs(minutes)} minutes"
+
+
+def _local_date_of(timestamp: str) -> str:
+    """Ngày địa phương của một mốc thời gian lưu theo giờ UTC."""
+    try:
+        moment = datetime.strptime(timestamp[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return timestamp[:10]
+    return (moment + _local_utc_offset()).date().isoformat()
+
+
+def _local_now_text() -> str:
+    """Giờ hiện tại theo giờ địa phương, cùng định dạng với scheduled_at/starts_at."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _to_utc_text(value: str) -> str:
+    """Chuyển mốc giờ địa phương (máy quét/lịch nhập tay gửi giờ địa phương)
+    về UTC để lưu chung một chuẩn với CURRENT_TIMESTAMP.
+
+    Không đổi thì các phép so sánh julianday('now') - checkin_at lệch 7 giờ:
+    lượt vào ghi giờ địa phương bị tính là "trong tương lai", cửa sổ trùng
+    30 giây của quét mặt luôn coi là trùng nên hội viên quét ra không được.
+    """
+    moment = _parse_event_datetime(value)
+    if moment is None:
+        return value
+    return (moment - _local_utc_offset()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _to_local_text(value):
+    """Đổi mốc giờ UTC đã lưu về giờ địa phương để hiện lên màn hình.
+
+    Đi cùng _to_utc_text: lưu UTC + hiện giờ địa phương. Lượt vào 05:30 sáng
+    giờ Bangkok lưu thành 22:30 UTC hôm trước; không đổi thì bảng Lịch sử
+    hiện 22:30, ngày "Lần cuối" lệch sang hôm trước và lọc "hôm nay" trượt.
+    """
+    if not value:
+        return value
+    moment = _parse_event_datetime(str(value))
+    if moment is None:
+        return value
+    return (moment + _local_utc_offset()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _localize_times(row, keys=("checkin_at", "checkout_at")):
+    """Đổi các mốc giờ UTC trong một dòng trả về thành giờ địa phương."""
+    for key in keys:
+        if row.get(key):
+            row[key] = _to_local_text(str(row[key]))
+    return row
 
 
 def parse_date(value: str | None, default: date | None = None) -> date:
@@ -79,6 +171,7 @@ def rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict]:
 
 
 _login_failures: dict[str, list[float]] = {}
+_login_lockout_reported: set[str] = set()
 
 
 def authenticate(conn: sqlite3.Connection, username: str, password: str) -> dict:
@@ -88,6 +181,10 @@ def authenticate(conn: sqlite3.Connection, username: str, password: str) -> dict
     now = _time.time()
     failures = [stamp for stamp in _login_failures.get(key, []) if now - stamp < 300]
     if len(failures) >= 5:
+        if key not in _login_lockout_reported:
+            _login_lockout_reported.add(key)
+            audit(conn, None, "login_locked", f"Tài khoản {username.strip()} bị khóa tạm 5 phút do đăng nhập sai nhiều lần")
+            conn.commit()
         raise GymError("Đăng nhập sai quá nhiều lần, thử lại sau 5 phút")
     user = conn.execute(
         "SELECT * FROM users WHERE username = ? AND is_active = 1", (username.strip(),)
@@ -95,8 +192,11 @@ def authenticate(conn: sqlite3.Connection, username: str, password: str) -> dict
     if user is None or not verify_password(password, user["password_hash"]):
         failures.append(now)
         _login_failures[key] = failures
+        audit(conn, None, "login_failed", f"Đăng nhập sai: {username.strip()}")
+        conn.commit()
         raise GymError("Sai tên đăng nhập hoặc mật khẩu")
     _login_failures.pop(key, None)
+    _login_lockout_reported.discard(key)
     data = dict(user)
     data.pop("password_hash", None)
     return data
@@ -217,36 +317,73 @@ def enrich_member(conn: sqlite3.Connection, member: sqlite3.Row) -> dict:
     data["face_status"] = "Đã nhận mặt" if face_seen is not None else "Chờ quét mặt"
     attendance = conn.execute(
         """
-        SELECT COUNT(*) AS visits, COUNT(DISTINCT date(checkin_at)) AS workout_days, MAX(checkin_at) AS last_checkin
+        SELECT COUNT(*) AS visits, COUNT(DISTINCT date(checkin_at, ?)) AS workout_days, MAX(checkin_at) AS last_checkin
         FROM checkins WHERE member_id = ? AND result = 'accepted'
         """,
-        (int(member["id"]),),
+        (_tz_modifier(), int(member["id"])),
     ).fetchone()
     data["workout_days_total"] = int(attendance["workout_days"] or 0)
     data["visits_total"] = int(attendance["visits"] or 0)
-    data["last_checkin_at"] = attendance["last_checkin"]
+    data["last_checkin_at"] = _to_local_text(attendance["last_checkin"])
     return data
 
 
 def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
-    escaped = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    query = (query or "").strip()
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     q = f"%{escaped}%"
-    rows = conn.execute(
-        """
-        SELECT * FROM members
-        WHERE deleted_at IS NULL
-          AND (? = '%%' OR full_name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\')
-        ORDER BY full_name COLLATE NOCASE
-        """,
-        (q, q, q, q),
-    ).fetchall()
-    return [enrich_member(conn, row) for row in rows]
+    phone_digits = normalize_phone(query)
+    if phone_digits:
+        rows = conn.execute(
+            """
+            SELECT * FROM members
+            WHERE deleted_at IS NULL
+              AND (? = '%%' OR full_name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\')
+            ORDER BY full_name COLLATE NOCASE
+            """,
+            (q, q, q, q, f"%{phone_digits}%"),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM members
+            WHERE deleted_at IS NULL
+              AND (? = '%%' OR full_name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\')
+            ORDER BY full_name COLLATE NOCASE
+            """,
+            (q, q, q, q),
+        ).fetchall()
+    members = [enrich_member(conn, row) for row in rows]
+    if query:
+        # Tìm không dấu: 'nguyen' vẫn ra 'Nguyễn'.
+        needle = _strip_diacritics(query)
+        seen = {m["id"] for m in members}
+        for row in conn.execute("SELECT * FROM members WHERE deleted_at IS NULL").fetchall():
+            if int(row["id"]) in seen:
+                continue
+            hay = " ".join((_strip_diacritics(row["full_name"]), _strip_diacritics(row["code"]), _strip_diacritics(row["phone"])))
+            if needle in hay:
+                members.append(enrich_member(conn, row))
+                seen.add(int(row["id"]))
+        members.sort(key=lambda m: m["full_name"].lower())
+    return members
+
+
+def validate_member_text(full_name: str, email: str, address: str, note: str) -> None:
+    """Chặn chữ quá dài: tên/ghi chú dài hàng nghìn ký tự vẫn lưu được vào DB
+    nhưng vỡ bảng và khung hiển thị. Giới hạn đủ rộng cho tên Việt dài."""
+    if len(full_name) > 100:
+        raise GymError("Họ tên quá dài (tối đa 100 ký tự)")
+    if len(email) > 100:
+        raise GymError("Email quá dài (tối đa 100 ký tự)")
+    if len(address) > 200:
+        raise GymError("Địa chỉ quá dài (tối đa 200 ký tự)")
+    if len(note) > 1000:
+        raise GymError("Ghi chú quá dài (tối đa 1000 ký tự)")
 
 
 def validate_member_contact(phone: str, email: str) -> None:
-    digits = phone.replace(" ", "").replace(".", "")
-    if digits.startswith("+84"):
-        digits = "0" + digits[3:]
+    digits = normalize_phone(phone)
     if not digits.isdigit() or not (9 <= len(digits) <= 11):
         raise GymError("Số điện thoại không hợp lệ")
     if email and ("@" not in email or "." not in email.split("@")[-1]):
@@ -289,12 +426,19 @@ def _face_external_in_use(conn: sqlite3.Connection, external: str, member_id: in
     )
 
 
-def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
+@_serialized
+def create_member(conn: sqlite3.Connection, payload: dict, created_by: int | None = None) -> dict:
     full_name = str(payload.get("full_name", "")).strip()
-    phone = str(payload.get("phone", "")).strip()
+    phone = normalize_phone(str(payload.get("phone", "")).strip())
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
     validate_member_contact(phone, str(payload.get("email", "")).strip())
+    validate_member_text(
+        full_name,
+        str(payload.get("email", "")).strip(),
+        str(payload.get("address", "")).strip(),
+        str(payload.get("note", "")).strip(),
+    )
     validate_birth_date(payload.get("birth_date"))
     birth_date = validate_birth_date(payload.get("birth_date"))
     trial_days = _parse_int(payload.get("trial_days") or 0, "Số ngày tập thử không hợp lệ")
@@ -330,6 +474,8 @@ def create_member(conn: sqlite3.Connection, payload: dict) -> dict:
         upsert_face_enrollment(conn, member_id, face_external, commit=False)
         if trial_days > 0:
             start_trial(conn, member_id, trial_days, commit=False)
+        if created_by is not None:
+            audit(conn, created_by, "create_member", f"Thêm hội viên {full_name} ({phone})")
         conn.commit()
     except sqlite3.IntegrityError as exc:
         conn.rollback()
@@ -346,8 +492,16 @@ def start_trial(conn: sqlite3.Connection, member_id: int, days: int = 1, *, comm
         raise GymError("Hội viên đang bị tạm khóa, không cho tập thử được")
     if days < 1 or days > 30:
         raise GymError("Số ngày tập thử phải từ 1 đến 30")
+    if member.get("trial_until"):
+        raise GymError("Hội viên đã từng tập thử, không cho tập thử lại")
     if active_subscription(conn, member_id) is not None:
         raise GymError("Hội viên đang có gói tập, không cần tập thử")
+    future = conn.execute(
+        "SELECT id FROM subscriptions WHERE member_id = ? AND status = 'active' AND start_date > ? LIMIT 1",
+        (member_id, today().isoformat()),
+    ).fetchone()
+    if future is not None:
+        raise GymError("Hội viên đã có gói tập sắp bắt đầu, không cần tập thử")
     trial_until = (today() + timedelta(days=days - 1)).isoformat()
     conn.execute("UPDATE members SET trial_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (trial_until, member_id))
     if commit:
@@ -362,13 +516,25 @@ def get_member(conn: sqlite3.Connection, member_id: int) -> dict:
     return enrich_member(conn, row)
 
 
-def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> dict:
+@_serialized
+def update_member(conn: sqlite3.Connection, member_id: int, payload: dict, user_id: int | None = None) -> dict:
+    # Khóa ghi (xem @_serialized): 2 người cùng gắn 1 mã mặt cho 2 hội viên
+    # khác nhau cùng lúc thì người sau phải thấy người trước đã gắn — kiểm
+    # tra trùng rồi mới ghi phải nguyên tử, không thì cả 2 cùng lọt rồi quét
+    # sau nhận nhầm người.
     current = get_member(conn, member_id)
+    _check_version(current, payload, "Hội viên")
     full_name = str(payload.get("full_name", current["full_name"])).strip()
-    phone = str(payload.get("phone", current["phone"])).strip()
+    phone = normalize_phone(str(payload.get("phone", current["phone"])).strip())
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
     validate_member_contact(phone, str(payload.get("email", current["email"])).strip())
+    validate_member_text(
+        full_name,
+        str(payload.get("email", current["email"])).strip(),
+        str(payload.get("address", current["address"])).strip(),
+        str(payload.get("note", current["note"])).strip(),
+    )
     validate_birth_date(payload.get("birth_date", current["birth_date"]))
     birth_date = validate_birth_date(payload.get("birth_date", current["birth_date"]))
     face_external = None
@@ -381,7 +547,7 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
             """
             UPDATE members
             SET full_name = ?, phone = ?, email = ?, gender = ?, birth_date = ?, address = ?,
-                avatar_path = ?, note = ?, is_locked = ?, updated_at = CURRENT_TIMESTAMP
+                avatar_path = ?, note = ?, is_locked = ?, updated_at = CURRENT_TIMESTAMP, version = version + 1
             WHERE id = ?
             """,
             (
@@ -400,14 +566,17 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict) -> di
         conn.commit()
     except sqlite3.IntegrityError as exc:
         raise GymError("Số điện thoại đã tồn tại") from exc
-    audit(conn, None, "update_member", f"Hội viên #{member_id} sửa thông tin: {full_name}, {phone}")
+    audit(conn, user_id, "update_member", f"Hội viên #{member_id} sửa thông tin: {full_name}, {phone}")
     conn.commit()
     if "face_external_id" in payload:
         upsert_face_enrollment(conn, member_id, str(payload.get("face_external_id", "")).strip() or current["code"])
     return get_member(conn, member_id)
 
 
+@_serialized
 def set_member_face_code(conn: sqlite3.Connection, member_id: int, payload: dict) -> dict:
+    # Khóa ghi như update_member: gắn mã mặt cho 2 hội viên cùng lúc thì
+    # người sau phải thấy người trước đã gắn.
     member = get_member(conn, member_id)
     external_id = str(payload.get("external_member_id") or payload.get("face_external_id") or "").strip()
     if not external_id:
@@ -437,45 +606,53 @@ def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
     subscriptions = list_subscriptions(conn, member_id)
     invoices = list_invoices(conn, member_id)
     payments = [item for item in list_payments(conn) if int(item["member_id"]) == member_id]
-    checkins = rows_to_dicts(
-        conn.execute(
-            """
-            SELECT c.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name
-            FROM checkins c
-            JOIN members m ON m.id = c.member_id
-            LEFT JOIN subscriptions s ON s.id = c.subscription_id
-            LEFT JOIN plans p ON p.id = s.plan_id
-            WHERE c.member_id = ?
-            ORDER BY c.checkin_at DESC, c.id DESC
-            LIMIT 30
-            """,
-            (member_id,),
-        ).fetchall()
-    )
-    face_events = rows_to_dicts(
-        conn.execute(
-            """
-            SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
-            FROM face_events e
-            LEFT JOIN members m ON m.id = e.member_id
-            WHERE e.member_id = ?
-            ORDER BY e.occurred_at DESC, e.id DESC
-            LIMIT 20
-            """,
-            (member_id,),
-        ).fetchall()
-    )
+    checkins = [
+        _localize_times(item)
+        for item in rows_to_dicts(
+            conn.execute(
+                """
+                SELECT c.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name
+                FROM checkins c
+                JOIN members m ON m.id = c.member_id
+                LEFT JOIN subscriptions s ON s.id = c.subscription_id
+                LEFT JOIN plans p ON p.id = s.plan_id
+                WHERE c.member_id = ?
+                ORDER BY c.checkin_at DESC, c.id DESC
+                LIMIT 30
+                """,
+                (member_id,),
+            ).fetchall()
+        )
+    ]
+    face_events = [
+        _localize_times(item, ("occurred_at",))
+        for item in rows_to_dicts(
+            conn.execute(
+                """
+                SELECT e.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar
+                FROM face_events e
+                LEFT JOIN members m ON m.id = e.member_id
+                WHERE e.member_id = ?
+                ORDER BY e.occurred_at DESC, e.id DESC
+                LIMIT 20
+                """,
+                (member_id,),
+            ).fetchall()
+        )
+    ]
     open_checkin = next((item for item in checkins if not item.get("checkout_at")), None)
     month_prefix = today().strftime("%Y-%m")
     attendance_rows = conn.execute(
         """
-        SELECT date(checkin_at) AS day, COUNT(*) AS visits, MIN(checkin_at) AS first_in, MAX(checkout_at) AS last_out
+        SELECT date(checkin_at, ?) AS day, COUNT(*) AS visits, MIN(checkin_at) AS first_in, MAX(checkout_at) AS last_out
         FROM checkins WHERE member_id = ? AND result = 'accepted'
-        GROUP BY date(checkin_at) ORDER BY day DESC LIMIT 60
+        GROUP BY date(checkin_at, ?) ORDER BY day DESC LIMIT 60
         """,
-        (member_id,),
+        (_tz_modifier(), member_id, _tz_modifier()),
     ).fetchall()
-    attendance_dates = rows_to_dicts(attendance_rows)
+    attendance_dates = [
+        _localize_times(item, ("first_in", "last_out")) for item in rows_to_dicts(attendance_rows)
+    ]
     distinct_days = [parse_date(item["day"]) for item in attendance_dates]
     streak = 0
     cursor = today()
@@ -515,7 +692,7 @@ def member_detail(conn: sqlite3.Connection, member_id: int) -> dict:
     }
 
 
-def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:
+def delete_member(conn: sqlite3.Connection, member_id: int, user_id: int | None = None) -> dict:
     member = get_member(conn, member_id)
     if active_subscription(conn, member_id) is not None:
         raise GymError("Hội viên còn gói đang hoạt động, hủy gói trước khi xóa")
@@ -528,17 +705,17 @@ def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:
     if open_row is not None:
         raise GymError("Hội viên đang trong phòng tập, check-out trước khi xóa")
     future_pt = conn.execute(
-        "SELECT id FROM pt_sessions WHERE member_id = ? AND status = 'scheduled' AND scheduled_at >= datetime('now') LIMIT 1",
-        (member_id,),
+        "SELECT id FROM pt_sessions WHERE member_id = ? AND status = 'scheduled' AND scheduled_at >= ? LIMIT 1",
+        (member_id, _local_now_text()),
     ).fetchone()
     if future_pt is not None:
         raise GymError("Hội viên còn lịch PT sắp tới, hủy lịch trước khi xóa")
     future_class = conn.execute(
         """
         SELECT b.id FROM class_bookings b JOIN class_sessions s ON s.id = b.session_id
-        WHERE b.member_id = ? AND b.status != 'cancelled' AND s.starts_at >= datetime('now') LIMIT 1
+        WHERE b.member_id = ? AND b.status != 'cancelled' AND s.starts_at >= ? LIMIT 1
         """,
-        (member_id,),
+        (member_id, _local_now_text()),
     ).fetchone()
     if future_class is not None:
         raise GymError("Hội viên còn đặt chỗ lớp sắp tới, hủy đặt chỗ trước khi xóa")
@@ -546,16 +723,17 @@ def delete_member(conn: sqlite3.Connection, member_id: int) -> dict:
         "UPDATE members SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (member_id,),
     )
+    audit(conn, user_id, "delete_member", f"Xóa hội viên #{member_id} ({member['full_name']})")
     conn.commit()
     return {"ok": True}
 
 
-def restore_member(conn: sqlite3.Connection, member_id: int) -> dict:
+def restore_member(conn: sqlite3.Connection, member_id: int, user_id: int | None = None) -> dict:
     row = conn.execute("SELECT id FROM members WHERE id = ? AND deleted_at IS NOT NULL", (member_id,)).fetchone()
     if row is None:
         raise GymError("Không tìm thấy hội viên đã xóa")
     conn.execute("UPDATE members SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (member_id,))
-    audit(conn, None, "restore_member", f"Hội viên #{member_id} được khôi phục")
+    audit(conn, user_id, "restore_member", f"Hội viên #{member_id} được khôi phục")
     conn.commit()
     return get_member(conn, member_id)
 
@@ -604,6 +782,7 @@ def get_plan(conn: sqlite3.Connection, plan_id: int) -> dict:
 
 def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict) -> dict:
     current = get_plan(conn, plan_id)
+    _check_version(current, payload, "Gói tập")
     name = str(payload.get("name", current["name"])).strip()
     price = int(payload.get("price_vnd", current["price_vnd"]))
     months = int(payload.get("duration_months", current["duration_months"]))
@@ -623,7 +802,7 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict) -> dict:
     conn.execute(
         """
         UPDATE plans SET name = ?, price_vnd = ?, duration_months = ?, session_limit = ?,
-            description = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+            description = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP, version = version + 1
         WHERE id = ?
         """,
         (name, price, months, sessions, str(payload.get("description", current["description"])).strip(), 1 if payload.get("is_active", current["is_active"]) else 0, plan_id),
@@ -769,11 +948,12 @@ def create_promotion(conn: sqlite3.Connection, payload: dict) -> dict:
 
 def update_promotion(conn: sqlite3.Connection, promotion_id: int, payload: dict) -> dict:
     current = get_promotion(conn, promotion_id)
+    _check_version(current, payload, "Khuyến mại")
     data = validate_promotion_payload(conn, payload, current)
     conn.execute(
         """
         UPDATE promotions SET name = ?, start_date = ?, end_date = ?, plan_id = ?, benefit_type = ?,
-            discount_value = ?, bonus_days = ?, applies_to = ?, is_active = ?, usage_limit = ?, updated_at = CURRENT_TIMESTAMP
+            discount_value = ?, bonus_days = ?, applies_to = ?, is_active = ?, usage_limit = ?, updated_at = CURRENT_TIMESTAMP, version = version + 1
         WHERE id = ?
         """,
         (data["name"], data["start_date"], data["end_date"], data["plan_id"], data["benefit_type"], data["discount_value"], data["bonus_days"], data["applies_to"], data["is_active"], data.get("usage_limit"), promotion_id),
@@ -830,7 +1010,8 @@ def best_promotion(conn: sqlite3.Connection, plan_id: int, member_id: int, regis
         if promo.get("applies_to") == "renewal" and int(previous) == 0:
             continue
         if promo.get("usage_limit"):
-            used = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE promotion_id = ?", (promo["id"],)).fetchone()["total"]
+            # Chỉ tính gói còn hiệu lực: gói đã hủy/đổi thì nhả suất lại.
+            used = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE promotion_id = ? AND status = 'active'", (promo["id"],)).fetchone()["total"]
             if int(used) >= int(promo["usage_limit"]):
                 continue
         value = promotion_value_for_plan(promo, plan)
@@ -858,7 +1039,8 @@ def validate_promotion_for_subscription(
         raise GymError("Khuyến mại không áp dụng cho gói này")
     usage_limit = promotion.get("usage_limit")
     if usage_limit:
-        used = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE promotion_id = ?", (promotion["id"],)).fetchone()["total"]
+        # Chỉ tính gói còn hiệu lực: gói đã hủy/đổi thì nhả suất lại.
+        used = conn.execute("SELECT COUNT(*) AS total FROM subscriptions WHERE promotion_id = ? AND status = 'active'", (promotion["id"],)).fetchone()["total"]
         if int(used) >= int(usage_limit):
             raise GymError("Khuyến mại đã đạt giới hạn số lượng sử dụng")
     applies_to = promotion.get("applies_to") or "all"
@@ -922,15 +1104,20 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
     data = rows_to_dicts(conn.execute(sql, params).fetchall())
     for item in data:
         # Ngày đăng ký có chương trình khuyến mại nhưng không được áp dụng?
-        # So theo ngày bắt đầu gói, chỉ tính chương trình đúng gói đó.
-        start_day = parse_date(item["start_date"])
+        # Khuyến mại tính theo NGÀY ĐĂNG KÝ (ngày lập đăng ký, tức ngày địa
+        # phương của created_at), không theo ngày bắt đầu tập — giống hệt
+        # validate_promotion_for_subscription. Dùng start_date sẽ sai khi
+        # gia hạn (đăng ký hôm nay, gói bắt đầu sau khi khuyến mại đã hết)
+        # hoặc đăng ký trước khi khuyến mại chạy mà gói bắt đầu trong đợt.
+        created_at = str(item.get("created_at") or "")
+        registration_day = parse_date(_local_date_of(created_at)) if created_at else parse_date(item["start_date"])
         previous = conn.execute(
             "SELECT COUNT(*) AS total FROM subscriptions WHERE member_id = ? AND id < ?",
             (item["member_id"], item["id"]),
         ).fetchone()["total"]
         missed = []
         for promo in list_promotions(conn):
-            if promotion_status(promo, start_day) != "active":
+            if promotion_status(promo, registration_day) != "active":
                 continue
             if promo.get("plan_id") is not None and int(promo["plan_id"]) != int(item["plan_id"]):
                 continue
@@ -945,7 +1132,8 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
     return data
 
 
-def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None) -> dict:
+@_serialized
+def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None, created_by: int | None = None) -> dict:
     member_id = _parse_int(payload.get("member_id", 0), "Hội viên không hợp lệ")
     plan_id = _parse_int(payload.get("plan_id", 0), "Gói tập không hợp lệ")
     member = get_member(conn, member_id)
@@ -1006,6 +1194,8 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
             (member_id, subscription_id, promotion["id"] if promotion else None, price, discount, invoice_status, "; ".join(notes), (today() + timedelta(days=7)).isoformat()),
         )
         conn.execute("UPDATE invoices SET code = ? WHERE id = ?", (f"HD{int(inv_cur.lastrowid):06d}", int(inv_cur.lastrowid)))
+        if created_by is not None:
+            audit(conn, created_by, "create_subscription", f"Đăng ký gói {plan['name']} cho hội viên #{member_id}")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1013,22 +1203,34 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
     return get_subscription(conn, subscription_id)
 
 
-def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict) -> dict:
+@_serialized
+def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     old = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (subscription_id,)).fetchone()
     if old is None:
         raise GymError("Không tìm thấy đăng ký gói")
     if old["status"] in {"cancelled", "changed"}:
         raise GymError("Gói đã hủy/đổi, hãy đăng ký gói mới thay vì gia hạn")
+    # Gói này đã có gói gia hạn xếp hàng thì không gia hạn nữa — bấm 2 lần
+    # (hoặc 2 người cùng bấm) không được tạo 2 gói + 2 hóa đơn. Muốn gia hạn
+    # tiếp thì gia hạn gói mới xếp hàng sau.
+    existing = conn.execute(
+        "SELECT id FROM subscriptions WHERE renewed_from_id = ? AND status = 'active' LIMIT 1",
+        (subscription_id,),
+    ).fetchone()
+    if existing is not None:
+        raise GymError("Gói này đã được gia hạn rồi, hãy gia hạn gói mới xếp hàng sau")
     old_end = parse_date(old["end_date"])
     start = max(today(), old_end + timedelta(days=1)) if old["status"] == "active" and old_end >= today() else today()
     return create_subscription(
         conn,
         {"member_id": old["member_id"], "plan_id": payload.get("plan_id") or old["plan_id"], "start_date": start.isoformat(), "promotion_id": payload.get("promotion_id")},
         renewed_from_id=subscription_id,
+        created_by=user_id,
     )
 
 
-def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict) -> dict:
+@_serialized
+def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     old = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (subscription_id,)).fetchone()
     if old is None:
         raise GymError("Không tìm thấy đăng ký gói")
@@ -1067,11 +1269,13 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
         "UPDATE subscriptions SET status = 'changed', end_date = CASE WHEN end_date > ? THEN ? ELSE end_date END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (yesterday, yesterday, subscription_id),
     )
+    audit(conn, user_id, "change_subscription", f"Đổi gói #{subscription_id} sang gói #{new_plan_id}, trừ {credit}đ giá trị chưa dùng")
     try:
         return create_subscription(
             conn,
             {"member_id": old["member_id"], "plan_id": new_plan_id, "start_date": today().isoformat(), "promotion_id": payload.get("promotion_id"), "extra_discount_vnd": credit},
             renewed_from_id=subscription_id,
+            created_by=user_id,
         )
     except Exception:
         conn.rollback()
@@ -1118,9 +1322,10 @@ def list_invoices(conn: sqlite3.Connection, member_id: int | None = None) -> lis
     return data
 
 
+@_serialized
 def record_payment(conn: sqlite3.Connection, payload: dict, received_by: int | None = None) -> dict:
-    invoice_id = int(payload.get("invoice_id", 0))
-    amount = int(payload.get("amount_vnd", 0))
+    invoice_id = _parse_int(payload.get("invoice_id", 0), "Hóa đơn không hợp lệ")
+    amount = _parse_int(payload.get("amount_vnd", 0), "Số tiền thanh toán không hợp lệ")
     method = str(payload.get("method", "cash"))
     if method not in {"cash", "transfer"}:
         raise GymError("Phương thức thanh toán chỉ gồm tiền mặt hoặc chuyển khoản")
@@ -1140,6 +1345,9 @@ def record_payment(conn: sqlite3.Connection, payload: dict, received_by: int | N
     new_debt = int(invoice["total_vnd"]) - int(invoice["discount_vnd"]) - new_paid
     status = "paid" if new_debt <= 0 else "partial"
     conn.execute("UPDATE invoices SET paid_vnd = ?, status = ? WHERE id = ?", (new_paid, status, invoice_id))
+    if received_by is not None:
+        code = invoice["code"] or f"HD{invoice_id:06d}"
+        audit(conn, received_by, "record_payment", f"Thu {amount:,}đ hóa đơn {code}".replace(",", "."))
     conn.commit()
     row = conn.execute("SELECT * FROM payments WHERE id = ?", (int(cur.lastrowid),)).fetchone()
     return dict(row)
@@ -1159,20 +1367,31 @@ def list_payments(conn: sqlite3.Connection) -> list[dict]:
 
 
 def close_stale_open_checkin(conn: sqlite3.Connection, member_id: int, event_day: date | None = None) -> None:
-    """Hội viên quên check-out hôm trước: tự đóng lượt cũ cuối ngày đó để hôm nay check-in mới."""
+    """Hội viên quên check-out hôm trước: tự đóng lượt cũ cuối ngày đó để hôm nay check-in mới.
+
+    Có giờ ân hạn 30 phút: lượt vào cách đây chưa tới 30 phút mà vô tình qua
+    nửa đêm (vào 23:58, quét ra 00:01) thì không coi là "quên hôm trước" —
+    quét mặt phải check-out lượt đó chứ không mở lượt mới.
+    """
     day = (event_day or today()).isoformat()
     row = conn.execute(
         """
         SELECT * FROM checkins
-        WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted' AND date(checkin_at) < ?
+        WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted' AND date(checkin_at, ?) < ?
+          AND (julianday('now') - julianday(checkin_at)) * 86400 >= 1800
         ORDER BY id DESC LIMIT 1
         """,
-        (member_id, day),
+        (member_id, _tz_modifier(), day),
     ).fetchone()
     if row is not None:
+        # Cuối ngày địa phương của lượt cũ, lưu theo UTC như mọi mốc khác để
+        # lúc đọc đổi về vẫn là 23:59:59 ngày đó (trước đây lưu thẳng giờ địa
+        # phương nên sau khi thêm chiều đọc đổi UTC→địa phương thì lệch +7h).
+        local_day = _local_date_of(str(row["checkin_at"]))
+        checkout_utc = _to_utc_text(f"{local_day} 23:59:59")
         conn.execute(
-            "UPDATE checkins SET checkout_at = date(checkin_at) || ' 23:59:59', note = TRIM(note || ' Tự đóng do quên check-out') WHERE id = ?",
-            (row["id"],),
+            "UPDATE checkins SET checkout_at = ?, note = TRIM(note || ' Tự đóng do quên check-out') WHERE id = ?",
+            (checkout_utc, row["id"]),
         )
         conn.commit()
 
@@ -1214,8 +1433,9 @@ def subscription_block_reason(conn: sqlite3.Connection, member_id: int, event_da
     return "Hội viên chưa đăng ký gói tập"
 
 
-def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
-    member_id = int(payload.get("member_id", 0))
+@_serialized
+def check_in(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    member_id = _parse_int(payload.get("member_id", 0), "Hội viên không hợp lệ")
     source = str(payload.get("source", "manual"))
     if source not in {"manual", "face"}:
         raise GymError("Nguồn điểm danh không hợp lệ")
@@ -1224,6 +1444,10 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
         raise GymError("Hội viên đang bị tạm khóa")
     occurred_at = str(payload.get("occurred_at") or payload.get("checkin_at") or "").strip()
     event_day = parse_date(occurred_at[:10]) if occurred_at else None
+    if event_day is not None and event_day > today():
+        raise GymError("Thời gian điểm danh không được ở tương lai")
+    # Lưu theo giờ UTC như CURRENT_TIMESTAMP; ngày địa phương vẫn tính từ occurred_at gốc.
+    occurred_utc = _to_utc_text(occurred_at) if occurred_at else ""
     close_stale_open_checkin(conn, member_id, event_day)
     open_row = conn.execute(
         "SELECT * FROM checkins WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted' ORDER BY id DESC LIMIT 1",
@@ -1241,7 +1465,7 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
             INSERT INTO checkins(member_id, subscription_id, source, device_id, match_score, result, note, checkin_at)
             VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?)
             """,
-            (member_id, subscription["id"] if subscription else None, source, payload.get("device_id"), payload.get("match_score"), (str(payload.get("note", "")).strip() or "Tập thử") if subscription is None else str(payload.get("note", "")).strip(), occurred_at),
+            (member_id, subscription["id"] if subscription else None, source, payload.get("device_id"), payload.get("match_score"), (str(payload.get("note", "")).strip() or "Tập thử") if subscription is None else str(payload.get("note", "")).strip(), occurred_utc),
         )
     else:
         cur = conn.execute(
@@ -1256,6 +1480,8 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
             "UPDATE subscriptions SET sessions_used = sessions_used + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (subscription["id"],),
         )
+    if user_id is not None:
+        audit(conn, user_id, "check_in", f"Check-in hội viên #{member_id} ({member['full_name']})")
     conn.commit()
     result = get_checkin(conn, int(cur.lastrowid))
     debt = int(member.get("debt_vnd") or 0)
@@ -1264,23 +1490,26 @@ def check_in(conn: sqlite3.Connection, payload: dict) -> dict:
     return result
 
 
-def check_out(conn: sqlite3.Connection, checkin_id: int, checkout_at: str | None = None) -> dict:
+def check_out(conn: sqlite3.Connection, checkin_id: int, checkout_at: str | None = None, user_id: int | None = None) -> dict:
     row = conn.execute("SELECT * FROM checkins WHERE id = ?", (checkin_id,)).fetchone()
     if row is None:
         raise GymError("Không tìm thấy lượt điểm danh")
     if row["checkout_at"]:
         raise GymError("Lượt điểm danh đã check-out")
     if checkout_at:
-        conn.execute("UPDATE checkins SET checkout_at = ? WHERE id = ?", (checkout_at, checkin_id))
+        conn.execute("UPDATE checkins SET checkout_at = ? WHERE id = ?", (_to_utc_text(checkout_at), checkin_id))
     else:
         conn.execute("UPDATE checkins SET checkout_at = CURRENT_TIMESTAMP WHERE id = ?", (checkin_id,))
+    if user_id is not None:
+        audit(conn, user_id, "check_out", f"Check-out hội viên #{row['member_id']}")
     conn.commit()
     return get_checkin(conn, checkin_id)
 
 
+@_serialized
 def close_all_open_checkins(conn: sqlite3.Connection, checkout_at: str | None = None) -> dict:
     """Đóng cửa: check-out đồng loạt mọi lượt còn mở, ghi giờ ra là lúc đóng cửa."""
-    now = checkout_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = _to_utc_text(checkout_at) if checkout_at else (datetime.now() - _local_utc_offset()).strftime("%Y-%m-%d %H:%M:%S")
     rows = conn.execute(
         "SELECT id FROM checkins WHERE checkout_at IS NULL AND result = 'accepted'"
     ).fetchall()
@@ -1307,26 +1536,45 @@ def get_checkin(conn: sqlite3.Connection, checkin_id: int) -> dict:
     ).fetchone()
     if row is None:
         raise GymError("Không tìm thấy lượt điểm danh")
-    return dict(row)
+    return _localize_times(dict(row))
 
 
 def list_checkins(conn: sqlite3.Connection, query: str = "", day: str = "") -> list[dict]:
-    q = f"%{query.strip()}%"
+    query = (query or "").strip()
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    q = f"%{escaped}%"
+    phone_digits = normalize_phone(query)
+    extra_member_ids: list[int] = []
+    if query:
+        needle = _strip_diacritics(query)
+        for row in conn.execute("SELECT id, full_name, phone, code FROM members WHERE deleted_at IS NULL").fetchall():
+            hay = " ".join((_strip_diacritics(row["full_name"]), _strip_diacritics(row["phone"]), _strip_diacritics(row["code"])))
+            if needle in hay:
+                extra_member_ids.append(int(row["id"]))
+    phone_clause = " OR m.phone LIKE ? ESCAPE '\\'" if phone_digits else ""
+    id_clause = ""
+    params: list[object] = [q, q, q, q]
+    if phone_digits:
+        params.append(f"%{phone_digits}%")
+    if extra_member_ids:
+        id_clause = f" OR m.id IN ({','.join('?' for _ in extra_member_ids)})"
+        params.extend(extra_member_ids)
+    params.extend([day, _tz_modifier(), day])
     rows = conn.execute(
-        """
+        f"""
         SELECT c.*, m.full_name AS member_name, m.code AS member_code, m.avatar_path AS member_avatar, p.name AS plan_name
         FROM checkins c
         JOIN members m ON m.id = c.member_id
         LEFT JOIN subscriptions s ON s.id = c.subscription_id
         LEFT JOIN plans p ON p.id = s.plan_id
-        WHERE (? = '%%' OR m.full_name LIKE ? ESCAPE '\\' OR m.phone LIKE ? ESCAPE '\\' OR m.code LIKE ? ESCAPE '\\')
-          AND (? = '' OR date(c.checkin_at) = ?)
+        WHERE (? = '%%' OR m.full_name LIKE ? ESCAPE '\\' OR m.phone LIKE ? ESCAPE '\\' OR m.code LIKE ? ESCAPE '\\'{phone_clause}{id_clause})
+          AND (? = '' OR date(c.checkin_at, ?) = ?)
         ORDER BY c.checkin_at DESC, c.id DESC
         LIMIT 300
         """,
-        (q, q, q, q, day, day),
+        tuple(params),
     ).fetchall()
-    return rows_to_dicts(rows)
+    return [_localize_times(item) for item in rows_to_dicts(rows)]
 
 
 def _extract_face_identifier(payload: dict) -> str:
@@ -1365,8 +1613,8 @@ def resolve_face_member(conn: sqlite3.Connection, payload: dict) -> dict:
     if not identifier:
         raise GymError("Thiếu mã nhận diện từ máy quét")
     row = conn.execute(
-        "SELECT * FROM members WHERE deleted_at IS NULL AND (code = ? OR phone = ?) LIMIT 1",
-        (identifier, identifier),
+        "SELECT * FROM members WHERE deleted_at IS NULL AND (code = ? OR phone = ? OR phone = ?) LIMIT 1",
+        (identifier, identifier, normalize_phone(identifier)),
     ).fetchone()
     if row is not None:
         return enrich_member(conn, row)
@@ -1394,6 +1642,7 @@ def record_face_event(conn: sqlite3.Connection, payload: dict, member_id: int | 
         if exists is not None:
             return
     occurred_at = str(payload.get("occurred_at") or payload.get("event_time") or "").strip()
+    occurred_at = _to_utc_text(occurred_at) if occurred_at else ""
     if occurred_at:
         conn.execute(
             """
@@ -1442,7 +1691,11 @@ def _face_external_event_id(payload: dict) -> str:
     ).strip()
 
 
+@_serialized
 def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
+    # Khóa ghi: máy quét gửi dồn + nhân viên bấm tay cùng lúc thì lượt thua
+    # phải thành "duplicate" (đã điểm danh rồi) chứ không thành "rejected"
+    # oan với lý do "đang trong phòng" — lượt vào thì vẫn chỉ 1.
     # Máy quét gửi lại cùng một lượt quét (mạng chập chờn, webhook retry):
     # đã xử lý rồi thì trả lại kết quả cũ, không điểm danh lại — nếu không
     # lượt gửi lại sau 30 giây sẽ check-out oan hội viên vừa check-in.
@@ -1502,7 +1755,7 @@ def face_scan(conn: sqlite3.Connection, payload: dict) -> dict:
         """,
         (member_id,),
     ).fetchone()
-    if open_row is not None and str(open_row["checkin_at"])[:10] < today().isoformat():
+    if open_row is not None and _local_date_of(str(open_row["checkin_at"])) < today().isoformat():
         close_stale_open_checkin(conn, member_id)
         open_row = None
     try:
@@ -1557,7 +1810,7 @@ def list_face_events(conn: sqlite3.Connection) -> list[dict]:
         LIMIT 50
         """
     ).fetchall()
-    events = rows_to_dicts(rows)
+    events = [_localize_times(event, ("occurred_at",)) for event in rows_to_dicts(rows)]
     for event in events:
         if event["result"] == "rejected" and event.get("member_id"):
             member = get_member(conn, int(event["member_id"]))
@@ -1602,7 +1855,7 @@ def update_vietqr_settings(conn: sqlite3.Connection, payload: dict) -> dict:
     account_name = str(payload.get("account_name", current["account_name"])).strip()
     if bank and not re.fullmatch(r"[A-Z0-9]{2,10}", bank):
         raise GymError("Mã ngân hàng VietQR chỉ gồm chữ cái và chữ số, ví dụ MB, VCB")
-    if account and not account.isdigit():
+    if account and not (account.isascii() and account.isdigit()):
         raise GymError("Số tài khoản VietQR chỉ gồm chữ số")
     set_setting(conn, "vietqr_bank", bank)
     set_setting(conn, "vietqr_account", account)
@@ -1641,33 +1894,96 @@ def check_sepay_payment(conn: sqlite3.Connection, invoice_id: int) -> dict:
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            raw = resp.read()
     except urllib.error.HTTPError as exc:
         raise GymError(f"Không hỏi được SePay (mã {exc.code}), kiểm tra lại mã SePay")
     except urllib.error.URLError:
         raise GymError("Không kết nối được SePay, kiểm tra mạng")
+    except (TimeoutError, OSError):
+        raise GymError("SePay trả lời quá chậm, thử lại sau")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise GymError("SePay trả về dữ liệu lạ, kiểm tra lại mã SePay")
+    if not isinstance(data, dict):
+        raise GymError("SePay trả về dữ liệu lạ, kiểm tra lại mã SePay")
     items = data.get("data") or data.get("transactions") or []
+    if not isinstance(items, list):
+        items = []
     for item in items:
-        amount = int(item.get("amount_in") or item.get("transferAmount") or 0)
+        if not isinstance(item, dict):
+            continue
+        amount = _sepay_item_amount(item)
         content = str(item.get("transaction_content") or item.get("content") or "")
         if invoice["code"] in content.upper() and amount > 0:
-            pay = min(amount, debt)
             ref = str(item.get("reference_number") or item.get("id") or "")
             note = f"SePay #{ref}" if ref else "SePay"
-            existing = conn.execute("SELECT id FROM payments WHERE note = ? AND invoice_id = ?", (note, invoice_id)).fetchone()
-            if existing:
-                return {"paid": True, "amount": pay, "invoice": invoice["code"], "duplicate": True}
-            record_payment(conn, {"invoice_id": invoice_id, "amount_vnd": pay, "method": "transfer", "note": note})
-            return {"paid": True, "amount": pay, "invoice": invoice["code"]}
+            # Kiểm tra trùng + ghi tiền phải nguyên tử dưới 1 khóa: 2 tab cùng
+            # hỏi SePay 1 giao dịch thì tab sau phải thấy tab trước đã ghi,
+            # không ghi lần 2 và không báo lỗi "vượt công nợ" oan. Chỉ khóa
+            # đoạn này, không khóa lúc gọi SePay qua mạng.
+            with _WRITE_LOCK:
+                fresh_debt = invoice_debt(get_invoice(conn, invoice_id))
+                if fresh_debt <= 0:
+                    return {"paid": True, "amount": 0, "invoice": invoice["code"], "duplicate": True}
+                pay = min(amount, fresh_debt)
+                existing = _sepay_existing_payment(conn, note, invoice_id, pay, ref)
+                if existing:
+                    return {"paid": True, "amount": int(existing["amount_vnd"]), "invoice": invoice["code"], "duplicate": True}
+                record_payment(conn, {"invoice_id": invoice_id, "amount_vnd": pay, "method": "transfer", "note": note})
+                return {"paid": True, "amount": pay, "invoice": invoice["code"]}
     return {"paid": False, "invoice": invoice["code"]}
+
+
+def _sepay_item_amount(item: dict) -> int:
+    """Số tiền trong một giao dịch SePay trả về; chữ/số lẻ thì xử lý mềm, không vỡ 500."""
+    raw = item.get("amount_in")
+    if raw in (None, ""):
+        raw = item.get("transferAmount")
+    try:
+        return int(float(raw)) if raw not in (None, "") else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _webhook_amount(payload: dict) -> int:
+    """Số tiền webhook gửi: SePay trả số nguyên, gặp chữ/số lẻ thì xử lý mềm thay vì vỡ 500."""
+    raw = payload.get("transferAmount")
+    if raw in (None, ""):
+        raw = payload.get("amount")
+    try:
+        return int(float(raw)) if raw not in (None, "") else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _sepay_existing_payment(conn: sqlite3.Connection, note: str, invoice_id: int, pay: int, ref: str):
+    """Tìm khoản đã ghi cho cùng 1 giao dịch SePay.
+
+    Có mã giao dịch thì trùng theo mã (kể cả khi số tiền ghi lần sau khác do
+    đã có khoản thu tay xen giữa); không có mã thì trùng theo cả số tiền để
+    2 lần chuyển khác nhau không bị tính là trùng nhau.
+    """
+    if ref:
+        return conn.execute(
+            "SELECT id, amount_vnd FROM payments WHERE note = ? AND invoice_id = ?",
+            (note, invoice_id),
+        ).fetchone()
+    return conn.execute(
+        "SELECT id, amount_vnd FROM payments WHERE note = ? AND invoice_id = ? AND amount_vnd = ?",
+        (note, invoice_id, pay),
+    ).fetchone()
 
 
 def apply_sepay_webhook(conn: sqlite3.Connection, payload: dict, token: str | None) -> dict:
     stored = get_setting(conn, "vietqr_sepay_token")
-    if stored and token != stored:
+    if not stored:
+        # Chưa cấu hình mã thì webhook mở cho bất kỳ ai gọi được — phải chặn.
+        raise GymError("Chưa cấu hình mã xác thực webhook SePay, vào trang Thanh toán để nhập")
+    if token != stored:
         raise GymError("Webhook không đúng mã xác thực")
     content = str(payload.get("content") or payload.get("description") or "")
-    amount = int(payload.get("transferAmount") or payload.get("amount") or 0)
+    amount = _webhook_amount(payload)
     ref = str(payload.get("id") or payload.get("referenceCode") or "")
     match = re.search(r"HD\d{6}", content.upper())
     if not match or amount <= 0:
@@ -1677,15 +1993,26 @@ def apply_sepay_webhook(conn: sqlite3.Connection, payload: dict, token: str | No
     if invoice is None:
         return {"ok": False, "reason": "Không tìm thấy hóa đơn"}
     note = f"SePay #{ref}" if ref else "SePay"
-    existing = conn.execute("SELECT id FROM payments WHERE note = ? AND invoice_id = ?", (note, invoice["id"])).fetchone()
-    if existing:
-        return {"ok": True, "duplicate": True}
     debt = invoice_debt(dict(invoice))
     pay = min(amount, debt)
     if pay <= 0:
         return {"ok": False, "reason": "Hóa đơn đã thanh toán đủ"}
-    record_payment(conn, {"invoice_id": invoice["id"], "amount_vnd": pay, "method": "transfer", "note": note})
-    return {"ok": True, "invoice": code, "amount": pay}
+    # Kiểm tra trùng + ghi tiền phải nguyên tử dưới 1 khóa (xem check_sepay_payment):
+    # SePay gửi webhook lại 2 lần cùng lúc thì lần sau phải thấy lần trước đã ghi.
+    with _WRITE_LOCK:
+        fresh = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice["id"],)).fetchone()
+        fresh_debt = invoice_debt(dict(fresh))
+        if fresh_debt <= 0:
+            return {"ok": True, "duplicate": True}
+        pay = min(amount, fresh_debt)
+        existing = _sepay_existing_payment(conn, note, int(invoice["id"]), pay, ref)
+        if existing:
+            return {"ok": True, "duplicate": True}
+        try:
+            record_payment(conn, {"invoice_id": invoice["id"], "amount_vnd": pay, "method": "transfer", "note": note})
+        except GymError as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True, "invoice": code, "amount": pay}
 
 
 DAHAHI_SETTING_KEYS = {
@@ -1820,16 +2147,20 @@ def _dahahi_image(record: dict) -> str:
 
 def import_dahahi_records(conn: sqlite3.Connection, records: list[dict], device_code: str = "") -> dict:
     normalized: list[tuple[datetime, dict, str, str]] = []
+    invalid = 0
     for record in records:
         if not isinstance(record, dict):
+            invalid += 1
             continue
         identifier = _dahahi_identifier(record)
         event_time = _dahahi_event_time(record)
         if not identifier or event_time is None:
+            # Thiếu mã hoặc thiếu giờ: đếm vào lỗi, không lặng lẽ bỏ qua.
+            invalid += 1
             continue
         normalized.append((event_time, record, identifier, _dahahi_event_id(record, identifier, event_time, device_code)))
     normalized.sort(key=lambda item: item[0])
-    summary = {"total": len(normalized), "checkin": 0, "checkout": 0, "duplicate": 0, "rejected": 0, "skipped": 0}
+    summary = {"total": len(normalized), "checkin": 0, "checkout": 0, "duplicate": 0, "rejected": invalid, "skipped": 0}
     for event_time, record, identifier, event_id in normalized:
         exists = conn.execute("SELECT id FROM face_events WHERE external_event_id = ? LIMIT 1", (event_id,)).fetchone()
         if exists is not None:
@@ -1856,7 +2187,7 @@ def import_dahahi_records(conn: sqlite3.Connection, records: list[dict], device_
             WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted'
             ORDER BY id DESC LIMIT 1
             """,
-            (occurred_at, member_id),
+            (_to_utc_text(occurred_at), member_id),
         ).fetchone()
         try:
             if open_row is not None and float(open_row["seconds_ago"] or 0) < 30:
@@ -1910,6 +2241,8 @@ def sync_dahahi(conn: sqlite3.Connection, fetcher=None) -> dict:
         raise GymError("Chưa nhập API Secret Key DAHAHI")
     if domain and not domain.startswith(("http://", "https://")):
         domain = f"https://{domain}"
+    if api_url and not api_url.startswith(("http://", "https://")):
+        api_url = f"https://{api_url}"
     urls = [api_url] if api_url else [f"{domain}{path}" for path in ("/api/attendance", "/api/attendances", "/api/checkin", "/api/timekeeping", "/api/logs")]
     last_sync = settings["last_sync_at"] or (today() - timedelta(days=1)).isoformat()
     params = {
@@ -1929,11 +2262,17 @@ def sync_dahahi(conn: sqlite3.Connection, fetcher=None) -> dict:
     }
     headers = {key: value for key, value in headers.items() if value}
     errors: list[str] = []
+    last_empty: tuple[str, dict] | None = None
     for url in urls:
         try:
             data = fetcher(url, headers, params) if fetcher else _fetch_dahahi_json(url, headers, params)
             records = _extract_dahahi_records(data)
             result = import_dahahi_records(conn, records, settings["device_code"])
+            if result["total"] == 0 and not api_url and url != urls[-1]:
+                # Endpoint đoán trúng trả 200 nhưng rỗng: có thể đoán sai đường
+                # dẫn, thử endpoint tiếp theo thay vì báo thành công 0 lượt.
+                last_empty = (url, result)
+                continue
             status = f"Đã đồng bộ {result['total']} lượt: vào {result['checkin']}, ra {result['checkout']}, bỏ qua {result['skipped']}, lỗi {result['rejected']}"
             set_setting(conn, DAHAHI_SETTING_KEYS["last_sync_at"], datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             set_setting(conn, DAHAHI_SETTING_KEYS["last_status"], status)
@@ -1946,6 +2285,14 @@ def sync_dahahi(conn: sqlite3.Connection, fetcher=None) -> dict:
         except Exception as exc:
             errors.append(f"{url}: {exc}")
             break
+    if last_empty is not None:
+        # Mọi endpoint đều trả rỗng: đúng là không có lượt quét mới.
+        url, result = last_empty
+        status = f"Đã đồng bộ {result['total']} lượt: vào {result['checkin']}, ra {result['checkout']}, bỏ qua {result['skipped']}, lỗi {result['rejected']}"
+        set_setting(conn, DAHAHI_SETTING_KEYS["last_sync_at"], datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        set_setting(conn, DAHAHI_SETTING_KEYS["last_status"], status)
+        conn.commit()
+        return {"ok": True, "url": url, "status": status, **result}
     status = "Không đồng bộ được DAHAHI: " + "; ".join(errors)
     set_setting(conn, DAHAHI_SETTING_KEYS["last_status"], status)
     conn.commit()
@@ -1954,6 +2301,51 @@ def sync_dahahi(conn: sqlite3.Connection, fetcher=None) -> dict:
 
 def audit(conn: sqlite3.Connection, user_id: int | None, action: str, detail: str = "") -> None:
     conn.execute("INSERT INTO audit_logs(user_id, action, detail) VALUES (?, ?, ?)", (user_id, action, detail))
+
+
+def _check_version(current: dict, payload: dict, label: str) -> None:
+    """Khóa lạc quan: form gửi kèm version lúc mở; nếu đã có người sửa trước
+    (version đã tăng) thì chặn, không ghi đè lặng lẽ."""
+    expected = payload.get("expected_version")
+    if expected in (None, ""):
+        return
+    try:
+        expected_int = int(expected)
+    except (TypeError, ValueError):
+        raise GymError("Phiên bản dữ liệu không hợp lệ, tải lại trang rồi sửa tiếp") from None
+    if expected_int != int(current.get("version") or 0):
+        raise GymError(f"{label} đã được người khác sửa, tải lại trang rồi sửa tiếp")
+
+
+def strip_member_list_financials(members: list[dict], role: str) -> list[dict]:
+    """PT chỉ xem hội viên để dạy, không xem được công nợ."""
+    if role != "trainer":
+        return members
+    return [{**m, "debt_vnd": 0} for m in members]
+
+
+def strip_member_detail_financials(detail: dict, role: str) -> dict:
+    """PT mở hồ sơ chỉ xem lịch tập, không xem được hóa đơn/thanh toán/bán hàng."""
+    if role != "trainer":
+        return detail
+    out = dict(detail)
+    out["invoices"] = []
+    out["payments"] = []
+    out["sales"] = []
+    member = dict(detail.get("member") or {})
+    member["debt_vnd"] = 0
+    out["member"] = member
+    return out
+
+
+def strip_dashboard_financials(dashboard_data: dict, role: str) -> dict:
+    """PT không xem tài chính: tổng quan trả về doanh thu bằng 0 với vai trò PT."""
+    if role != "trainer":
+        return dashboard_data
+    out = dict(dashboard_data)
+    for key in ("revenue_today_vnd", "revenue_month_vnd", "revenue_year_vnd"):
+        out[key] = 0
+    return out
 
 
 def list_audit_logs(conn: sqlite3.Connection, limit: int = 100) -> list[dict]:
@@ -1982,6 +2374,7 @@ def subscription_used_value(conn: sqlite3.Connection, subscription: dict) -> int
     return round(net_price * used_days / total_days)
 
 
+@_serialized
 def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] != "active":
@@ -1998,7 +2391,7 @@ def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     ).fetchone()
     if open_row is not None:
         raise GymError("Hội viên đang trong phòng tập, check-out trước khi bảo lưu")
-    days = int(payload.get("days", 0) or 0)
+    days = _parse_int(payload.get("days", 0) or 0, "Số ngày bảo lưu không hợp lệ")
     if days <= 0:
         raise GymError("Số ngày bảo lưu phải lớn hơn 0")
     frozen_until = today() + timedelta(days=days - 1)
@@ -2012,6 +2405,7 @@ def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     return get_subscription(conn, subscription_id)
 
 
+@_serialized
 def resume_subscription(conn: sqlite3.Connection, subscription_id: int, user_id: int | None = None) -> dict:
     subscription = get_subscription(conn, subscription_id)
     frozen_until = subscription.get("frozen_until")
@@ -2028,13 +2422,14 @@ def resume_subscription(conn: sqlite3.Connection, subscription_id: int, user_id:
     return get_subscription(conn, subscription_id)
 
 
+@_serialized
 def cancel_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] in {"cancelled", "changed"}:
         raise GymError("Gói đã kết thúc")
     open_row = conn.execute(
-        "SELECT id FROM checkins WHERE member_id = ? AND checkout_at IS NULL AND result = 'accepted' ORDER BY id DESC LIMIT 1",
-        (subscription["member_id"],),
+        "SELECT id FROM checkins WHERE member_id = ? AND subscription_id = ? AND checkout_at IS NULL AND result = 'accepted' ORDER BY id DESC LIMIT 1",
+        (subscription["member_id"], subscription_id),
     ).fetchone()
     if open_row is not None:
         check_out(conn, int(open_row["id"]))
@@ -2067,11 +2462,16 @@ def cancel_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     return result
 
 
+@_serialized
 def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] != "active":
         raise GymError("Chỉ chuyển nhượng được gói đang hoạt động")
-    target_id = int(payload.get("to_member_id", 0))
+    if parse_date(subscription["end_date"]) < today():
+        raise GymError("Gói đã hết hạn, không chuyển nhượng được")
+    if subscription.get("sessions_total") is not None and int(subscription["sessions_used"]) >= int(subscription["sessions_total"]):
+        raise GymError("Gói đã hết buổi tập, không chuyển nhượng được")
+    target_id = _parse_int(payload.get("to_member_id", 0), "Hội viên nhận không hợp lệ")
     target = get_member(conn, target_id)
     if target["is_locked"]:
         raise GymError("Hội viên nhận đang bị tạm khóa")
@@ -2080,8 +2480,8 @@ def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payloa
     if active_subscription(conn, target_id) is not None:
         raise GymError("Hội viên nhận đang có gói còn hạn, không nhận thêm gói chuyển nhượng")
     future_pt = conn.execute(
-        "SELECT id FROM pt_sessions WHERE member_id = ? AND status = 'scheduled' AND scheduled_at >= datetime('now') LIMIT 1",
-        (subscription["member_id"],),
+        "SELECT id FROM pt_sessions WHERE member_id = ? AND status = 'scheduled' AND scheduled_at >= ? LIMIT 1",
+        (subscription["member_id"], _local_now_text()),
     ).fetchone()
     if future_pt is not None:
         raise GymError("Hội viên cũ còn lịch PT sắp tới, hủy lịch PT trước khi chuyển nhượng")
@@ -2112,7 +2512,12 @@ def create_expense(conn: sqlite3.Connection, payload: dict, user_id: int | None 
     return dict(conn.execute("SELECT * FROM expenses WHERE id = ?", (int(cur.lastrowid),)).fetchone())
 
 
-def list_expenses(conn: sqlite3.Connection) -> list[dict]:
+def list_expenses(conn: sqlite3.Connection, date_from: str = "", date_to: str = "") -> list[dict]:
+    if date_from and date_to:
+        return rows_to_dicts(conn.execute(
+            "SELECT * FROM expenses WHERE spent_on BETWEEN ? AND ? ORDER BY spent_on DESC, id DESC",
+            (date_from, date_to),
+        ).fetchall())
     return rows_to_dicts(conn.execute("SELECT * FROM expenses ORDER BY spent_on DESC, id DESC").fetchall())
 
 
@@ -2129,42 +2534,43 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
     if end < start:
         raise GymError("Ngày kết thúc báo cáo phải sau ngày bắt đầu")
     revenue = conn.execute(
-        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE date(paid_at) BETWEEN ? AND ?",
-        (start.isoformat(), end.isoformat()),
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE date(paid_at, ?) BETWEEN ? AND ?",
+        (_tz_modifier(), start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
     refunds = conn.execute(
-        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM refunds WHERE date(created_at) BETWEEN ? AND ?",
-        (start.isoformat(), end.isoformat()),
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM refunds WHERE date(created_at, ?) BETWEEN ? AND ?",
+        (_tz_modifier(), start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
     expenses = conn.execute(
         "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM expenses WHERE spent_on BETWEEN ? AND ?",
         (start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
-    # Doanh thu theo gói = tiền đã thu thật trong kỳ (thanh toán của các hóa đơn
-    # phát hành trong kỳ), không tính hóa đơn chưa trả — nếu không báo cáo
-    # phồng doanh thu bằng đúng số công nợ chưa thu.
+    # Doanh thu theo gói = tiền đã thu thật trong kỳ, tính theo ngày trả tiền
+    # (hóa đơn phát hành tháng trước nhưng trả tháng này vẫn tính vào tháng này,
+    # nếu không tổng theo gói lệch với tổng doanh thu). Gói có hóa đơn phát
+    # hành trong kỳ nhưng chưa trả vẫn hiện với doanh thu 0.
     by_plan = conn.execute(
         """
         SELECT p.name AS plan_name, COUNT(DISTINCT i.id) AS invoices,
                COALESCE(SUM(pay.amount_vnd), 0) AS revenue_vnd
         FROM invoices i JOIN subscriptions s ON s.id = i.subscription_id JOIN plans p ON p.id = s.plan_id
-        LEFT JOIN payments pay ON pay.invoice_id = i.id AND date(pay.paid_at) BETWEEN ? AND ?
-        WHERE date(i.issued_at) BETWEEN ? AND ? AND i.status != 'cancelled'
+        LEFT JOIN payments pay ON pay.invoice_id = i.id AND date(pay.paid_at, ?) BETWEEN ? AND ?
+        WHERE i.status != 'cancelled' AND (date(i.issued_at, ?) BETWEEN ? AND ? OR pay.id IS NOT NULL)
         GROUP BY p.id ORDER BY revenue_vnd DESC
-        """, (start.isoformat(), end.isoformat(), start.isoformat(), end.isoformat())
+        """, (_tz_modifier(), start.isoformat(), end.isoformat(), _tz_modifier(), start.isoformat(), end.isoformat())
     ).fetchall()
     by_method = conn.execute(
         """
         SELECT method, COUNT(*) AS total_count, COALESCE(SUM(amount_vnd), 0) AS total_vnd
-        FROM payments WHERE date(paid_at) BETWEEN ? AND ? GROUP BY method
-        """, (start.isoformat(), end.isoformat())
+        FROM payments WHERE date(paid_at, ?) BETWEEN ? AND ? GROUP BY method
+        """, (_tz_modifier(), start.isoformat(), end.isoformat())
     ).fetchall()
     peak_hours = conn.execute(
         """
-        SELECT CAST(strftime('%H', checkin_at) AS INTEGER) AS hour, COUNT(*) AS total
-        FROM checkins WHERE date(checkin_at) BETWEEN ? AND ? AND result = 'accepted'
+        SELECT CAST(strftime('%H', checkin_at, ?) AS INTEGER) AS hour, COUNT(*) AS total
+        FROM checkins WHERE date(checkin_at, ?) BETWEEN ? AND ? AND result = 'accepted'
         GROUP BY hour ORDER BY hour
-        """, (start.isoformat(), end.isoformat())
+        """, (_tz_modifier(), _tz_modifier(), start.isoformat(), end.isoformat())
     ).fetchall()
     at_risk = conn.execute(
         """
@@ -2174,24 +2580,24 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
         LEFT JOIN checkins c ON c.member_id = m.id AND c.result = 'accepted'
         WHERE m.deleted_at IS NULL
         GROUP BY m.id
-        HAVING last_checkin IS NULL OR date(last_checkin) <= date(?, '-14 days')
+        HAVING last_checkin IS NULL OR date(last_checkin, ?) <= date(?, '-14 days')
         ORDER BY last_checkin
-        """, (today().isoformat(), today().isoformat())
+        """, (today().isoformat(), _tz_modifier(), today().isoformat())
     ).fetchall()
     new_members = conn.execute(
-        "SELECT COUNT(*) AS total FROM members WHERE date(created_at) BETWEEN ? AND ? AND deleted_at IS NULL",
-        (start.isoformat(), end.isoformat()),
+        "SELECT COUNT(*) AS total FROM members WHERE date(created_at, ?) BETWEEN ? AND ? AND deleted_at IS NULL",
+        (_tz_modifier(), start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
     checkins = conn.execute(
-        "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at) BETWEEN ? AND ? AND result = 'accepted'",
-        (start.isoformat(), end.isoformat()),
+        "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at, ?) BETWEEN ? AND ? AND result = 'accepted'",
+        (_tz_modifier(), start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
     inside_now = conn.execute(
         "SELECT COUNT(*) AS total FROM checkins WHERE checkout_at IS NULL AND result = 'accepted'"
     ).fetchone()["total"]
     pos_revenue = conn.execute(
-        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE date(created_at) BETWEEN ? AND ?",
-        (start.isoformat(), end.isoformat()),
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE date(created_at, ?) BETWEEN ? AND ?",
+        (_tz_modifier(), start.isoformat(), end.isoformat()),
     ).fetchone()["total"]
     return {
         "from": start.isoformat(),
@@ -2208,8 +2614,8 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
         "by_plan": rows_to_dicts(by_plan),
         "by_method": rows_to_dicts(by_method),
         "peak_hours": rows_to_dicts(peak_hours),
-        "at_risk": rows_to_dicts(at_risk),
-        "expenses": list_expenses(conn),
+        "at_risk": [_localize_times(item, ("last_checkin",)) for item in rows_to_dicts(at_risk)],
+        "expenses": list_expenses(conn, start.isoformat(), end.isoformat()),
     }
 
 
@@ -2243,8 +2649,8 @@ def list_trainers(conn: sqlite3.Connection) -> list[dict]:
 
 def delete_trainer(conn: sqlite3.Connection, trainer_id: int, user_id: int | None = None) -> dict:
     future = conn.execute(
-        "SELECT id FROM pt_sessions WHERE trainer_id = ? AND status = 'scheduled' AND scheduled_at >= datetime('now') LIMIT 1",
-        (trainer_id,),
+        "SELECT id FROM pt_sessions WHERE trainer_id = ? AND status = 'scheduled' AND scheduled_at >= ? LIMIT 1",
+        (trainer_id, _local_now_text()),
     ).fetchone()
     if future is not None:
         raise GymError("PT còn lịch dạy sắp tới, hủy hoặc chuyển lịch trước khi xóa")
@@ -2385,9 +2791,13 @@ def update_user(conn: sqlite3.Connection, target_id: int, payload: dict, user_id
         ).fetchone()["total"]
         if int(admins) == 0:
             raise GymError("Không thể hạ quyền/khóa quản trị viên cuối cùng")
+    # Đổi quyền/khóa/mật khẩu thì phiên đang đăng nhập phải hết hiệu lực ngay.
+    session_version = int(row["session_version"] or 0) if "session_version" in row.keys() else 0
+    if role != row["role"] or is_active != int(row["is_active"]) or payload.get("password"):
+        session_version += 1
     conn.execute(
-        "UPDATE users SET full_name = ?, role = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (str(payload.get("full_name", row["full_name"])), role, is_active, target_id),
+        "UPDATE users SET full_name = ?, role = ?, is_active = ?, session_version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (str(payload.get("full_name", row["full_name"])), role, is_active, session_version, target_id),
     )
     if payload.get("password"):
         if len(str(payload["password"])) < 6:
@@ -2430,7 +2840,7 @@ def get_notifications(conn: sqlite3.Connection) -> list[dict]:
                       "detail": f"Tập thử đến {item['trial_until']}", "member_id": item["id"], "page": "members"})
     for item in data.get("low_stock_products", []):
         items.append({"kind": "stock", "title": f"{item['name']} sắp hết hàng",
-                      "detail": f"Còn {item['stock']} trong kho", "member_id": None, "page": "payments"})
+                      "detail": f"Còn {item['stock']} trong kho", "member_id": None, "page": "pos"})
     unknown = conn.execute(
         "SELECT COUNT(*) AS total FROM face_events WHERE result = 'rejected' AND member_id IS NULL AND external_member_id != ''"
     ).fetchone()["total"]
@@ -2446,22 +2856,22 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     month_prefix = today().strftime("%Y-%m")
     year_prefix = today().strftime("%Y")
     revenue_today = conn.execute(
-        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE date(paid_at) = ?", (day,)
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE date(paid_at, ?) = ?", (_tz_modifier(), day)
     ).fetchone()["total"] + conn.execute(
-        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE date(created_at) = ?", (day,)
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE date(created_at, ?) = ?", (_tz_modifier(), day)
     ).fetchone()["total"]
     revenue_month = conn.execute(
-        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE strftime('%Y-%m', paid_at) = ?", (month_prefix,)
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE strftime('%Y-%m', paid_at, ?) = ?", (_tz_modifier(), month_prefix)
     ).fetchone()["total"] + conn.execute(
-        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE strftime('%Y-%m', created_at) = ?", (month_prefix,)
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE strftime('%Y-%m', created_at, ?) = ?", (_tz_modifier(), month_prefix)
     ).fetchone()["total"]
     revenue_year = conn.execute(
-        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE strftime('%Y', paid_at) = ?", (year_prefix,)
+        "SELECT COALESCE(SUM(amount_vnd), 0) AS total FROM payments WHERE strftime('%Y', paid_at, ?) = ?", (_tz_modifier(), year_prefix)
     ).fetchone()["total"] + conn.execute(
-        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE strftime('%Y', created_at) = ?", (year_prefix,)
+        "SELECT COALESCE(SUM(total_vnd), 0) AS total FROM sales WHERE strftime('%Y', created_at, ?) = ?", (_tz_modifier(), year_prefix)
     ).fetchone()["total"]
     checkins_today = conn.execute(
-        "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at) = ? AND result = 'accepted'", (day,)
+        "SELECT COUNT(*) AS total FROM checkins WHERE date(checkin_at, ?) = ? AND result = 'accepted'", (_tz_modifier(), day)
     ).fetchone()["total"]
     expiring_rows = conn.execute(
         """
@@ -2762,6 +3172,8 @@ def create_sale(conn: sqlite3.Connection, payload: dict, user_id: int | None = N
         "INSERT INTO sales(product_id, member_id, quantity, total_vnd, method, created_by) VALUES (?, ?, ?, ?, ?, ?)",
         (product["id"], int(member_id) if member_id else None, quantity, total, method, user_id),
     )
+    if user_id is not None:
+        audit(conn, user_id, "create_sale", f"Bán {quantity}x {product['name']} {total:,}đ".replace(",", "."))
     conn.commit()
     return {"id": int(cur.lastrowid), "product_id": product["id"], "member_id": int(member_id) if member_id else None, "quantity": quantity, "total_vnd": total, "method": method}
 
@@ -2814,9 +3226,18 @@ def add_measurement(conn: sqlite3.Connection, member_id: int, payload: dict) -> 
     body_fat = payload.get("body_fat_percent")
     if weight in ("", None) and height in ("", None) and body_fat in ("", None):
         raise GymError("Cần nhập ít nhất một chỉ số")
-    for value in (weight, height, body_fat):
-        if value not in ("", None) and float(value) <= 0:
-            raise GymError("Chỉ số cơ thể phải lớn hơn 0")
+    for label, value, cap in (
+        ("Cân nặng", weight, 500),
+        ("Chiều cao", height, 300),
+        ("Mỡ cơ thể", body_fat, 100),
+    ):
+        if value not in ("", None):
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                raise GymError(f"{label} không hợp lệ") from None
+            if not math.isfinite(num) or num <= 0 or num > cap:
+                raise GymError(f"{label} phải lớn hơn 0 và không quá {cap}")
     cur = conn.execute(
         "INSERT INTO member_measurements(member_id, measured_on, weight_kg, height_cm, body_fat_percent, note) VALUES (?, ?, ?, ?, ?, ?)",
         (member_id, measured_on, float(weight) if weight not in ("", None) else None, float(height) if height not in ("", None) else None, float(body_fat) if body_fat not in ("", None) else None, str(payload.get("note", "")).strip()),

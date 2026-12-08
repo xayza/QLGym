@@ -10,6 +10,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "data" / "qlgym.db"
 
 
+def normalize_phone(phone: str) -> str:
+    """Chuẩn hóa SĐT về dạng 0xxxxxxxxx: bỏ khoảng trắng/dấu chấm/gạch, +84 thành 0."""
+    digits = "".join(ch for ch in str(phone or "") if ch in "0123456789")
+    if digits.startswith("84") and len(digits) >= 11:
+        digits = "0" + digits[2:]
+    return digits
+
+
 def hash_password(password: str, salt: str | None = None) -> str:
     salt = salt or secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 120_000)
@@ -313,27 +321,38 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    if _add_column_if_missing(conn, "subscriptions", "bonus_days_applied", "INTEGER NOT NULL DEFAULT 0"):
-        conn.execute(
-            """
-            UPDATE subscriptions SET bonus_days_applied = COALESCE(
-                (SELECT bonus_days FROM promotions WHERE promotions.id = subscriptions.promotion_id AND promotions.benefit_type = 'bonus_days'), 0)
-            """
-        )
+    # Thêm cột trước, backfill sau: câu UPDATE backfill dùng cả
+    # promotions.bonus_days lẫn subscriptions.promotion_id, DB cũ thiếu cột
+    # nào cũng sập ngay lúc nâng cấp nếu chạy backfill trước.
+    _add_column_if_missing(conn, "promotions", "bonus_days", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "subscriptions", "bonus_days_applied", "INTEGER NOT NULL DEFAULT 0")
     _add_column_if_missing(conn, "invoices", "due_date", "TEXT")
     _add_column_if_missing(conn, "invoices", "code", "TEXT")
-    conn.execute("UPDATE invoices SET code = 'HD' || printf('%06d', id) WHERE code IS NULL OR code = ''")
     _add_column_if_missing(conn, "members", "trial_until", "TEXT")
     _add_column_if_missing(conn, "subscriptions", "frozen_until", "TEXT")
     _add_column_if_missing(conn, "promotions", "usage_limit", "INTEGER")
     _add_column_if_missing(conn, "subscriptions", "promotion_id", "INTEGER REFERENCES promotions(id)")
     _add_column_if_missing(conn, "subscriptions", "bonus_from_subscription_id", "INTEGER REFERENCES subscriptions(id)")
     _add_column_if_missing(conn, "invoices", "promotion_id", "INTEGER REFERENCES promotions(id)")
-    _add_column_if_missing(conn, "promotions", "bonus_days", "INTEGER NOT NULL DEFAULT 0")
     if _add_column_if_missing(conn, "promotions", "applies_to", "TEXT NOT NULL DEFAULT 'all'"):
         # Khuyến mại tặng ngày cũ chỉ dành cho người mới đăng ký.
         conn.execute("UPDATE promotions SET applies_to = 'new_member' WHERE benefit_type = 'bonus_days'")
     _add_column_if_missing(conn, "face_events", "external_event_id", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(conn, "users", "session_version", "INTEGER NOT NULL DEFAULT 0")
+    # Khóa lạc quan chống sửa trùng: hai người cùng mở một hội viên/gói/
+    # khuyến mại rồi cùng Lưu — người sau phải báo đã có người sửa trước.
+    _add_column_if_missing(conn, "members", "version", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "plans", "version", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "promotions", "version", "INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        """
+        UPDATE subscriptions SET bonus_days_applied = COALESCE(
+            (SELECT bonus_days FROM promotions WHERE promotions.id = subscriptions.promotion_id AND promotions.benefit_type = 'bonus_days'), 0)
+        WHERE bonus_days_applied = 0
+        """
+    )
+    conn.execute("UPDATE invoices SET code = 'HD' || printf('%06d', id) WHERE code IS NULL OR code = ''")
+    _normalize_stored_phones(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS app_settings (
@@ -346,9 +365,17 @@ def migrate(conn: sqlite3.Connection) -> None:
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'promotions'").fetchone()
     table_sql = row[0] if row else ""
     if "'bonus_days'" not in table_sql:
+        columns = {item[1] for item in conn.execute("PRAGMA table_info(promotions)").fetchall()}
+        if "gift_plan_id" in columns:
+            gift_days = "CASE WHEN benefit_type = 'gift_plan' THEN COALESCE((SELECT duration_months * 30 FROM plans WHERE plans.id = promotions.gift_plan_id), 0) ELSE bonus_days END"
+        else:
+            # DB cũ không có cột gift_plan_id: tặng gói cũ tính 0 ngày, không được sập.
+            gift_days = "bonus_days"
+        applies_to = "applies_to" if "applies_to" in columns else "'all'"
+        usage_limit = "usage_limit" if "usage_limit" in columns else "NULL"
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.executescript(
-            """
+            f"""
             CREATE TABLE promotions_new (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -358,16 +385,19 @@ def migrate(conn: sqlite3.Connection) -> None:
                 benefit_type TEXT NOT NULL CHECK (benefit_type IN ('discount_percent', 'discount_fixed', 'bonus_days')),
                 discount_value INTEGER NOT NULL DEFAULT 0,
                 bonus_days INTEGER NOT NULL DEFAULT 0,
+                applies_to TEXT NOT NULL DEFAULT 'all',
+                usage_limit INTEGER,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 deleted_at TEXT
             );
-            INSERT INTO promotions_new(id, name, start_date, end_date, plan_id, benefit_type, discount_value, bonus_days, is_active, created_at, updated_at, deleted_at)
+            INSERT INTO promotions_new(id, name, start_date, end_date, plan_id, benefit_type, discount_value, bonus_days, applies_to, usage_limit, is_active, created_at, updated_at, deleted_at)
             SELECT id, name, start_date, end_date, plan_id,
                    CASE WHEN benefit_type = 'gift_plan' THEN 'bonus_days' ELSE benefit_type END,
                    CASE WHEN benefit_type = 'gift_plan' THEN 0 ELSE discount_value END,
-                   CASE WHEN benefit_type = 'gift_plan' THEN COALESCE((SELECT duration_months * 30 FROM plans WHERE plans.id = promotions.gift_plan_id), 0) ELSE bonus_days END,
+                   {gift_days},
+                   {applies_to}, {usage_limit},
                    is_active, created_at, updated_at, deleted_at
             FROM promotions;
             DROP TABLE promotions;
@@ -375,6 +405,30 @@ def migrate(conn: sqlite3.Connection) -> None:
             """
         )
         conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _normalize_stored_phones(conn: sqlite3.Connection) -> None:
+    """Chuẩn hóa SĐT đã lưu từ trước (bỏ khoảng trắng/dấu chấm, +84 -> 0).
+
+    Hàng nào sau khi chuẩn hóa trùng số với hội viên khác thì giữ nguyên để
+    khỏi vỡ khóa duy nhất — nhân viên sửa tay sau.
+    """
+    has_table = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'members'"
+    ).fetchone()
+    if has_table is None:
+        return
+    for row in conn.execute("SELECT id, phone FROM members").fetchall():
+        normalized = normalize_phone(row["phone"] or "")
+        if not normalized or normalized == row["phone"]:
+            continue
+        try:
+            conn.execute("SAVEPOINT phone_norm")
+            conn.execute("UPDATE members SET phone = ? WHERE id = ?", (normalized, row["id"]))
+            conn.execute("RELEASE phone_norm")
+        except sqlite3.IntegrityError:
+            conn.execute("ROLLBACK TO phone_norm")
+            conn.execute("RELEASE phone_norm")
 
 
 def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:

@@ -337,9 +337,10 @@ class ServiceTest(unittest.TestCase):
             services.set_member_face_code(self.conn, other["id"], {"external_member_id": member["code"]})
         # PT trùng lịch và hạ quyền admin cuối cùng bị chặn.
         trainer = services.create_trainer(self.conn, {"full_name": "PT Trùng", "commission_percent": 10})
-        services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": "2026-12-07 18:00", "price_vnd": 100000})
+        tomorrow = (services.today() + services.timedelta(days=1)).isoformat()
+        services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": member["id"], "scheduled_at": f"{tomorrow} 18:00", "price_vnd": 100000})
         with self.assertRaises(services.GymError):
-            services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": other["id"], "scheduled_at": "2026-12-07 18:30", "price_vnd": 100000})
+            services.create_pt_session(self.conn, {"trainer_id": trainer["id"], "member_id": other["id"], "scheduled_at": f"{tomorrow} 18:30", "price_vnd": 100000})
         with self.assertRaises(services.GymError):
             services.update_user(self.conn, 1, {"role": "staff"}, user_id=1)
 
@@ -363,9 +364,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(detail["member"]["workout_days_total"], 1)
         # Nhắc hết hạn tính theo ngày hết hạn đã gồm ngày tặng: đặt hết hạn sau 5 ngày (ngày gốc là hôm nay).
         self.conn.execute(
-            "UPDATE subscriptions SET end_date = date('now', '+5 days') WHERE id = ?", (subscription["id"],)
+            "UPDATE subscriptions SET end_date = ? WHERE id = ?", ((services.today() + services.timedelta(days=5)).isoformat(), subscription["id"])
         )
-        self.conn.execute("UPDATE invoices SET due_date = date('now', '-1 day') WHERE member_id = ?", (member["id"],))
+        yesterday = (services.today() - services.timedelta(days=1)).isoformat()
+        self.conn.execute("UPDATE invoices SET due_date = ? WHERE member_id = ?", (yesterday, member["id"]))
         self.conn.commit()
         dashboard = services.dashboard(self.conn)
         expiring = [item for item in dashboard["expiring_soon"] if item["member_id"] == member["id"]]
@@ -385,7 +387,8 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(checkin["note"], "Tập thử")
         services.check_out(self.conn, checkin["id"])
         # Hết tập thử thì bị chặn với lý do rõ ràng.
-        self.conn.execute("UPDATE members SET trial_until = date('now', '-1 day') WHERE id = ?", (trial_member["id"],))
+        yesterday = (services.today() - services.timedelta(days=1)).isoformat()
+        self.conn.execute("UPDATE members SET trial_until = ? WHERE id = ?", (yesterday, trial_member["id"]))
         self.conn.commit()
         with self.assertRaises(services.GymError):
             services.check_in(self.conn, {"member_id": trial_member["id"]})

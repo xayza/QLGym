@@ -40,6 +40,9 @@ def main() -> None:
              "benefit_type": "discount_fixed", "discount_value": 100000, "applies_to": "renewal"},
         ]
         for promo in promos:
+            if any(p["name"] == promo["name"] for p in services.list_promotions(conn)):
+                print("Đã có khuyến mại:", promo["name"])
+                continue
             try:
                 services.create_promotion(conn, promo)
                 print("Khuyến mại:", promo["name"])
@@ -80,13 +83,17 @@ def main() -> None:
             created += 1
             print("Đã tạo:", name, "-", plans[months]["name"], "-", "đã trả đủ" if pay == "paid" else "còn nợ")
 
-        try:
-            product = services.create_product(conn, {"name": "Nước suối 500ml", "price_vnd": 10000, "stock": 50})
-            services.create_sale(conn, {"product_id": product["id"], "quantity": 2, "method": "cash",
-                                        "member_id": services.list_members(conn)[0]["id"]})
-            print("Bán hàng test: Nước suối x2")
-        except services.GymError as exc:
-            print("Bỏ qua bán hàng test:", exc)
+        existing_product = next((p for p in services.list_products(conn) if p["name"] == "Nước suối 500ml"), None)
+        if existing_product is not None:
+            print("Đã có sản phẩm: Nước suối 500ml")
+        else:
+            try:
+                product = services.create_product(conn, {"name": "Nước suối 500ml", "price_vnd": 10000, "stock": 50})
+                services.create_sale(conn, {"product_id": product["id"], "quantity": 2, "method": "cash",
+                                            "member_id": services.list_members(conn)[0]["id"]})
+                print("Bán hàng test: Nước suối x2")
+            except services.GymError as exc:
+                print("Bỏ qua bán hàng test:", exc)
         print(f"Xong: {created} hội viên mới, {len(members) - created} đã có từ trước.")
 
 
