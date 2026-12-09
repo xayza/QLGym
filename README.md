@@ -2,7 +2,7 @@
 
 Club Gym Bắc Cường là phần mềm quản lý phòng gym chạy local trên máy, dữ liệu lưu bằng SQLite.
 
-## Chạy bản Phase 1
+## Chạy app
 
 Yêu cầu: Python 3.11+.
 
@@ -35,16 +35,28 @@ Body JSON chứa mã người dùng, ví dụ: {"external_member_id":"HV0001"}
 
 Payload thực tế tùy model/API của máy; QLGym nhận các khóa mã người dùng phổ biến như `external_member_id`, `member_code`, `person_id`, `user_id`, `face_id`, `employee_id` ở cấp ngoài hoặc trong `data/person/user/employee`. Với dữ liệu DAHAHI, app cũng nhận các khóa như `personcode`, `attenTime`, `attenId`, `attenImage`; ảnh mặt từ DAHAHI sẽ được dùng làm ảnh hội viên nếu hội viên chưa có ảnh.
 
-## Phase 1 gồm
+## Tính năng hiện có
 
-- Đăng nhập cơ bản.
+- Đăng nhập, phân quyền Admin/Nhân viên/PT, nhật ký thao tác.
 - Hội viên: thêm, sửa, xóa mềm, tìm kiếm, lọc trạng thái/công nợ, hiện ảnh mặt, gói, ngày còn lại và công nợ.
 - Gói tập: thêm, sửa, xóa mềm, giá, thời hạn, số buổi.
-- Khuyến mại: set chương trình từ ngày đến ngày, giảm theo %/tiền cố định hoặc tặng thêm ngày tập cho người mới đăng ký.
-- Đăng ký gói: đăng ký, gia hạn, đổi gói, áp dụng khuyến mại, lịch sử, cảnh báo sắp hết hạn.
-- Thanh toán: hóa đơn, thu tiền mặt/chuyển khoản, công nợ, lịch sử.
-- Điểm danh tự động: app nhận quét mặt ở mọi trang, quét xong tự check-in/check-out và hiện thông báo đúng hội viên/thông tin trên màn hình; vẫn có điểm danh thủ công dự phòng.
+- Khuyến mại: set chương trình từ ngày đến ngày, giảm theo %/tiền cố định hoặc tặng thêm ngày tập; đăng ký vào ngày đang chạy khuyến mại thì tự áp dụng ưu đãi tốt nhất.
+- Đăng ký gói: đăng ký, gia hạn xếp hàng, đổi gói trừ giá trị chưa dùng, bảo lưu/mở bảo lưu, chuyển nhượng, hủy gói hoàn tiền phần chưa dùng, cảnh báo sắp hết hạn.
+- Thanh toán: hóa đơn, thu tiền mặt/chuyển khoản, công nợ, lịch sử; mã QR ngân hàng (VietQR) theo hóa đơn và tự ghi thu khi tiền về qua SePay (cần nhập mã ngân hàng, số tài khoản, tên tài khoản và mã SePay ở trang Thanh toán).
+- Điểm danh tự động: app nhận quét mặt ở mọi trang, quét xong tự check-in/check-out và hiện thông báo đúng hội viên/thông tin trên màn hình; vẫn có điểm danh thủ công dự phòng. Nút Đóng cửa check-out hết mọi người còn trong phòng rồi tắt app.
+- Bán hàng tại quầy (sản phẩm, tồn kho), chi phí, báo cáo doanh thu/lợi nhuận và xuất CSV.
 - Tổng quan: hội viên, doanh thu, check-in hôm nay, gói phổ biến.
+- Sao lưu: tự sao lưu xoay vòng theo ngày trong `data/backups/`, admin tải được file sao lưu `.db` từ app.
+
+## Dữ liệu test
+
+Muốn có dữ liệu mẫu để thử (4 gói, 3 khuyến mại, 8 hội viên mẫu), chạy:
+
+```powershell
+python seed_test_members.py
+```
+
+Chạy lại lần nữa không tạo trùng. Đây là dữ liệu test, không dùng cho phòng thật.
 
 ## Kiểm thử
 
@@ -54,4 +66,4 @@ python -m unittest discover -s tests
 
 ## Dữ liệu
 
-Database mặc định nằm tại `data/qlgym.db`. Không commit file database lên GitHub.
+Database mặc định nằm tại `data/qlgym.db` (đổi bằng biến môi trường `QLGYM_DB`). Ảnh mặt nằm ở `data/faces/`, bản sao lưu tự động ở `data/backups/`. Không commit file database lên GitHub.

@@ -3,7 +3,7 @@
 // pollFaceEvents phải cắt hàng đợi còn tối đa 5 cái chờ mới nhất.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
-const start = src.indexOf('async function pollFaceEvents');
+const start = src.indexOf('async function pollFaceEventsOnce');
 if (start < 0) throw new Error('không tìm thấy pollFaceEvents');
 const body = src.slice(start, src.indexOf('\n}\n', start));
 if (!/scanToastQueue/.test(body)) {

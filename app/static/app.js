@@ -1,6 +1,8 @@
+function storedText(key) { try { return localStorage.getItem(key) || ''; } catch { return ''; } }
+function storedUser() { try { return JSON.parse(storedText('qlgym_user') || 'null'); } catch { return null; } }
 const state = {
-  token: localStorage.getItem('qlgym_token') || '',
-  user: JSON.parse(localStorage.getItem('qlgym_user') || 'null'),
+  token: storedText('qlgym_token'),
+  user: storedUser(),
   page: 'dashboard',
   members: [],
   plans: [],
@@ -32,8 +34,9 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 let vietqrTimer = null;
+let vietqrSeq = 0;
 let toastHideTimer = null;
-const money = (value) => `${Number(value || 0).toLocaleString('vi-VN')}đ`;
+const money = (value) => { const n = Number(value || 0); return `${(Number.isFinite(n) ? n : 0).toLocaleString('vi-VN')}đ`; };
 const statusText = { active: 'Đang tập', pending: 'Sắp bắt đầu', frozen: 'Đang bảo lưu', expired: 'Hết hạn', locked: 'Tạm khóa', trial: 'Tập thử', booked: 'Đã đặt chỗ', waitlist: 'Danh sách chờ', attended: 'Đã tham gia', scheduled: 'Đã hẹn', completed: 'Đã dạy', no_show: 'Vắng mặt', paid: 'Đã thanh toán', partial: 'Thanh toán một phần', unpaid: 'Chưa thanh toán', changed: 'Đã đổi gói', cancelled: 'Đã hủy' };
 const roleLabel = { admin: 'Quản trị viên', staff: 'Nhân viên', trainer: 'PT' };
 const pageMeta = {
@@ -118,6 +121,8 @@ function fmtUtcToLocal(value) {
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s;
   const d = new Date(`${s.replace(' ', 'T')}Z`);
   if (Number.isNaN(d.getTime())) return s;
+  const [y, mo, da, hh, mi, ss] = s.split(/[- :]/).map(Number);
+  if (d.getUTCFullYear() !== y || d.getUTCMonth() + 1 !== mo || d.getUTCDate() !== da || d.getUTCHours() !== hh || d.getUTCMinutes() !== mi || d.getUTCSeconds() !== ss) return s;
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
@@ -445,7 +450,7 @@ function renderCheckins() {
 }
 
 function initials(name) {
-  return String(name || '?').trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toUpperCase();
+  const parts = String(name || '?').trim().split(/\s+/).filter(Boolean).slice(-2); return (parts.length ? parts.map((part) => Array.from(part)[0]).join('') : '?').toUpperCase();
 }
 
 function faceEventImage(event) {
@@ -656,8 +661,13 @@ function trimScanToastQueue(queue) {
   }
 }
 
+let pollFaceInFlight = false;
 async function pollFaceEvents() {
-  if (!state.token) return;
+  if (!state.token || pollFaceInFlight) return;
+  pollFaceInFlight = true;
+  try { await pollFaceEventsOnce(); } finally { pollFaceInFlight = false; }
+}
+async function pollFaceEventsOnce() {
   const endpoint = state.lastFaceEventId !== null ? `/api/face-events?since_id=${state.lastFaceEventId}` : '/api/face-events';
   const events = await api(endpoint);
   if (!events.length) return;
@@ -697,7 +707,7 @@ function renderKiosk() {
   }
   const form = $('#dahahiForm');
   const settings = state.dahahiSettings;
-  if (form && settings) {
+  if (form && settings && !form.dataset.dirty) {
     form.elements.domain.value = settings.domain || '';
     form.elements.api_url.value = settings.api_url || '';
     form.elements.app_key.value = settings.app_key || '';
@@ -706,15 +716,16 @@ function renderKiosk() {
     form.elements.device_code.value = settings.device_code || '';
     form.elements.poll_minutes.value = settings.poll_minutes || 10;
     form.elements.enabled.checked = Boolean(settings.enabled);
-    $('#dahahiStatus').textContent = settings.last_status || (settings.last_sync_at ? `Đồng bộ gần nhất: ${settings.last_sync_at}` : 'Chưa đồng bộ DAHAHI.');
   }
+  if (settings && $('#dahahiStatus')) $('#dahahiStatus').textContent = settings.last_status || (settings.last_sync_at ? `Đồng bộ gần nhất: ${settings.last_sync_at}` : 'Chưa đồng bộ DAHAHI.');
   const simulateEl = $('#simulateMember');
-  if (simulateEl) simulateEl.innerHTML = state.members.length ? memberOptions() : '<option value="">Chưa có hội viên, quét như khách mới</option>';
+  if (simulateEl) { const prev = simulateEl.value; simulateEl.innerHTML = state.members.length ? memberOptions() : '<option value="">Chưa có hội viên, quét như khách mới</option>'; if (prev) simulateEl.value = prev; }
   const unknownEl = $('#unknownFaces');
   const unknownCard = $('#unknownFaceCard');
   if (unknownEl) {
     const unknown = state.faceEvents.filter((event) => event.result === 'rejected' && !event.member_id && event.external_member_id);
     if (unknownCard) unknownCard.classList.toggle('has-items', unknown.length > 0);
+    const prevUnknown = {}; unknownEl.querySelectorAll?.('select').forEach((sel) => { prevUnknown[sel.id] = sel.value; });
     unknownEl.innerHTML = unknown.length ? unknown.map((event) => `
       <div class="list-item unknown-face-item">
         <div><strong>Mã mặt: ${esc(event.external_member_id)}</strong><br><small class="text-muted">${esc(event.occurred_at)}</small></div>
@@ -725,14 +736,14 @@ function renderKiosk() {
           <button class="danger small-btn" onclick="deleteFaceEvent(${event.id})">Xóa</button>
         </div>
       </div>`).join('') : '<p class="empty-state">Không có khuôn mặt lạ nào đang chờ gắn hội viên.</p>';
+    Object.entries(prevUnknown).forEach(([id, value]) => { const sel = document.getElementById(id); if (sel && value) sel.value = value; });
   }
 }
 
 async function deleteFaceEvent(eventId) {
   if (!confirm('Xóa lượt quét test này?')) return;
-  await api(`/api/face-events/${eventId}`, { method: 'DELETE' });
-  await loadAll();
-  toast('Đã xóa lượt quét');
+  try { await api(`/api/face-events/${eventId}`, { method: 'DELETE' }); await loadAll(); toast('Đã xóa lượt quét'); }
+  catch (error) { toast(error.message, true); }
 }
 
 async function assignFaceCode(eventId) {
@@ -740,10 +751,12 @@ async function assignFaceCode(eventId) {
   if (!externalId) return;
   const memberId = Number($(`#unknownMember-${eventId}`)?.value || 0);
   if (!memberId) return;
-  await api(`/api/members/${memberId}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: externalId }) });
-  await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: externalId }) });
-  await loadAll();
-  toast('Đã gắn mặt, từ giờ quét là app tự nhận');
+  try {
+    await api(`/api/members/${memberId}/face-code`, { method: 'POST', body: JSON.stringify({ external_member_id: externalId }) });
+    await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: externalId }) });
+    await loadAll();
+    toast('Đã gắn mặt, từ giờ quét là app tự nhận');
+  } catch (error) { toast(error.message, true); }
 }
 
 function renderPos() {
@@ -909,6 +922,7 @@ function printReceipt(invoiceId) {
   if (!invoice) return;
   if (invoice.status === 'cancelled') { toast('Hóa đơn đã hủy, không in biên nhận được', true); return; }
   const win = window.open('', '_blank');
+  if (!win) { toast('Trình duyệt chặn cửa sổ in, cho phép popup cho trang này rồi in lại', true); return; }
   win.document.write(`<html><head><title>Biên nhận ${esc(invoice.code || '')}</title><style>body{font-family:Inter,'Segoe UI',Arial,sans-serif;padding:28px;color:#0f172a;max-width:480px;margin:0 auto}.box{border:1.5px solid #cbd5e1;border-radius:14px;padding:22px}h2{margin:0;font-size:20px;letter-spacing:.02em}.sub{margin:4px 0 16px;color:#64748b;font-size:13px;border-bottom:1px dashed #cbd5e1;padding-bottom:12px}.row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;font-size:14px}.row.total{border-top:1.5px dashed #cbd5e1;border-bottom:0;margin-top:6px;padding-top:10px;font-size:15px}.foot{margin-top:16px;font-size:12px;color:#64748b;text-align:center}</style></head><body><div class="box"><h2>CLUB GYM BẮC CƯỜNG</h2><p class="sub">Biên nhận thanh toán dịch vụ phòng tập</p><div class="row"><span>Mã hóa đơn</span><strong>${esc(invoice.code || '')}</strong></div><div class="row"><span>Hội viên</span><strong>${esc(invoice.member_name)} (${esc(invoice.member_code)})</strong></div><div class="row"><span>Gói tập</span><span>${esc(invoice.plan_name || '')}</span></div><div class="row"><span>Tổng giá gói</span><span>${money(invoice.total_vnd)}</span></div><div class="row"><span>Giảm giá</span><span>${money(invoice.discount_vnd)}</span></div><div class="row"><span>Đã thu</span><strong>${money(invoice.paid_vnd)}</strong></div>${invoice.paid_vnd > 0 && invoice.last_paid_at ? `<div class="row"><span>Ngày thanh toán</span><span>${esc(String(invoice.last_paid_at).slice(0, 10))}</span></div>` : ''}<div class="row total"><span>Còn nợ</span><strong>${money(invoice.debt_vnd)}</strong></div><p class="foot">Ngày in: ${new Date().toLocaleString('vi-VN')} · Cảm ơn quý hội viên!</p></div><script>window.print()</` + `script></body></html>`);
   win.document.close();
 }
@@ -943,7 +957,7 @@ function freezeSubscription(id) {
     return result;
   });
 }
-async function resumeSubscription(id) { const result = await api(`/api/subscriptions/${id}/resume`, { method: 'POST', body: '{}' }); await loadAll(); toast('Đã mở bảo lưu'); openMemberDetail(result.member_id); }
+async function resumeSubscription(id) { try { const result = await api(`/api/subscriptions/${id}/resume`, { method: 'POST', body: '{}' }); await loadAll(); toast('Đã mở bảo lưu'); openMemberDetail(result.member_id); } catch (error) { toast(error.message, true); } }
 function cancelSubscription(id) {
   openModal('Hủy gói & hoàn tiền', `<label class="full">Lý do hủy<input name="reason" /></label><p class="device-info full">App tự tính phần đã dùng theo ngày/buổi; phần tiền đã trả vượt phần đã dùng sẽ ghi hoàn tiền và hủy hóa đơn.</p>`, async (data) => {
     const result = await api(`/api/subscriptions/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason: data.reason }) });
@@ -994,7 +1008,9 @@ function showPage(page) {
   renderActivePage();
 }
 
+let modalSeq = 0;
 function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
+  const myModalSeq = ++modalSeq;
   $('#modalTitle').textContent = title;
   const form = $('#modalForm');
   form.innerHTML = `<div class="form-grid">${fieldsHtml}</div>${showSubmit ? '<div class="modal-actions"><button class="secondary" type="button" onclick="closeModal()">Đóng</button><button class="primary" type="submit">Lưu thông tin</button></div>' : ''}`;
@@ -1015,21 +1031,29 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
     const data = Object.fromEntries(new FormData(form).entries());
     form.querySelectorAll('[data-money]').forEach((input) => { data[input.name] = input.value.replace(/\D/g, ''); });
     document.querySelectorAll('#modalForm input[type="checkbox"]').forEach((input) => { data[input.name] = input.checked; });
-    try { await onSubmit(data); closeModal(); await loadAll(); toast('Đã lưu thành công'); }
-    catch (error) { toast(error.message, true); }
-    finally { saving = false; if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu thông tin'; } }
+    try { await onSubmit(data); }
+    catch (error) { toast(error.message, true); saving = false; if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu thông tin'; } return; }
+    if (myModalSeq === modalSeq) closeModal();
+    try { await loadAll(); toast('Đã lưu thành công'); }
+    catch { toast('Đã lưu, nhưng tải lại dữ liệu lỗi — bấm Làm mới để xem bản mới nhất', true); }
+    saving = false;
+    if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu thông tin'; }
   };
 }
 
 let enrollStream = null;
 let enrollTimer = null;
+let enrollGen = 0;
 function stopEnrollCamera() {
+  enrollGen++;
   enrollStream?.getTracks().forEach((track) => track.stop());
   enrollStream = null;
   if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
 }
 
 function closeModal() {
+  modalSeq++;
+  vietqrSeq++;
   if (vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
   stopEnrollCamera();
   document.querySelector('.modal-card')?.classList.remove('wide');
@@ -1214,8 +1238,11 @@ async function showCameraEnroll() {
     </div>`, async () => {}, false);
   const video = $('#enrollVideo');
   const status = $('#enrollStatus');
+  const myEnrollGen = ++enrollGen;
   try {
-    enrollStream = await navigator.mediaDevices.getUserMedia({ video: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    if (myEnrollGen !== enrollGen) { stream.getTracks().forEach((track) => track.stop()); return; }
+    enrollStream = stream;
     video.srcObject = enrollStream;
     enrollStream.getTracks().forEach((track) => track.addEventListener('ended', () => {
       if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
@@ -1359,14 +1386,19 @@ function newPayment(invoiceId = '') {
   const unpaid = state.invoices.filter((i) => i.debt_vnd > 0);
   if (!unpaid.length) { toast('Hiện không có hóa đơn nào còn công nợ'); return; }
   const invoice = state.invoices.find((item) => item.id === Number(invoiceId)) || unpaid[0];
-  openModal('Thu tiền', `<label class="full">Hóa đơn<select name="invoice_id">${invoiceOptions(invoice?.id || invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản (quét QR)</option></select></label><p class="device-info full">Có thể thu một phần, phần còn nợ vẫn hiện lại ở bảng công nợ.</p><div id="vietqrBox" class="full"></div><label class="full">Ghi chú<input name="note" /></label>`, async (data) => {
+  openModal('Thu tiền', `<label class="full">Hóa đơn<select name="invoice_id" onchange="refreshVietqr()">${invoiceOptions(invoice?.id || invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money onchange="refreshVietqr()" value="${esc(invoice?.debt_vnd || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản (quét QR)</option></select></label><p class="device-info full">Có thể thu một phần, phần còn nợ vẫn hiện lại ở bảng công nợ.</p><div id="vietqrBox" class="full"></div><label class="full">Ghi chú<input name="note" /></label>`, async (data) => {
     const payment = await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) });
     return payment;
   });
 }
+function refreshVietqr() {
+  const method = $('#modalForm')?.elements?.method;
+  if (method?.value === 'transfer') toggleVietqr(method);
+}
 async function toggleVietqr(select) {
   const box = $('#vietqrBox');
   if (!box) return;
+  const myVietqrSeq = ++vietqrSeq;
   if (vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
   if (select.value !== 'transfer') { box.innerHTML = ''; return; }
   const form = select.closest('form');
@@ -1376,35 +1408,60 @@ async function toggleVietqr(select) {
   box.innerHTML = '<p class="device-info">Đang tạo mã QR…</p>';
   try {
     const qr = await api(`/api/vietqr?invoice_id=${invoiceId}&amount=${amount}`);
+    if (myVietqrSeq !== vietqrSeq) return;
     if (!qr.url) { box.innerHTML = '<p class="device-info">Chưa nhập tài khoản VietQR. Vào trang Thanh toán để nhập ngân hàng và số tài khoản.</p>'; return; }
-    box.innerHTML = `<div style="text-align:center;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px"><img src="${qr.url}" alt="Mã QR chuyển khoản" style="width:220px;border-radius:14px"><p style="margin:8px 0 0">Khách quét mã này, nội dung <strong>${esc(qr.code)}</strong>. Đang chờ tiền về…</p><p id="vietqrStatus" style="margin:6px 0 0;font-weight:700;color:#059669"></p></div>`;
+    box.innerHTML = `<div style="text-align:center;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:16px"><img src="${esc(qr.url)}" alt="Mã QR chuyển khoản" style="width:220px;border-radius:14px"><p style="margin:8px 0 0">Khách quét mã này, nội dung <strong>${esc(qr.code)}</strong>. Đang chờ tiền về…</p><p id="vietqrStatus" style="margin:6px 0 0;font-weight:700;color:#059669"></p></div>`;
     vietqrTimer = setInterval(async () => {
+      if (myVietqrSeq !== vietqrSeq) { clearInterval(vietqrTimer); vietqrTimer = null; return; }
       try {
         const status = await api(`/api/vietqr/status?invoice_id=${invoiceId}`);
-        if (status.paid) {
+        if (myVietqrSeq !== vietqrSeq) return;
+        const statusEl = $('#vietqrStatus');
+        if (status.cancelled) {
           clearInterval(vietqrTimer);
           vietqrTimer = null;
-          $('#vietqrStatus').textContent = `Đã nhận ${status.amount.toLocaleString('vi-VN')}đ — thanh toán thành công!`;
+          if (statusEl) statusEl.textContent = 'Hóa đơn đã hủy — không thu QR cho hóa đơn này nữa, khách đã chuyển thì hoàn lại.';
+          toast('Hóa đơn đã hủy, không thu QR nữa', true);
+          await loadAll();
+          return;
+        }
+        if (status.paid && status.fully_paid) {
+          clearInterval(vietqrTimer);
+          vietqrTimer = null;
+          if (statusEl) statusEl.textContent = status.amount
+            ? `Đã nhận ${status.amount.toLocaleString('vi-VN')}đ — thanh toán thành công!`
+            : 'Hóa đơn đã thanh toán đủ!';
           toast('Đã nhận tiền, hóa đơn đã thanh toán');
           await loadAll();
           closeModal();
+        } else if (status.paid) {
+          // Nhận một phần: giữ khung + tiếp tục chờ phần còn lại, không
+          // báo đã thanh toán đủ khi hóa đơn còn nợ.
+          if (statusEl) statusEl.textContent = `Đã nhận một phần, còn nợ ${(status.debt_vnd || 0).toLocaleString('vi-VN')}đ — đang chờ tiếp…`;
         }
       } catch { /* chưa có tiền thì chờ tiếp */ }
     }, 5000);
-  } catch { box.innerHTML = '<p class="device-info">Không tạo được mã QR, thử lại sau.</p>'; }
+  } catch { if (myVietqrSeq === vietqrSeq) box.innerHTML = '<p class="device-info">Không tạo được mã QR, thử lại sau.</p>'; }
 }
 async function saveVietqr() {
   const payload = { bank: $('#vietqrBank').value.trim(), account: $('#vietqrAccount').value.trim(), account_name: $('#vietqrName').value.trim(), sepay_token: $('#vietqrSepay').value.trim() };
-  state.vietqr = await api('/api/settings/vietqr', { method: 'PUT', body: JSON.stringify(payload) });
-  state.vietqrSettings = state.vietqr;
-  fillVietqrForm();
-  toast('Đã lưu thông tin VietQR');
+  try {
+    state.vietqr = await api('/api/settings/vietqr', { method: 'PUT', body: JSON.stringify(payload) });
+    state.vietqrSettings = state.vietqr;
+    ['#vietqrBank', '#vietqrAccount', '#vietqrName', '#vietqrSepay'].forEach((sel) => { const el = $(sel); if (el) delete el.dataset.dirty; });
+    $('#vietqrSepay').value = '';
+    fillVietqrForm();
+    toast('Đã lưu thông tin VietQR');
+  } catch (error) { toast(error.message, true); }
 }
 function fillVietqrForm() {
   const v = state.vietqrSettings || state.vietqr || {};
-  if ($('#vietqrBank')) $('#vietqrBank').value = v.bank || '';
-  if ($('#vietqrAccount')) $('#vietqrAccount').value = v.account || '';
-  if ($('#vietqrName')) $('#vietqrName').value = v.account_name || '';
+  const dirty = ['#vietqrBank', '#vietqrAccount', '#vietqrName', '#vietqrSepay'].some((sel) => $(sel)?.dataset?.dirty);
+  if (!dirty) {
+    if ($('#vietqrBank')) $('#vietqrBank').value = v.bank || '';
+    if ($('#vietqrAccount')) $('#vietqrAccount').value = v.account || '';
+    if ($('#vietqrName')) $('#vietqrName').value = v.account_name || '';
+  }
   const badgeEl = $('#vietqrConfigBadge');
   if (badgeEl) {
     const configured = Boolean(v.bank && v.account);
@@ -1451,7 +1508,9 @@ function newCheckin(memberId = '') {
   });
 }
 async function checkout(id) {
-  const done = await api(`/api/checkins/${id}/checkout`, { method: 'POST', body: '{}' });
+  let done;
+  try { done = await api(`/api/checkins/${id}/checkout`, { method: 'POST', body: '{}' }); }
+  catch (error) { toast(error.message, true); return; }
   await loadAll(true);
   showScanToast({
     id: `manual-out-${id}-${Date.now()}`,
@@ -1656,6 +1715,8 @@ document.querySelectorAll('#checkinFilters button').forEach((btn) => btn.addEven
 let globalSearchTimer = null;
 let globalSearchResults = [];
 let globalSearchQuery = '';
+let globalSearchSeq = 0;
+let globalSearchResultsQuery = '';
 function renderGlobalSearchResults() {
   const box = $('#globalSearchResults');
   if (!globalSearchResults.length) {
@@ -1675,26 +1736,35 @@ function selectGlobalSearchMember(memberId) {
   $('#globalSearchResults').classList.add('hidden');
   $('#globalSearch').value = '';
   globalSearchQuery = '';
+  globalSearchResultsQuery = '';
+  globalSearchSeq++;
   openMemberDetail(memberId);
 }
 $('#globalSearch').addEventListener('input', (event) => {
   const query = event.target.value.trim();
   globalSearchQuery = query;
+  const mySearchSeq = ++globalSearchSeq;
+  globalSearchResultsQuery = '';
   clearTimeout(globalSearchTimer);
   if (!query) { globalSearchResults = []; renderGlobalSearchResults(); return; }
   globalSearchTimer = setTimeout(async () => {
     try {
-      globalSearchResults = (await api(`/api/members?q=${encodeURIComponent(query)}`)).slice(0, 8);
+      const results = (await api(`/api/members?q=${encodeURIComponent(query)}`)).slice(0, 8);
+      if (mySearchSeq !== globalSearchSeq) return;
+      globalSearchResults = results;
+      globalSearchResultsQuery = query;
       renderGlobalSearchResults();
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { if (mySearchSeq === globalSearchSeq) toast(error.message, true); }
   }, 250);
 });
 $('#globalSearch').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && globalSearchResults.length) selectGlobalSearchMember(globalSearchResults[0].id);
+  if (event.key === 'Enter' && globalSearchResults.length && globalSearchResultsQuery === globalSearchQuery) selectGlobalSearchMember(globalSearchResults[0].id);
 });
 document.addEventListener('click', (event) => {
   if (!event.target.closest('.global-search')) $('#globalSearchResults').classList.add('hidden');
 });
+['#vietqrBank', '#vietqrAccount', '#vietqrName', '#vietqrSepay'].forEach((sel) => $(sel)?.addEventListener('input', (event) => { event.target.dataset.dirty = '1'; }));
+$('#dahahiForm').addEventListener('input', (event) => { event.currentTarget.dataset.dirty = '1'; });
 $('#dahahiForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.target;
@@ -1703,6 +1773,7 @@ $('#dahahiForm').addEventListener('submit', async (event) => {
   data.poll_minutes = Number(data.poll_minutes || 10);
   try {
     state.dahahiSettings = await api('/api/settings/dahahi', { method: 'PUT', body: JSON.stringify(data) });
+    delete form.dataset.dirty;
     renderKiosk();
     toast('Đã lưu kết nối DAHAHI');
   } catch (error) { toast(error.message, true); }
@@ -1734,16 +1805,22 @@ $('#simulateUnknownBtn').addEventListener('click', async () => {
   await pollFaceEvents();
 });
 let cameraStream = null;
+let cameraGen = 0;
 $('#openCameraBtn').addEventListener('click', async () => {
+  if (cameraStream) { $('#cameraBox').classList.remove('hidden'); return; }
+  const myCameraGen = ++cameraGen;
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    if (myCameraGen !== cameraGen) { stream.getTracks().forEach((track) => track.stop()); return; }
+    cameraStream = stream;
     $('#cameraVideo').srcObject = cameraStream;
     $('#cameraBox').classList.remove('hidden');
   } catch {
-    toast('Không mở được camera. Kiểm tra quyền camera của trình duyệt.');
+    if (myCameraGen === cameraGen) toast('Không mở được camera. Kiểm tra quyền camera của trình duyệt.');
   }
 });
 $('#closeCameraBtn').addEventListener('click', () => {
+  cameraGen++;
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = null;
   $('#cameraBox').classList.add('hidden');

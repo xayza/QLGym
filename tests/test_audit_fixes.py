@@ -73,33 +73,27 @@ class AuditTest(unittest.TestCase):
         product = services.create_product(
             self.conn, {"name": "Nước suối", "price_vnd": 10000, "stock": 1}
         )
+        # Vòng 32: create_sale có khóa ghi nên hai lượt bán không còn xen
+        # kẽ trong hàm được nữa (hook barrier trong get_product sẽ tự
+        # timeout). Barrier đặt trước khi bán, khẳng định giữ nguyên.
         barrier = threading.Barrier(2)
         results: list[object] = []
-        orig = services.get_product
-
-        def hooked(c, pid):
-            item = orig(c, pid)
-            barrier.wait(timeout=10)
-            return item
 
         def sell():
             conn = init_db(self.db_path)
             try:
+                barrier.wait(timeout=10)
                 results.append(services.create_sale(conn, {"product_id": product["id"], "quantity": 1}))
             except Exception as exc:  # noqa: BLE001 - ghi lại lỗi để test kiểm tra
                 results.append(exc)
             finally:
                 conn.close()
 
-        services.get_product = hooked  # type: ignore[assignment]
-        try:
-            threads = [threading.Thread(target=sell) for _ in range(2)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
-        finally:
-            services.get_product = orig
+        threads = [threading.Thread(target=sell) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
         successes = [r for r in results if isinstance(r, dict)]
         failures = [r for r in results if isinstance(r, Exception)]
         self.assertEqual(len(successes), 1)

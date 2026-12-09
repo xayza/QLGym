@@ -4,7 +4,7 @@ const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static
 function grab(re) { const m = src.match(re); if (!m) throw new Error('không tìm thấy: ' + re); return m[0]; }
 const pieces = [
   grab(/function esc\(value\) \{[\s\S]*?\n\}/),
-  grab(/const money = [^;]+;/),
+  grab(/const money = [^\n]+/),
   grab(/function printReceipt\(invoiceId\) \{[\s\S]*?\n\}/),
 ].join('\n');
 const state = { invoices: [] };

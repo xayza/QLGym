@@ -48,6 +48,12 @@ def local_date_str(days_ago: int = 0) -> str:
     return (datetime.now().astimezone() - timedelta(days=days_ago)).date().isoformat()
 
 
+def local_now_str() -> str:
+    """Giờ địa phương hiện tại — lượt quét DAHAHI không được ở tương lai
+    (vòng 26 chặn >10 phút), nên test không ghi cứng 08:00 hôm nay."""
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
 class ServiceTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -293,7 +299,7 @@ class DahahiTest(ServiceTest):
         self._enable()
         member, _, _ = self.make_member_with_plan()
         records = [
-            {"person_id": member["code"], "check_time": local_date_str() + " 08:00:00", "attenId": "A1"},
+            {"person_id": member["code"], "check_time": local_now_str(), "attenId": "A1"},
             {"person_id": member["code"]},  # thiếu giờ
             {"check_time": local_date_str() + " 08:05:00"},  # thiếu mã
             {"person_id": "", "check_time": local_date_str() + " 08:10:00"},  # mã rỗng
@@ -311,7 +317,7 @@ class DahahiTest(ServiceTest):
             calls["n"] += 1
             if calls["n"] == 1:
                 return {"data": []}
-            return {"data": [{"person_id": member["code"], "check_time": local_date_str() + " 08:00:00", "attenId": "B1"}]}
+            return {"data": [{"person_id": member["code"], "check_time": local_now_str(), "attenId": "B1"}]}
 
         result = services.sync_dahahi(self.conn, fetcher=fetch)
         self.assertEqual(result["checkin"], 1, "Endpoint đầu trả rỗng thì phải thử endpoint tiếp theo")
@@ -320,7 +326,7 @@ class DahahiTest(ServiceTest):
     def test_dahahi_unknown_face_recorded(self):
         self._enable()
         result = services.sync_dahahi(
-            self.conn, fetcher=self._fetcher_ok([{"person_id": "LẠ-001", "check_time": local_date_str() + " 08:00:00", "attenId": "C1"}])
+            self.conn, fetcher=self._fetcher_ok([{"person_id": "LẠ-001", "check_time": local_now_str(), "attenId": "C1"}])
         )
         self.assertEqual(result["rejected"], 1)
         row = self.conn.execute("SELECT member_id, result FROM face_events WHERE external_member_id = 'LẠ-001'").fetchone()
@@ -330,7 +336,7 @@ class DahahiTest(ServiceTest):
     def test_dahahi_duplicate_not_double(self):
         self._enable()
         member, _, _ = self.make_member_with_plan()
-        records = [{"person_id": member["code"], "check_time": local_date_str() + " 08:00:00", "attenId": "D1"}]
+        records = [{"person_id": member["code"], "check_time": local_now_str(), "attenId": "D1"}]
         first = services.sync_dahahi(self.conn, fetcher=self._fetcher_ok(records))
         second = services.sync_dahahi(self.conn, fetcher=self._fetcher_ok(records))
         self.assertEqual(first["checkin"], 1)

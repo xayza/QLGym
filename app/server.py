@@ -24,6 +24,10 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 # token cũ rò rỉ không dùng được mãi.
 TOKEN_TTL_SECONDS = 24 * 3600
 TOKENS: dict[str, dict] = {}
+# Đang đóng cửa: từ lúc bấm Đóng cửa tới lúc server tắt hẳn (1 giây chờ)
+# không nhận ghi mới nữa, nếu không lượt quét lọt vào cửa sổ đó tạo lượt
+# mở còn sót sau khi đã check-out hết.
+_CLOSING = threading.Event()
 
 
 def get_token_user(token: str) -> dict | None:
@@ -125,7 +129,15 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if rows:
             writer = csv.DictWriter(output, fieldnames=list(rows[0].keys()))
             writer.writeheader()
-            writer.writerows(rows)
+            # Ô bắt đầu bằng =,+,-,@ mở bằng Excel sẽ chạy như công thức
+            # (tên hội viên/ghi chú do người nhập): chèn dấu ' phía trước
+            # để Excel hiểu là chữ. Số âm thật là kiểu số, không bị đụng.
+            def _safe(value: object) -> object:
+                if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                    return "'" + value
+                return value
+
+            writer.writerows({k: _safe(v) for k, v in row.items()} for row in rows)
         body = ("\ufeff" + output.getvalue()).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
@@ -242,8 +254,22 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 user = {"id": None, "role": "device"}
             else:
                 user = self.require_user()
-            with db_session() as conn:
-                result = self.route_write(conn, method, path, payload, user)
+            if _CLOSING.is_set() and path != "/api/shutdown":
+                raise services.GymError("Đang đóng cửa, không nhận thao tác mới")
+            # Điểm danh/đóng cửa xét cờ đóng cửa ngay trong khóa ghi: lượt
+            # check-in đã qua cửa kiểm tra cờ mà phải chờ khóa thì đóng cửa
+            # chạy trước, lượt đó phải bị chặn chứ không tạo lượt mở sót.
+            if path in {"/api/checkins", "/api/face-events", "/api/shutdown"} or (
+                path.startswith("/api/checkins/") and path.endswith("/checkout")
+            ):
+                with services.write_lock():
+                    if _CLOSING.is_set() and path != "/api/shutdown":
+                        raise services.GymError("Đang đóng cửa, không nhận thao tác mới")
+                    with db_session() as conn:
+                        result = self.route_write(conn, method, path, payload, user)
+            else:
+                with db_session() as conn:
+                    result = self.route_write(conn, method, path, payload, user)
             self.send_json(result)
         except PermissionError as exc:
             self.send_json({"error": str(exc)}, 401)
@@ -257,6 +283,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
     def _shutdown_soon(self) -> None:
         time.sleep(1)
+        # Đóng nốt lượt nào lọt vào trước khi cờ đóng cửa bật, rồi mới tắt.
+        try:
+            with db_session() as conn:
+                services.close_all_open_checkins(conn)
+        except Exception:
+            pass
         self.server.shutdown()
 
     def handle_api_get(self, path: str, query: dict) -> None:
@@ -264,7 +296,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export", "/api/sales", "/api/products", "/api/backup", "/api/vietqr", "/api/vietqr/status"}
         if user.get("role") == "trainer" and path in finance_paths:
             raise PermissionError("PT không có quyền xem tài chính")
-        if path in {"/api/users", "/api/audit-logs"} and user.get("role") != "admin":
+        if path in {"/api/users", "/api/audit-logs", "/api/expenses"} and user.get("role") != "admin":
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
         with db_session() as conn:
             if path == "/api/dashboard":
@@ -290,8 +322,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
             elif path == "/api/checkins":
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
             elif path == "/api/face-events":
-                since_id = int(query.get("since_id", 0) or 0)
-                result = services.list_face_events(conn, since_id=since_id)
+                result = services.list_face_events(conn, since_id=query.get("since_id", 0))
             elif path == "/api/data/health":
                 if user.get("role") != "admin":
                     raise PermissionError("Chỉ quản trị viên mới xem chẩn đoán dữ liệu")
@@ -301,9 +332,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
             elif path == "/api/expenses":
                 result = services.list_expenses(conn)
             elif path == "/api/trainers":
-                result = services.list_trainers(conn)
+                result = services.strip_trainer_financials(services.list_trainers(conn), user.get("role", ""))
             elif path == "/api/pt-sessions":
-                result = services.list_pt_sessions(conn)
+                result = services.strip_pt_session_financials(services.list_pt_sessions(conn), user.get("role", ""))
             elif path == "/api/classes":
                 result = services.list_class_sessions(conn)
             elif re.fullmatch(r"/api/classes/\d+", path):
@@ -361,11 +392,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 self.send_csv(f"qlgym-{kind}-{_dt.now().strftime('%Y%m%d')}.csv", rows)
                 return
             elif path == "/api/settings/dahahi":
-                result = services.get_dahahi_settings(conn)
+                result = services.get_dahahi_settings(conn, for_role=user.get("role", ""))
             elif path == "/api/notifications":
-                result = services.get_notifications(conn)
+                result = services.get_notifications(conn, user.get("role", ""))
             elif path == "/api/settings/vietqr":
-                result = services.get_vietqr_settings(conn)
+                result = services.get_vietqr_settings(conn, for_role=user.get("role", ""))
             elif path == "/api/vietqr/status":
                 result = services.check_sepay_payment(conn, int(query.get("invoice_id", 0)))
             elif path == "/api/vietqr":
@@ -471,8 +502,15 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if restore_member_match and method == "POST":
             return services.restore_member(conn, int(restore_member_match.group(1)), user_id=int(user["id"]) if user.get("id") is not None else None)
         if payment_match and method == "DELETE":
+            # Xóa phiếu thu/hủy đơn bán là xóa dấu tiền đã thu (giao diện
+            # không có nút này, xóa chi phí cũng chỉ admin): nhân viên thu
+            # tiền mặt rồi xóa phiếu thì quỹ hụt mà không ai biết.
+            if user.get("role") != "admin":
+                raise PermissionError("Chỉ quản trị viên mới xóa được phiếu thu")
             return services.delete_payment(conn, int(payment_match.group(1)), int(user["id"]))
         if sale_match and method == "DELETE":
+            if user.get("role") != "admin":
+                raise PermissionError("Chỉ quản trị viên mới hủy được đơn bán hàng")
             return services.cancel_sale(conn, int(sale_match.group(1)), int(user["id"]))
         if path == "/api/trainers" and method == "POST":
             return services.create_trainer(conn, payload, int(user["id"]))
@@ -511,13 +549,17 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if path == "/api/data/optimize" and method == "POST":
             if user.get("role") != "admin":
                 raise PermissionError("Chỉ quản trị viên mới có quyền tối ưu dữ liệu")
-            res = optimize_database(conn)
-            services.audit(conn, int(user["id"]), "optimize_database", f"Dọn nhẹ dữ liệu & tạo bản sao lưu {res.get('backup_file', '')}")
-            conn.commit()
+            # Khóa ghi: dọn file ảnh mồ côi không được chạy xen giữa lúc
+            # lượt quét vừa ghi file ảnh mà chưa kịp ghi tham chiếu vào DB.
+            with services.write_lock():
+                res = optimize_database(conn)
+                services.audit(conn, int(user["id"]), "optimize_database", f"Dọn nhẹ dữ liệu & tạo bản sao lưu {res.get('backup_file', '')}")
+                conn.commit()
             return res
         if path == "/api/shutdown" and method == "POST":
             if user.get("role") == "trainer":
                 raise PermissionError("PT không được đóng cửa")
+            _CLOSING.set()
             result = services.close_all_open_checkins(conn)
             try:
                 auto_backup_db(force=True)
@@ -615,9 +657,9 @@ def dahahi_poll_loop() -> None:
 
 
 def run(host: str = "127.0.0.1", port: int = 8765) -> None:
+    _CLOSING.clear()
     try:
         init_db().close()
-        auto_backup_db()
     except sqlite3.OperationalError as exc:
         # OperationalError là con của DatabaseError nên phải bắt trước.
         if "locked" in str(exc):
@@ -630,6 +672,15 @@ def run(host: str = "127.0.0.1", port: int = 8765) -> None:
         print("Không mở được dữ liệu QLGym: file dữ liệu bị hỏng (không phải file SQLite).", file=sys.stderr)
         print("Khôi phục từ file sao lưu qlgym-backup-*.db: chép đè lên data/qlgym.db rồi mở lại app.", file=sys.stderr)
         raise SystemExit(1) from None
+    except OSError as exc:
+        print(f"Không mở được thư mục dữ liệu QLGym: {exc}", file=sys.stderr)
+        print("Kiểm tra quyền ghi thư mục data/ (hoặc đường dẫn QLGYM_DB) rồi mở lại app.", file=sys.stderr)
+        raise SystemExit(1) from None
+    try:
+        if auto_backup_db() is None:
+            print("Cảnh báo: không tạo được bản sao lưu tự động hôm nay (đĩa đầy/thiếu quyền thư mục backups). App vẫn chạy bình thường.", file=sys.stderr)
+    except Exception as exc:  # sao lưu là việc phụ, không chặn khởi động
+        print(f"Cảnh báo: sao lưu tự động lỗi ({exc}). App vẫn chạy bình thường.", file=sys.stderr)
     try:
         server = ThreadingHTTPServer((host, port), QLGymHandler)
     except OSError as exc:

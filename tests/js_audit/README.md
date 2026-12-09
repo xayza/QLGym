@@ -25,3 +25,5 @@ Chạy: `node tests/js_audit/test_b3_paid_amount_cap.js` (tương tự cho 2 fil
 - `test_audit14_audit_actor.js` — nhật ký thao tác hệ thống hiện người làm là "Hệ thống" thay vì trống.
 - `test_audit14_no_avatar_file.js` — không còn mã chết đọc file ảnh đại diện trong hàm lưu form.
 - `test_audit20_toast_rejected_kept.js` — cắt hàng đợi toast còn 5 nhưng giữ thông báo rejected.
+- `test_audit30_vietqr_partial.js` — QR nhận một phần giữ khung + hiện còn nợ, trả đủ mới đóng, hóa đơn hủy báo rõ.
+- `test_audit31_js_races.js` — poll quét mặt/QR/camera/modal/tìm kiếm không race, form cài đặt đang gõ không bị ghi đè, tiền/ngày/tên biên, popup in bị chặn.

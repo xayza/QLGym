@@ -424,14 +424,16 @@ class DahahiChangedFaceCodeTest(_Base):
         services.upsert_face_enrollment(self.conn, member["id"], "FACE-MOI-1303")
         # Giờ sự kiện lấy theo ngày hôm nay (không ghi cứng ngày — ở múi giờ
         # khác ngày cứng có thể là tương lai và bị chặn "không được ở tương lai").
-        day = services.today().isoformat()
+        # Giờ hiện tại, không ghi cứng 10:00 (chạy test trước 10:00 thì
+        # sự kiện thành tương lai và bị chặn từ vòng 26).
+        now = datetime.now().astimezone()
         result = services.import_dahahi_records(
-            self.conn, [{"employee_code": old_code, "time": f"{day} 10:00:00"}], "DAH-1017"
+            self.conn, [{"employee_code": old_code, "time": now.strftime("%Y-%m-%d %H:%M:%S")}], "DAH-1017"
         )
         self.assertEqual(result["rejected"], 1, "Mã mặt cũ sau khi đổi phải thành mặt lạ, không nhận nhầm người")
         self.assertEqual(result["checkin"], 0)
         result2 = services.import_dahahi_records(
-            self.conn, [{"employee_code": "FACE-MOI-1303", "time": f"{day} 10:01:00"}], "DAH-1017"
+            self.conn, [{"employee_code": "FACE-MOI-1303", "time": (now + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")}], "DAH-1017"
         )
         self.assertEqual(result2["checkin"], 1, "Mã mặt mới phải đồng bộ vào được")
         self.assertEqual(result2["rejected"], 0)
