@@ -132,7 +132,8 @@ class FreezeChainIdentityTest(Audit23Base):
         plan = self.plan()
         promo = services.create_promotion(
             self.conn,
-            {"name": "Tặng 7 ngày", "benefit_type": "bonus_days",
+            {"name": "Tặng 7 ngày", "start_date": "2020-01-01",
+             "end_date": "2999-12-31", "benefit_type": "bonus_days",
              "bonus_days": 7, "applies_to": "all"},
         )
         sub = services.create_subscription(
@@ -312,10 +313,20 @@ class TransferShiftedQueuedTest(Audit23Base):
         moved = services.transfer_subscription(
             self.conn, subs[1]["id"], {"to_member_id": target["id"]}
         )
-        self.assertEqual(moved["start_date"], shifted["start_date"])
-        self.assertEqual(moved["end_date"], shifted["end_date"])
+        # Vòng 36: người mua không gánh độ trễ bảo lưu của người bán, gói
+        # xếp hàng quay về cửa sổ gốc và hạn thu dời ngược theo.
+        from datetime import date
+
+        expected_start = (
+            date.fromisoformat(shifted["start_date"]) - timedelta(days=10)
+        ).isoformat()
+        expected_end = (
+            date.fromisoformat(shifted["end_date"]) - timedelta(days=10)
+        ).isoformat()
+        self.assertEqual(moved["start_date"], expected_start)
+        self.assertEqual(moved["end_date"], expected_end)
         invoice = services.list_invoices(self.conn, target["id"])[0]
-        self.assertEqual(invoice["due_date"], shifted["start_date"])
+        self.assertEqual(invoice["due_date"], expected_start)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,20 @@
 // thông báo mới nhất, và 495 cái còn lại không được hiện lại ở lần poll sau.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+
+// Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
+for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+  const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
+  if (m) global[n] = eval('(' + m[0] + ')');
+}
+for (const n of ['legacyNumber', 'nonnegativeInt', 'finiteNumber', 'money', 'asObjectList']) {
+  const m = src.match(new RegExp('const ' + n + ' = [^\\n]+'));
+  if (m) global[n] = eval(m[0].replace('const ' + n + ' =', '').replace(/;$/, ''));
+}
+// Helper vòng 115 cho hàm trích từ app.js.
+eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
+try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 function grabAsyncFn(name) {
   const start = src.indexOf('async function ' + name + '(');
   if (start < 0) throw new Error('không tìm thấy hàm ' + name);

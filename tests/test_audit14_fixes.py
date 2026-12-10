@@ -81,12 +81,26 @@ class ServiceTest(unittest.TestCase):
         return services.create_subscription(self.conn, payload)
 
     def _checkin_out(self, member_id, day, hour_in=9, hour_out=10):
+        # Hôm nay thì dùng giờ quá khứ tương đối: ghi cứng 9h/10h chạy
+        # test lúc sáng sớm thành giờ tương lai bị chặn (vòng 34).
+        from datetime import datetime
+
+        moment_in = datetime.combine(day, datetime.min.time()).replace(hour=hour_in)
+        moment_out = datetime.combine(day, datetime.min.time()).replace(hour=hour_out)
+        if day == date.today() and moment_out > datetime.now():
+            moment_out = datetime.now()
+            moment_in = min(moment_in, moment_out - timedelta(minutes=30))
+            if moment_in.date() != day:
+                moment_in = datetime.combine(day, datetime.min.time()).replace(minute=1)
+                moment_out = max(moment_out, moment_in)
         checkin = services.check_in(
             self.conn,
             {"member_id": member_id, "source": "manual",
-             "occurred_at": f"{day.isoformat()} {hour_in:02d}:00:00"},
+             "occurred_at": moment_in.strftime("%Y-%m-%d %H:%M:%S")},
         )
-        services.check_out(self.conn, checkin["id"], f"{day.isoformat()} {hour_out:02d}:00:00")
+        services.check_out(
+            self.conn, checkin["id"], moment_out.strftime("%Y-%m-%d %H:%M:%S")
+        )
         return checkin
 
     # --- Mục 2: mã mặt toàn số trùng SĐT ---

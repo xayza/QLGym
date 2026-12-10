@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 
 from app import services
@@ -21,9 +22,9 @@ class DisplayLocalTimeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "test.db"
         self.conn = init_db(self.db_path)
-        # Ngày ghi cứng 2026-12-07 làm test hỏng từ 2026-12-08 (gói bắt đầu hôm
-        # nay không chứa lượt vào ngày hôm qua); dùng ngày hôm nay cho bền.
-        self.day = services.today().isoformat()
+        # Dùng hôm qua: ghi cứng 05:30/06:15 HÔM NAY thì chạy test lúc
+        # 00:13 UTC thành giờ tương lai bị chặn (rớt sáng 09/12 vòng 34).
+        self.day = (date.today() - timedelta(days=1)).isoformat()
 
     def tearDown(self) -> None:
         self.conn.close()
@@ -33,7 +34,9 @@ class DisplayLocalTimeTest(unittest.TestCase):
         member = services.create_member(self.conn, {"full_name": "Giờ Địa Phương", "phone": phone})
         plan = services.create_plan(self.conn, {"price_vnd": 300000, "duration_months": 12})
         services.create_subscription(
-            self.conn, {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": None}
+            self.conn,
+            {"member_id": member["id"], "plan_id": plan["id"], "promotion_id": None,
+             "start_date": (date.today() - timedelta(days=10)).isoformat()},
         )
         return member
 

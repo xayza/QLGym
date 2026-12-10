@@ -178,20 +178,30 @@ class JourneyTest(unittest.TestCase):
                     subs[sub2["id"]]["start_date"],
                     (services.parse_date(changed["end_date"]) + timedelta(days=1)).isoformat())
 
-                # Chuyển nhượng sang m2 rồi hủy cả hai gói còn lại (chưa trả
-                # thêm đồng nào nên hoàn 0, nợ về 0).
+                # Chuyển nhượng sang m2 rồi hủy cả hai gói còn lại: gói xếp
+                # hàng chưa trả nên hoàn 0; gói đã đổi hủy thì phần credit
+                # 300k đã trả ở gói cũ được hoàn phần chưa dùng (trừ nợ
+                # 500k của gói mới), không mất credit.
                 transferred = ok("POST", f"/api/subscriptions/{changed['id']}/transfer",
                                  {"to_member_id": m2["id"]})
                 self.assertEqual(transferred["member_id"], m2["id"])
                 self.assertEqual(ok("POST", f"/api/subscriptions/{sub2['id']}/cancel",
                                     {"reason": "khách đổi ý"})["refund_vnd"], 0)
+                changed_total_days = (
+                    services.parse_date(changed["end_date"])
+                    - services.parse_date(changed["start_date"])).days + 1
+                expected_refund = 300000 - (
+                    800000 * 2 + changed_total_days) // (
+                        2 * changed_total_days)
                 self.assertEqual(ok("POST", f"/api/subscriptions/{changed['id']}/cancel",
-                                    {"reason": "khách nghỉ"})["refund_vnd"], 0)
+                                    {"reason": "khách nghỉ"})["refund_vnd"],
+                                 expected_refund)
                 for member in ok("GET", "/api/members"):
                     self.assertEqual(member["debt_vnd"], 0, member)
 
-                # Chi phí + báo cáo đối chiếu: thu gói 300k + bán hàng 20k
-                # - chi 50k = lợi nhuận 270k, dashboard khớp báo cáo.
+                # Chi phí + báo cáo đối chiếu: thu gói 300k - hoàn credit
+                # 291.111 + bán hàng 20k - chi 50k = lợi nhuận -21.111,
+                # dashboard khớp báo cáo.
                 ok("POST", "/api/expenses", {"category": "Điện nước",
                    "amount_vnd": 50000, "spent_on": today.isoformat()})
                 report = ok("GET", "/api/reports")
@@ -199,8 +209,11 @@ class JourneyTest(unittest.TestCase):
                     (report["revenue_vnd"], report["membership_revenue_vnd"],
                      report["pos_revenue_vnd"], report["refunds_vnd"],
                      report["expenses_vnd"], report["profit_vnd"]),
-                    (320000, 300000, 20000, 0, 50000, 270000))
-                self.assertEqual(sum(p["revenue_vnd"] for p in report["by_plan"]), 300000)
+                    (320000 - expected_refund, 300000, 20000,
+                     expected_refund, 50000,
+                     270000 - expected_refund))
+                self.assertEqual(sum(p["revenue_vnd"] for p in report["by_plan"]),
+                                 300000 - expected_refund)
                 self.assertEqual(report["new_members"], 2)
                 self.assertEqual(report["checkins"], 1)
                 dash = ok("GET", "/api/dashboard")

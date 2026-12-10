@@ -3,6 +3,20 @@
 // tiền/ngày/tên biên, popup in bị chặn, camera/modal/tìm kiếm race.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+
+// Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
+for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+  const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
+  if (m) global[n] = eval('(' + m[0] + ')');
+}
+for (const n of ['legacyNumber', 'nonnegativeInt', 'finiteNumber', 'money', 'asObjectList']) {
+  const m = src.match(new RegExp('const ' + n + ' = [^\\n]+'));
+  if (m) global[n] = eval(m[0].replace('const ' + n + ' =', '').replace(/;$/, ''));
+}
+// Helper vòng 115 cho hàm trích từ app.js.
+eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
+try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 const failures = [];
 function check(name, fn) {
   try { fn(); } catch (e) { failures.push(`${name}: ${e.message}`); }
@@ -14,7 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // --- Hiển thị biên: money / fmtUtcToLocal / initials ---
   {
     const pieces = [
-      grab(/const money = [^\n]+/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const money = [^\n]+/),
       grab(/function fmtUtcToLocal\(value\) \{[\s\S]*?\n\}/),
       grab(/function initials\(name\) \{[\s\S]*?\n\}/),
     ].join('\n');
@@ -77,7 +91,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     async function loadAll() {}
     function closeModal() {}
     let vietqrTimer = null;
-    let vietqrSeq = 0;
+    let vietqrSeq = 0; let vietqrRefreshTimer = null;
     eval([
       grab(/const \$ = \(selector\) => document\.querySelector\(selector\);/),
       grab(/function esc\(value\) \{[\s\S]*?\n\}/),
@@ -97,7 +111,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     });
     check('đổi hóa đơn/số tiền phải tạo lại QR', () => {
       const fn = grab(/function newPayment\(invoiceId = ''\) \{[\s\S]*?\n\}/);
-      if (!/name="invoice_id" onchange="refreshVietqr\(\)"/.test(fn)) throw new Error('select hóa đơn không refresh QR');
+      if (!/name="invoice_id" onchange="syncPaymentAmount\(this\); refreshVietqr\(\)"/.test(fn)) throw new Error('select hóa đơn không refresh QR');
       if (!/name="amount_vnd"[^>]*onchange="refreshVietqr\(\)"/.test(fn)) throw new Error('ô số tiền không refresh QR');
     });
   }
@@ -136,6 +150,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     global.window = { open: () => null };
     eval([
       grab(/function esc\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/),
+      grab(/const legacyNumber = [^\n]+/),
+      grab(/const nonnegativeInt = [^\n]+/),
+      grab(/function legacyId\(value\) \{[^\n]+\}/),
+      grab(/function invoiceStatus\(value\) \{[^\n]+\}/),
       grab(/function printReceipt\(invoiceId\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     check('printReceipt popup bị chặn', () => {

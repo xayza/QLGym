@@ -5,10 +5,14 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
 const pieces = [
   grab(/const \$ = \(selector\) => document\.querySelector\(selector\);/),
   'let vietqrTimer = null;',
-  'let vietqrSeq = 0;',
+  'let vietqrSeq = 0; let vietqrRefreshTimer = null;',
   'let modalSeq = 0;',
   grab(/function closeModal\(\) \{[\s\S]*?\n\}/),
   grab(/function esc\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
+  grab(/const legacyNumber = [^\n]+/),
+  grab(/const nonnegativeInt = [^\n]+/),
   grab(/async function toggleVietqr\(select\) \{[\s\S]*?\n\}/),
 ].join('\n');
 
@@ -25,6 +29,7 @@ async function api(path) {
 function toast() {}
 async function loadAll() {}
 function stopEnrollCamera() {}
+const state = { pendingFaceMemberId: null };
 
 // Rút ngắn 5000ms -> 40ms để test nhanh.
 const realSetInterval = global.setInterval;

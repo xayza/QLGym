@@ -61,7 +61,8 @@ class Audit21Base(unittest.TestCase):
     def bonus_promo(self, days=10):
         return services.create_promotion(
             self.conn,
-            {"name": f"Tặng {days} ngày", "benefit_type": "bonus_days",
+            {"name": f"Tặng {days} ngày", "start_date": "2020-01-01",
+             "end_date": "2999-12-31", "benefit_type": "bonus_days",
              "bonus_days": days, "applies_to": "new_member"},
         )
 
@@ -212,7 +213,8 @@ class CancelQueuedPromoTest(Audit21Base):
         plan = self.plan()
         promo = services.create_promotion(
             self.conn,
-            {"name": "Chỉ 1 suất", "benefit_type": "discount_percent",
+            {"name": "Chỉ 1 suất", "start_date": "2020-01-01",
+             "end_date": "2999-12-31", "benefit_type": "discount_percent",
              "discount_value": 10, "applies_to": "all", "usage_limit": 1},
         )
         sub = services.create_subscription(

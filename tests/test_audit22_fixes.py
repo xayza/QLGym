@@ -336,7 +336,8 @@ class TransferBoundaryTest(Audit22Base):
         services.transfer_subscription(self.conn, sub["id"], {"to_member_id": target["id"]})
         services.create_promotion(
             self.conn,
-            {"name": "Gia hạn -10%", "benefit_type": "discount_percent",
+            {"name": "Gia hạn -10%", "start_date": "2020-01-01",
+             "end_date": "2999-12-31", "benefit_type": "discount_percent",
              "discount_value": 10, "applies_to": "renewal"},
         )
         best = services.best_promotion(self.conn, plan["id"], target["id"])
@@ -352,6 +353,11 @@ class SepayUnmatchedTest(Audit22Base):
             self.conn, {"member_id": member["id"], "plan_id": plan["id"]}
         )
         invoice = services.list_invoices(self.conn, member["id"])[0]
+        # Trả đủ rồi hủy: hóa đơn mới thật sự hủy (vòng 66: hủy gói chưa
+        # trả đủ phần đã dùng thì hóa đơn còn nợ phần đã dùng, tiền vào
+        # là thu nợ hợp lệ chứ không unmatched).
+        services.record_payment(self.conn, {
+            "invoice_id": invoice["id"], "amount_vnd": invoice["debt_vnd"]})
         services.cancel_subscription(self.conn, sub["id"], {})
         services.set_setting(self.conn, "vietqr_sepay_token", "tok")
         return invoice
@@ -387,8 +393,10 @@ class SepayUnmatchedTest(Audit22Base):
             "SELECT COUNT(*) FROM audit_logs WHERE action = 'sepay_unmatched'"
         ).fetchone()[0]
         self.assertEqual(count, 1)
-        # Khoản unmatched không vào doanh thu báo cáo.
-        self.assertEqual(services.report_summary(self.conn)["revenue_vnd"], 0)
+        # Khoản unmatched không vào doanh thu báo cáo: doanh thu chỉ còn
+        # phần đã dùng được giữ lại sau hủy gói.
+        kept = services.list_invoices(self.conn, invoice["member_id"])[0]["paid_vnd"]
+        self.assertEqual(services.report_summary(self.conn)["revenue_vnd"], kept)
 
 
 class ChangeWhileInsideTest(Audit22Base):

@@ -267,7 +267,7 @@ class Audit29Test(unittest.TestCase):
             )
             conn.commit()
             health = database_health(conn)
-            self.assertEqual(health["faces_count"], 5, "health đếm cả thư mục/file tạm")
+            self.assertEqual(health["faces_count"], 4, "health đếm cả thư mục/file tạm/file không phải ảnh")
             result = optimize_database(conn)
             remaining = {p.name for p in faces.iterdir()}
             self.assertTrue({"keep1.jpg", "keep2.jpg", "keep3.jpg", "dir.jpg"} <= remaining)

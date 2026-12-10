@@ -27,3 +27,80 @@ Chạy: `node tests/js_audit/test_b3_paid_amount_cap.js` (tương tự cho 2 fil
 - `test_audit20_toast_rejected_kept.js` — cắt hàng đợi toast còn 5 nhưng giữ thông báo rejected.
 - `test_audit30_vietqr_partial.js` — QR nhận một phần giữ khung + hiện còn nợ, trả đủ mới đóng, hóa đơn hủy báo rõ.
 - `test_audit31_js_races.js` — poll quét mặt/QR/camera/modal/tìm kiếm không race, form cài đặt đang gõ không bị ghi đè, tiền/ngày/tên biên, popup in bị chặn.
+- `test_audit37_promotion.js` — khuyến mại hết suất usage_limit không tự chọn, gia hạn đổi gói làm mới danh sách khuyến mại, nhãn tặng ngày không ghi cứng "cho người mới".
+- `test_audit38_payment_summary.js` — dải tổng kết Thanh toán: Đã thu gồm phần giữ lại của hóa đơn đã hủy, công nợ chỉ hóa đơn chưa hủy.
+- `test_audit40_face_toast.js` — poll quét mặt: loadAll lỗi không nuốt toast, gắn mã mặt chờ khi lượt lạ không phải mới nhất, ảnh lồng data/avatar, toast enrolled không báo check-in.
+- `test_audit44_js_logic.js` — loadAll/dashboard/hồ sơ race không ghi đè dữ liệu mới, đổi hóa đơn đồng bộ số tiền, khuyến mại khớp gói chọn, gắn mặt chờ không báo thành công giả, xóa/tải file lỗi mạng báo toast, localStorage hỏng không sập đăng xuất, phiên hết hạn tự đăng xuất, chuông chống XSS onclick.
+- `test_audit45_report_dashboard.js` — loadAll giữ kỳ báo cáo đang chọn, hai lượt tải báo cáo không ghi đè nhau, danh sách đang trong phòng ở tổng quan lấy từ server không lệch bộ lọc tìm kiếm.
+- `test_audit46_search_filter.js` — ô tìm kiếm hội viên/ra vào không lọc state toàn app (danh sách chọn, đếm bộ lọc, Đóng cửa), nhãn nhật ký đủ action.
+- `test_audit47_vietqr_poll.js` — hỏi SePay chậm không chồng lượt, gõ sửa số tiền refresh QR ngay (oninput + debounce).
+- `test_audit51_subscription_chain.js` — bảng đăng ký: gói đã hủy/đổi không hiện badge bảo lưu/nút gia hạn/đổi/mở bảo lưu, gói xếp hàng không hiện nút bảo lưu, nhãn nhật ký gói tập đủ.
+- `test_audit52_promotion.js` — đổi gói giữ được khuyến mại hết suất của chính gói cũ, form có ô giới hạn suất, tặng ngày mặc định thành viên mới, nhãn nhật ký khuyến mại.
+- `test_audit53_receipt_credit.js` — biên nhận đổi gói tách giảm khuyến mại khỏi credit giá trị gói cũ.
+- `test_audit54_pos_product.js` — dropdown bán hàng chỉ sản phẩm đang bán còn tồn, form sản phẩm có ô Đang bán, bảng POS badge Ngưng bán.
+- `test_audit55_face_poll.js` — poll gắn mặt chờ không toast rejected lượt lạ vừa gắn, gắn mặt hội viên hết gói không quét lại, mặt lạ trùng mã khác hoa thường gộp một dòng, camera laptop khớp đúng mã vừa chụp.
+- `test_audit57_security.js` — PT không tải device-info, nhãn nhật ký đủ cho action audit mới (tập thử/gắn mặt/xóa lượt quét/tải sao lưu/đóng cửa).
+- `test_audit59_js_logic2.js` — đăng xuất xóa dữ liệu phiên cũ + tắt camera quầy + hủy lượt tải ngầm, poll/chuông sau đăng xuất không hiện lại, modal đang lưu không lưu trùng khi mở form khác, hẹn mở hồ sơ/QR/gắn mặt không ghi đè form mới, gắn mặt chờ không đóng modal khác, QR trả đủ không đóng modal mới, thao tác thành công mà tải lại lỗi không báo thất bại, toast quét xếp hàng.
+- `test_audit60_dashboard_report.js` — huy hiệu gói phổ biến hiện số lượt đăng ký, không ghi thành số hội viên.
+- `test_audit62_vietqr_errors.js` — lỗi hỏi SePay hiện rõ trên khung QR, QR không tạo được không khẳng định sai nguyên nhân chưa nhập tài khoản.
+- `test_audit63_version.js` — form sửa sản phẩm/tài khoản và cài đặt VietQR/DAHAHI gửi kèm expected_version lúc mở/điền form, chặn ghi đè tồn kho/vai trò/số tài khoản/kết nối máy quét.
+- `test_audit65_member_profile.js` — gói bảo lưu/xếp hàng/hết buổi hiện gói hiện tại ở danh sách/hồ sơ, nút tập thử ẩn khi đã từng tập thử/có gói, thanh toán hồ sơ ghi hóa đơn đã hủy, ngày đi tập còn lượt mở hiện đang trong phòng.
+- `test_audit66_subscription_status.js` — bảng đăng ký/hồ sơ badge xếp hàng/hết hạn/đã hủy đúng, ẩn nút bảo lưu/chuyển nhượng khi hết hạn/hết buổi, hội viên dùng gói không gia hạn gói đã hủy/đổi.
+- `test_audit67_promotion.js` — nút Đăng ký/Áp dụng từ khuyến mại chọn đúng gói + ẩn khi hết suất, giữ chương trình khi đổi hội viên, form sửa gắn gói đã xóa giữ option cũ, thêm hội viên xem trước khuyến mại/phải thu, preview xếp hàng hiện ngày thật, lượt dùng hiện trạng thái.
+- `test_audit68_money.js` — giảm nợ khi hủy gói tách khỏi giảm giá ở bảng hóa đơn/biên nhận, hồ sơ ghi rõ hóa đơn đã hủy, thu tiền gói đã đổi tìm hóa đơn chuỗi cũ còn nợ.
+- `test_audit69_pos_expense.js` — lịch sử bán hội viên đã xóa không nút hồ sơ, phương thức lạ không báo CK, form bán khóa số lượng theo tồn + gửi giá đang thấy, xóa sản phẩm xác nhận kèm tên/tồn.
+- `test_audit70_face_poll.js` — poll gắn mặt chờ không gắn mã lạ khi hội viên đã nhận diện cùng đợt, ảnh toast raw scheme lạ/khổng lồ bị bỏ.
+- `test_audit72_auth_audit.js` — nhãn nhật ký đăng nhập thành công/đăng xuất/chặn truy cập trái quyền.
+- `test_audit74_js_logic3.js` — id trong onclick/onchange ép Number chống XSS, user localStorage sai dạng bị loại, đăng xuất xóa mật khẩu + timer tìm kiếm, hẹn mở modal/toast phiên cũ không chạy sau đăng xuất, thành công một phần (tạo hội viên/thu tiền/gắn mặt/camera/QR) không báo thất bại toàn bộ.
+- `test_audit75_report_bell.js` — mặt lạ mã toàn khoảng trắng không hiện dòng trống chờ gắn, doanh thu theo gói "Không rõ gói" không bị tiền tố thành "Gói Không rõ gói".
+- `test_audit76_search_csv_settings.js` — xuất CSV khóa theo token phiên (đăng xuất giữa chừng không tải file), đăng xuất xóa form DAHAHI.
+- `test_audit77_vietqr_save.js` — lưu cài đặt VietQR bấm đúp chỉ gửi một lượt, đăng xuất giữa lúc lưu không điền lại số tài khoản lên màn đăng nhập.
+- `test_audit79_future_checkin.js` — lượt mở ghi ngày mai không tính đang trong phòng, lệch đồng hồ ít phút vẫn ân hạn như server.
+- `test_audit80_member_profile.js` — thêm hội viên chọn gói thì không gửi kèm tập thử (không đốt lượt duy nhất), nút Check-out hồ sơ ép Number id, còn lại ngày/buổi âm hiện 0.
+- `test_audit82_promotion.js` — người bán chuyển nhượng không còn là thành viên mới trong preview khuyến mại, giá trị khuyến mại đời cũ vượt trần/âm không làm phải thu âm.
+- `test_audit83_money.js` — phương thức thu đời cũ viết hoa/thừa khoảng trắng hiện đúng, phương thức lạ hiện nguyên văn, thành phần giảm/credit/giảm nợ vượt tổng và tổng tiền âm được kẹp trên bảng hóa đơn/biên nhận.
+- `test_audit84_pos_legacy.js` — tồn/số lượng/giá đời cũ dạng chữ chứa HTML không chèn nguyên văn vào bảng POS, form sửa sản phẩm và dropdown bán hàng.
+- `test_audit85_face_poll.js` — mốc poll khởi tạo lấy id lớn nhất (lượt ghi bù giờ cũ không toast lại), gắn mặt cho hội viên đang trong phòng không quét lại thành check-out.
+- `test_audit86_dahahi_save.js` — lưu cài đặt DAHAHI bấm đúp chỉ gửi một lượt, đăng xuất giữa lúc lưu không điền lại domain/app key lên màn đăng nhập.
+- `test_audit87_audit_label.js` — nhãn nhật ký xuất dữ liệu CSV.
+- `test_audit89_js_logic4.js` — hồ sơ có hóa đơn mở được (biến tổng/đã trả/công nợ), số/id đời cũ dạng chữ không chèn HTML ở bảng/option/hồ sơ/báo cáo, bấm đúp check-out/gắn mặt/quét thử/đồng bộ/đóng cửa/tải file chỉ một lượt, lưu modal và tải sao lưu sau đăng xuất không toast/tải file, token mồ côi không user không vào app, camera không reset mốc poll, poll sai dạng không vỡ.
+- `test_audit90_report_bell.js` — mặt lạ mã vô hình bị bỏ, mặt mồ côi vẫn chờ gắn; dashboard/báo cáo/chuông không vỡ mảng/dòng sai dạng.
+- `test_audit91_search_csv_settings.js` — đăng xuất xóa badge/version cài đặt phiên cũ, tìm kiếm toàn app bỏ dòng sai dạng, xuất CSV mã hóa kind.
+- `test_audit92_vietqr_amount.js` — số tiền âm/lẻ không tạo QR sai số, nhóm nghìn vẫn tạo đúng.
+- `test_audit94_date_preview.js` — preview ngày hết hạn không lăn ngày không tồn tại, tháng/ngày tặng lẻ/rác trả rỗng, năm hiện đủ 4 số.
+- `test_audit95_member_detail.js` — hồ sơ hội viên mảng sai dạng không vỡ modal, chỉ số chỉ có chiều cao hiện đủ chiều cao.
+- `test_audit97_promotion.js` — benefit_type/applies_to đời cũ rác không hiện thành tặng ngày/mọi đăng ký, form sửa giữ giá trị lạ để server báo lỗi thay vì lặng lẽ đổi, is_active chuỗi false không hiện đang bật.
+- `test_audit98_money.js` — phương thức thu toàn giác/zero-width hiện đúng, biên nhận không hiện ngày thanh toán tương lai, hồ sơ nhận hóa đơn đã hủy biến thể.
+- `test_audit99_pos_legacy.js` — is_active sản phẩm đời cũ 'false'/'yes'/2 hiện đúng ngưng bán/đang bán ở bảng POS, form sửa và dropdown bán; phương thức bán toàn giác/zero-width hiện đúng tiền mặt/CK.
+- `test_audit100_face_legacy.js` — mặt lạ mồ côi vẫn chờ gắn ở Thêm hội viên, mã toàn giác gộp một dòng, ảnh imageUrl/wrapper event/attendance hiện được, id dạng chữ vẫn gắn mặt.
+- `test_audit101_dahahi_sync.js` — đồng bộ DAHAHI xong sau khi đổi phiên không toast/tải lại vào phiên mới.
+- `test_audit102_user_legacy.js` — user lưu trữ/tài khoản/nhật ký đời cũ toàn giác/vô hình hiện đúng vai trò/trạng thái/nhãn, sửa tài khoản id dạng chữ mở đúng form.
+- `test_audit104_js_logic5.js` — 401/poll/hẹn modal/hồ sơ của phiên cũ không đá/ghi đè phiên mới hay form đang mở, loadAll không vỡ vì dòng sai dạng/API phụ lỗi, id + boolean đời cũ dạng chữ vẫn sửa/thu tiền/check-out và hiện đúng trạng thái.
+- `test_audit105_report_bell.js` — số/tên đời cũ toàn giác/vô hình ở dashboard/báo cáo/chuông hiện đúng thay vì 0/dòng trống, tên gói vô hình không tiền tố Gói.
+- `test_audit106_search_csv_settings.js` — badge VietQR configured toàn giác, tìm kiếm toàn app id toàn giác mở đúng hồ sơ, tên file CSV lọc kind lạ.
+- `test_audit107_vietqr_status.js` — trạng thái poll SePay dạng chữ false không đóng khung QR, số tiền gõ toàn giác tạo QR đúng số.
+- `test_audit109_date_time.js` — ngày không tồn tại không lăn sang ngày khác ở đang trong phòng/thời lượng tập, preview hết hạn chặn tháng/ngày tặng vượt trần server, năm dưới 1000 hiện đủ 4 số.
+- `test_audit110_member_profile.js` — hồ sơ hội viên đời cũ biến thể toàn giác/vô hình (status/result/invoice_status, tên/mã/SĐT/email, avatar scheme lạ, công nợ/chỉ số) hiện đúng, hóa đơn đã hủy biến thể không hiện nút thu tiền.
+- `test_audit111_plan_subscription.js` — gói/đăng ký đời cũ biến thể toàn giác/vô hình/ngày legacy hiện đúng tên/ngày/trạng thái/nút thao tác, preview xếp hàng và nợ chuỗi đổi gói nhận diện đúng.
+- `test_audit112_promotion.js` — khuyến mại đời cũ biến thể toàn giác/vô hình/ngày legacy hiện đúng tên/ngày/ưu đãi/đối tượng/trạng thái/nút, form sửa không tắt chương trình đang bật, preview Thêm hội viên nhận tặng ngày.
+- `test_audit113_money.js` — hóa đơn/phiếu thu đời cũ biến thể toàn giác/nhóm nghìn/vô hình hiện đúng mã/tên/số tiền/trạng thái/nút, hóa đơn hủy biến thể không hiện nút thu/in biên nhận và không tính vào tổng công nợ.
+- `test_audit114_pos_expense.js` — sản phẩm/đơn bán/chi phí đời cũ toàn giác/nhóm nghìn/vô hình hiện đúng tên/tồn/số lượng/ngày/danh mục/nút, hội viên `member_deleted='false'` không bị coi đã xóa, form/dropdown gửi id/giá đúng.
+- `test_audit115_face_runtime.js` — điểm danh/quét mặt biến thể result/source toàn giác, checkout_at 'false', giờ dd-mm-yyyy hiện đúng trong phòng/mặt lạ/toast queue/bảng điểm danh.
+- `test_audit116_dahahi_settings.js` — form DAHAHI đời cũ toàn giác/vô hình hiện domain/api_url/app_key/device canonical, poll/version số, trạng thái/mốc đồng bộ sạch, lưu poll toàn giác gửi số đúng.
+- `test_audit117_user_role.js` — tài khoản id/version toàn giác/nhóm nghìn sửa đúng form, vai trò PT biến thể ẩn nút Đóng cửa/tài chính, nhật ký giờ dd-mm-yyyy hiện canonical.
+- `test_audit118_db_health.js` — thông tin dữ liệu dung lượng thập phân/toàn giác không cắt cụt, toàn vẹn/tên bản sao lưu canonical.
+- `test_audit119_js_logic6.js` — loadAll API phụ lỗi giữ chuông/cài đặt/tài khoản cũ, dashboard/bảng hội viên/hồ sơ/form/chuông id-số-ngày biến thể hiện đúng và bấm đúng người, mặt lạ tương lai không bị lấy làm lượt vừa quét.
+- `test_audit120_report_dashboard.js` — dashboard ngày âm biến thể không thành sinh nhật hôm nay, báo cáo giờ cao điểm trùng gộp và giờ ngoài 0-23 bị loại.
+- `test_audit121_search_csv_settings.js` — form VietQR tài khoản 123456.0 hiện đúng số, form DAHAHI poll 1.000/enabled 2, exportCsv kind toàn giác gửi đúng loại.
+- `test_audit122_vietqr_legacy.js` — form VietQR tài khoản nhóm số hiện đúng số, số tiền 300.000,00 tạo QR đúng, số tiền poll biến thể hiện canonical.
+- `test_audit123_concurrency.js` — xuất CSV hai loại khác nhau bấm liên tiếp không nuốt lượt sau, bấm đúp cùng loại vẫn một lượt.
+- `test_audit124_date_time.js` — ngày/giờ vô hình, offset/Z, compact, epoch thập phân/micro giây, 24:00 hiện đúng giờ địa phương; đuôi rác, AM/PM và offset không hợp lệ không thành giờ thật.
+- `test_audit125_member_profile.js` — form sửa hội viên giữ ghi chú nhiều dòng, không gộp thành một dòng khi lưu.
+- `test_audit126_plan_subscription.js` — form gói is_active đời cũ '2' tick đang bán như server, version/thời hạn/giá/số buổi nhóm nghìn-toàn giác hiện đúng số.
+- `test_audit127_promotion.js` — khuyến mại benefit/applies lạ không vào danh sách chọn/tự chọn, gói áp dụng không tồn tại hiện "(gói đã xóa)" thay vì "Tất cả gói", tặng ngày vượt trần/giảm âm hiện đúng trần như server.
+- `test_audit128_money.js` — hóa đơn thiếu debt_vnd suy đúng nợ từ tổng/giảm/đã thu, số tiền thập phân .00/nhóm nghìn/vô hình và phương thức tiếng Việt hiện đúng ở bảng/biên nhận/options.
+- `test_audit129_pos_expense.js` — số lượng đơn bán rác/âm hiện x1 như server, form sản phẩm giữ nguyên giá/tồn cũ vượt trần nhập.
+- `test_audit130_face_known.js` — mặt lạ mã đã thuộc hội viên thật (mã HV/mã mặt/SĐT +84/0084/thiếu 0) không lên danh sách chờ gắn, latestUnknownFace không lấy mã đã biết.
+- `test_audit131_dahahi_settings.js` — cài đặt DAHAHI chưa tải được (form trắng) bấm Lưu không gửi form xóa cấu hình trên server.
+- `test_audit132_user_role.js` — vai trò lạ/trống trong bảng/form sửa tài khoản hiện và chọn PT thay vì mặc định Nhân viên nâng quyền lặng lẽ, is_active '2'/'２' hiện Đang dùng.
+- `test_audit133_optimize_toast.js` — toast tối ưu DB dung lượng thập phân/toàn giác không cắt cụt, tên bản sao lưu canonical.

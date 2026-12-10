@@ -44,6 +44,18 @@ def utc_str_for_local(hour: int, minute: int = 0, days_ago: int = 0) -> str:
     return local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def recent_local_moment(minutes_ago: int = 30) -> datetime:
+    """Mốc hôm nay đã qua; không ghi cứng 05:30 (tương lai lúc nửa đêm)."""
+    now = datetime.now().astimezone()
+    return max(now.replace(hour=0, minute=0, second=0, microsecond=0),
+               now - timedelta(minutes=minutes_ago))
+
+
+def recent_utc_str(minutes_ago: int = 30) -> str:
+    return recent_local_moment(minutes_ago).astimezone(
+        timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def local_date_str(days_ago: int = 0) -> str:
     return (datetime.now().astimezone() - timedelta(days=days_ago)).date().isoformat()
 
@@ -87,7 +99,7 @@ class TimezoneTest(ServiceTest):
         # Vào lúc 05:30 giờ địa phương = 22:30 UTC hôm trước.
         self.conn.execute(
             "INSERT INTO checkins(member_id, subscription_id, source, result, checkin_at) VALUES (?, ?, 'face', 'accepted', ?)",
-            (member["id"], sub["id"], utc_str_for_local(5, 30)),
+            (member["id"], sub["id"], recent_utc_str()),
         )
         self.conn.commit()
         res = services.face_scan(self.conn, {"external_member_id": member["code"], "external_event_id": "tz-out-1"})
@@ -99,7 +111,7 @@ class TimezoneTest(ServiceTest):
         member, _, sub = self.make_member_with_plan()
         self.conn.execute(
             "INSERT INTO checkins(member_id, subscription_id, source, result, checkin_at) VALUES (?, ?, 'face', 'accepted', ?)",
-            (member["id"], sub["id"], utc_str_for_local(5, 30)),
+            (member["id"], sub["id"], recent_utc_str()),
         )
         self.conn.commit()
         self.assertEqual(services.dashboard(self.conn)["checkins_today"], 1)
@@ -108,7 +120,7 @@ class TimezoneTest(ServiceTest):
         member, _, _ = self.make_member_with_plan()
         invoice = services.list_invoices(self.conn, member["id"])[0]
         services.record_payment(self.conn, {"invoice_id": invoice["id"], "amount_vnd": 100000, "method": "cash"})
-        self.conn.execute("UPDATE payments SET paid_at = ? WHERE invoice_id = ?", (utc_str_for_local(5, 30), invoice["id"]))
+        self.conn.execute("UPDATE payments SET paid_at = ? WHERE invoice_id = ?", (recent_utc_str(), invoice["id"]))
         self.conn.commit()
         self.assertEqual(services.dashboard(self.conn)["revenue_today_vnd"], 100000)
 
@@ -116,19 +128,24 @@ class TimezoneTest(ServiceTest):
         member, _, sub = self.make_member_with_plan()
         self.conn.execute(
             "INSERT INTO checkins(member_id, subscription_id, source, result, checkin_at) VALUES (?, ?, 'face', 'accepted', ?)",
-            (member["id"], sub["id"], utc_str_for_local(5, 30)),
+            (member["id"], sub["id"], recent_utc_str()),
         )
         self.conn.commit()
         report = services.report_summary(self.conn, local_date_str(), local_date_str())
         hours = {row["hour"]: row["total"] for row in report["peak_hours"]}
-        self.assertEqual(hours.get(5), 1, "Giờ cao điểm phải là 5 giờ địa phương, không phải 22 giờ UTC")
+        self.assertEqual(hours.get(recent_local_moment().hour), 1,
+                         "Giờ cao điểm phải là giờ địa phương")
 
     def test_workout_days_same_local_day(self):
         member, _, sub = self.make_member_with_plan()
-        for hour in (5, 10):
+        for minutes_ago in (50, 20):
+            moment = recent_local_moment(minutes_ago)
             self.conn.execute(
                 "INSERT INTO checkins(member_id, subscription_id, source, result, checkin_at, checkout_at) VALUES (?, ?, 'face', 'accepted', ?, ?)",
-                (member["id"], sub["id"], utc_str_for_local(hour), utc_str_for_local(hour, 30)),
+                (member["id"], sub["id"],
+                 moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                 (moment + timedelta(minutes=10)).astimezone(
+                     timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
             )
         self.conn.commit()
         enriched = services.get_member(self.conn, member["id"])
@@ -521,8 +538,12 @@ class MiscTest(ServiceTest):
                 services.authenticate(self.conn, "admin", "sai-mat-khau")
         with self.assertRaises(services.GymError):
             services.authenticate(self.conn, "admin", "admin123")
-        # Giả lập 5 phút đã trôi qua.
+        # Giả lập 5 phút đã trôi qua (cả bộ nhớ lẫn sổ dùng chung trong
+        # DB từ vòng 78).
         services._login_failures["admin"] = [time.time() - 301]
+        services._store_db_login_failures(
+            self.conn, "admin", [time.time() - 301], True)
+        self.conn.commit()
         user = services.authenticate(self.conn, "admin", "admin123")
         self.assertEqual(user["username"], "admin")
 

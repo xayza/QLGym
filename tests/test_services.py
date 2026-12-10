@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 from app import services
@@ -457,9 +458,11 @@ class ServiceTest(unittest.TestCase):
         services.create_subscription(self.conn, {"member_id": other["id"], "plan_id": plan["id"], "promotion_id": None})
         gone = services.check_in(self.conn, {"member_id": other["id"]})
         services.check_out(self.conn, gone["id"])
-        result = services.close_all_open_checkins(self.conn, "2026-12-07 22:00:00")
+        checkout_at = (services._now_local() + timedelta(minutes=1)).strftime(
+            "%Y-%m-%d %H:%M:%S")
+        result = services.close_all_open_checkins(self.conn, checkout_at)
         self.assertEqual(result["closed"], 1)
-        self.assertEqual(services.get_checkin(self.conn, visit["id"])["checkout_at"], "2026-12-07 22:00:00")
+        self.assertEqual(services.get_checkin(self.conn, visit["id"])["checkout_at"], checkout_at)
         self.assertEqual(services.close_all_open_checkins(self.conn)["closed"], 0)
 
 

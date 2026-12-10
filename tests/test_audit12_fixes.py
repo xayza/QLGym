@@ -83,11 +83,15 @@ class MidnightCheckoutTest(_Base):
         first = services.face_scan(self.conn, {"external_member_id": "FACE-0900001203"})
         self.assertEqual(first["action"], "checkin")
         checkin_id = first["checkin"]["id"]
-        self._backdate_checkin(checkin_id, 8 * 60)
+        # Lượt vào 23:58 hai ngày trước (quá ân hạn ở mọi giờ chạy test):
+        # vá today() sang ngày mai không còn đủ vì face_scan tính giờ sự
+        # kiện theo giờ thật từ vòng 34.
+        two_days_ago = services.today() - timedelta(days=2)
+        utc = services._to_utc_text(f"{two_days_ago.isoformat()} 23:58:00")
+        self.conn.execute("UPDATE checkins SET checkin_at = ? WHERE id = ?", (utc, checkin_id))
+        self.conn.commit()
         checkin_at = self.conn.execute("SELECT checkin_at FROM checkins WHERE id = ?", (checkin_id,)).fetchone()["checkin_at"]
-        tomorrow = services.today() + timedelta(days=1)
-        with patch("app.services.today", return_value=tomorrow):
-            second = services.face_scan(self.conn, {"external_member_id": "FACE-0900001203"})
+        second = services.face_scan(self.conn, {"external_member_id": "FACE-0900001203"})
         self.assertEqual(second["action"], "checkin")
         old = self.conn.execute("SELECT checkout_at FROM checkins WHERE id = ?", (checkin_id,)).fetchone()
         local_day = services._local_date_of(str(checkin_at))

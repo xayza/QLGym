@@ -82,12 +82,37 @@ class ServiceTest(unittest.TestCase):
         return services.create_subscription(self.conn, payload)
 
     def _checkin_out(self, member_id, day, hour_in=9, hour_out=10):
+        # Hôm nay thì dùng giờ quá khứ tương đối: ghi cứng 9h/10h chạy
+        # test lúc sáng sớm thành giờ tương lai bị chặn (vòng 34).
+        from datetime import datetime
+
+        moment_in = datetime.combine(day, datetime.min.time()).replace(hour=hour_in)
+        moment_out = datetime.combine(day, datetime.min.time()).replace(hour=hour_out)
+        if day == date.today() and moment_out > datetime.now():
+            # Hai lượt cùng hôm nay (9h và 14h) chạy lúc 9-10h sáng
+            # từng cùng bị kéo về now-30 phút -> trùng lượt. Chia
+            # khoảng từ nửa đêm tới hiện tại thành các lượt nối tiếp
+            # phân biệt theo số lượt đã ghi hôm nay.
+            now = datetime.now()
+            midnight = datetime.combine(day, datetime.min.time())
+            window = max(int((now - midnight).total_seconds()), 120)
+            duration = max(60, min(1800, window // 4))
+            seq = self.conn.execute(
+                "SELECT COUNT(*) FROM checkins WHERE member_id = ?"
+                " AND date(checkin_at, 'localtime') = ?",
+                (member_id, day.isoformat()),
+            ).fetchone()[0]
+            moment_in = midnight + timedelta(seconds=60 + seq * duration)
+            moment_out = min(moment_in + timedelta(seconds=duration), now)
+            moment_in = min(moment_in, moment_out - timedelta(seconds=60))
         checkin = services.check_in(
             self.conn,
             {"member_id": member_id, "source": "manual",
-             "occurred_at": f"{day.isoformat()} {hour_in:02d}:00:00"},
+             "occurred_at": moment_in.strftime("%Y-%m-%d %H:%M:%S")},
         )
-        services.check_out(self.conn, checkin["id"], f"{day.isoformat()} {hour_out:02d}:00:00")
+        services.check_out(
+            self.conn, checkin["id"], moment_out.strftime("%Y-%m-%d %H:%M:%S")
+        )
         return checkin
 
     # --- Gói giới hạn buổi ---

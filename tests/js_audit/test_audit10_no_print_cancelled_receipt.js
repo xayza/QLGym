@@ -3,7 +3,7 @@
 // hoàn lại ghi ở chỗ khác).
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
-const start = src.indexOf('printReceipt(${i.id})');
+const start = src.indexOf('printReceipt(${legacyId(i.id)})');
 if (start < 0) throw new Error('không tìm thấy nút In biên nhận trong bảng hóa đơn');
 const window_ = src.slice(Math.max(0, start - 400), start + 120);
 if (!/cancelled/.test(window_)) {

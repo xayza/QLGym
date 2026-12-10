@@ -185,10 +185,10 @@ class ServiceTest(unittest.TestCase):
 
     def test_checkin_stores_occurred_at_as_utc(self):
         member = self._member()
-        self._subscribe(member["id"], self._plan()["id"])
-        # Ngày ghi cứng 2026-12-07 làm test hỏng từ 2026-12-08 (gói bắt đầu hôm
-        # nay không chứa lượt quét ngày hôm qua); dùng ngày hôm nay cho bền.
-        day = services.today().isoformat()
+        self._subscribe(member["id"], self._plan()["id"], start=d(-10))
+        # Hôm qua 10:00: ghi hôm nay 10:00 chạy test sáng sớm thành tương
+        # lai bị chặn (vòng 34).
+        day = d(-1).isoformat()
         checkin = services.check_in(
             self.conn,
             {"member_id": member["id"], "source": "manual", "occurred_at": f"{day} 10:00:00"},
@@ -212,8 +212,9 @@ class ServiceTest(unittest.TestCase):
 
     def test_dahahi_import_then_face_scan_checkouts(self):
         member = self._member()
-        self._subscribe(member["id"], self._plan()["id"])
-        hour_ago = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 3600))
+        self._subscribe(member["id"], self._plan()["id"],
+                        start=services.today() - timedelta(days=1))
+        hour_ago = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 600))
         summary = services.import_dahahi_records(
             self.conn,
             [{"external_member_id": member["code"], "attenTime": hour_ago, "attenId": "evt-1"}],
@@ -226,9 +227,10 @@ class ServiceTest(unittest.TestCase):
 
     def test_face_scan_second_scan_checks_out(self):
         member = self._member()
-        self._subscribe(member["id"], self._plan()["id"])
-        # Vào từ 1 giờ trước (qua khỏi cửa sổ trùng 30 giây) rồi quét lại phải check-out.
-        hour_ago = (time.localtime(time.time() - 3600))
+        self._subscribe(member["id"], self._plan()["id"],
+                        start=services.today() - timedelta(days=1))
+        # Vào từ 10 phút trước (qua cửa sổ trùng, còn ân hạn nửa đêm) rồi quét lại phải check-out.
+        hour_ago = (time.localtime(time.time() - 600))
         occurred = time.strftime("%Y-%m-%d %H:%M:%S", hour_ago)
         services.check_in(
             self.conn, {"member_id": member["id"], "source": "manual", "occurred_at": occurred}

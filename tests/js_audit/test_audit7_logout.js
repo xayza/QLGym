@@ -14,7 +14,16 @@ function grabFn(name) {
 }
 const apiCalls = [];
 async function api(path, options = {}) { apiCalls.push({ path, method: options.method || 'GET' }); return {}; }
-const state = { token: 'tokencu', user: { username: 'admin' } };
+const state = { token: 'tokencu', user: { username: 'admin' }, pendingFaceMemberId: null, scanToastQueue: [], scanToastShowing: false, scanToastTimer: null };
+let vietqrTimer = null;
+let vietqrSeq = 0; let vietqrRefreshTimer = null;
+let loadAllSeq = 0; let dashboardSeq = 0; let reportSeq = 0;
+let memberDetailSeq = 0; let globalSearchSeq = 0; let bellSeq = 0;
+let detailMember = null;
+let globalSearchResults = []; let globalSearchQuery = ''; let globalSearchResultsQuery = '';
+let cameraStream = null; let cameraGen = 0;
+function closeModal() {}
+function removeStored(key) { try { localStorage.removeItem(key); } catch {} }
 const removed = [];
 global.localStorage = { removeItem: (k) => removed.push(k) };
 const hiddenToggles = [];

@@ -1,6 +1,16 @@
 // B3: "Thu tiền ngay" vượt công nợ (do khuyến mại giảm giá) thì chỉ thu đúng phần còn nợ.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+
+// Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
+for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+  const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
+  if (m) global[n] = eval('(' + m[0] + ')');
+}
+for (const n of ['legacyNumber', 'nonnegativeInt', 'finiteNumber', 'money', 'asObjectList']) {
+  const m = src.match(new RegExp('const ' + n + ' = [^\\n]+'));
+  if (m) global[n] = eval(m[0].replace('const ' + n + ' =', '').replace(/;$/, ''));
+}
 const fnSrc = src.match(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/)[0];
 eval(fnSrc);
 

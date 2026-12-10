@@ -18,7 +18,7 @@ global.memberCell = (name) => name;
 global.esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 let globalSearchResults = [];
 let globalSearchQuery = 'nguyen van khong ton tai';
-eval(grabFn('renderGlobalSearchResults'));
+eval(src.match(/const asObjectList = [^\n]+/)[0] + '\n' + grabFn('renderGlobalSearchResults'));
 renderGlobalSearchResults();
 if (box.hidden) throw new Error('gõ không ra ai mà khung kết quả vẫn ẩn — nhân viên không biết là không có kết quả');
 if (!box.innerHTML.includes('Không tìm thấy')) throw new Error('phải hiện dòng "Không tìm thấy hội viên nào", thực tế: ' + box.innerHTML);

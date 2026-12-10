@@ -256,7 +256,9 @@ class EventIdCollisionTest(Audit26Base):
 
     def test_face_scan_same_occurred_opposite_direction_processed(self):
         member, _ = self.member()
-        occurred = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+        # 1 phút trước (không phải 1 giờ): chạy lúc 00:13 thì 1 giờ trước
+        # là hôm qua, lượt mở bị coi quên check-out quá ân hạn (vòng 34).
+        occurred = (datetime.now() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
         first = services.face_scan(
             self.conn,
             {"external_member_id": member["code"], "occurred_at": occurred,
@@ -264,7 +266,7 @@ class EventIdCollisionTest(Audit26Base):
         )
         self.assertEqual(first["action"], "checkin")
         self.conn.execute(
-            "UPDATE checkins SET checkin_at = datetime('now', '-1 hour') WHERE member_id = ?",
+            "UPDATE checkins SET checkin_at = datetime('now', '-2 minutes') WHERE member_id = ?",
             (member["id"],),
         )
         self.conn.commit()
