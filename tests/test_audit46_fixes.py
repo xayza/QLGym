@@ -77,7 +77,8 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual([r["member_id"] for r in rows], [self.duc["id"]])
 
     def test_checkin_day_filter_garbage_is_an_error(self):
-        for day in ("garbage", "2026-02-30", "09/12/2026"):
+        # 09/12/2026 là ngày Việt hợp lệ từ vòng 145, không còn rác.
+        for day in ("garbage", "2026-02-30"):
             with self.subTest(day=day):
                 with self.assertRaises(services.GymError):
                     services.list_checkins(self.conn, "", day)

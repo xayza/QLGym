@@ -269,7 +269,8 @@ class TrainerProfileValidationTest(unittest.TestCase):
         self.assertEqual(trainer["commission_percent"], 30)
         details = [row[0] for row in self.conn.execute(
             "SELECT detail FROM audit_logs WHERE action = 'create_trainer'")]
-        self.assertEqual(details, ["PT Thật"])
+        # Vòng 222: nhật ký thêm hoa hồng + tài khoản gắn kèm.
+        self.assertEqual(details, ["PT Thật: hoa hồng 30%, tài khoản #1"])
         with self.assertRaises(services.GymError):
             services.delete_trainer(
                 self.conn, 999999, user_id=self.admin_id)
