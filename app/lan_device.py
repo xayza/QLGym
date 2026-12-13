@@ -207,8 +207,15 @@ def device_status(conn: sqlite3.Connection, *, port: int = 8765,
             f"http://{local}:{port}/api/face-events"
             for local in local_ips],
         "app_version": APP_VERSION,
-        "note": ("Chưa test với máy DAH-1017 thật: khung tự dò + nhận "
-                 "sự kiện, cần test máy thật để chốt giao thức."),
+        "protocol": "FaceId/ZKTeco TCP 4370",
+        "zk_devices": saved_zk_devices(conn),
+        "last_ping_at": _get_setting(conn, "zk_last_ping_at"),
+        "last_new_logs": _get_setting(conn, "zk_last_new_logs"),
+        "clock_skew_seconds": _get_setting(
+            conn, "zk_clock_skew_seconds"),
+        "note": ("Máy FaceId TCP 4370: app tự dò mọi subnet hiện tại, "
+                 "chỉ nhập log mới từ mốc đã nhập; chưa test máy thật "
+                 "tại phòng khách."),
     }
     if include_raw:
         result["raw_events"] = recent_raw_events(conn)
@@ -420,6 +427,14 @@ def diagnostics_text(conn: sqlite3.Connection, *,
         f"Dấu hiệu DAHAHI/DAH-1017: {'có' if status['signature'] else 'chưa rõ'}",
         f"Quét gần nhất (UTC): {status['last_scan_at'] or '(chưa quét)'}",
         f"Địa chỉ nhận sự kiện: {status['receive_url']}",
+        f"Giao thức máy quét: {status['protocol']}",
+        "Máy FaceId tìm thấy: " + (
+            ", ".join(f"{d.get('ip')}:4370 ID={d.get('device_id') or '?'}"
+                      for d in status["zk_devices"]) or "(chưa thấy)"),
+        f"Ping gần nhất (UTC): {status['last_ping_at'] or '(chưa)'}",
+        f"Số log mới lần đồng bộ gần nhất: {status['last_new_logs'] or '0'}",
+        f"Lệch giờ máy (giây): {status['clock_skew_seconds'] or '(chưa rõ)'}",
+        "Mốc log: chỉ nhập log mới từ mốc đã nhập theo ID máy; lần đầu chỉ lấy 10 phút gần nhất.",
         "",
         "Lưu ý: chưa test với máy DAH-1017 thật; cần máy thật để chốt",
         "giao thức trước khi giao khách hàng loạt.",
@@ -431,3 +446,136 @@ def diagnostics_text(conn: sqlite3.Connection, *,
         if not status.get("raw_events"):
             lines.append("(chưa có payload nào)")
     return "\n".join(lines) + "\n"
+
+
+# ---------- FaceId/ZKTeco TCP 4370 ----------
+def all_subnet_prefixes() -> list[str]:
+    """Mọi subnet /24 private của máy tính (đổi mạng/phòng vẫn tự tìm)."""
+    prefixes = []
+    for ip in local_lan_ips():
+        prefix = ".".join(ip.split(".")[:3])
+        if prefix not in prefixes and is_private_ip(f"{prefix}.1"):
+            prefixes.append(prefix)
+    return prefixes
+
+
+def discover_zk(prefixes=None, *, prober=None, max_workers: int = 64,
+                deadline_seconds: float = 30.0) -> list[dict]:
+    from . import zkteco
+    probe = prober or zkteco.probe_zk
+    hosts = []
+    for prefix in (prefixes or all_subnet_prefixes()):
+        if re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", str(prefix)) \
+                and is_private_ip(f"{prefix}.1"):
+            hosts.extend(f"{prefix}.{last}" for last in range(1, 255))
+    found = []
+    with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, min(int(max_workers), 128))) as pool:
+        futures = {pool.submit(probe, host): host for host in hosts}
+        try:
+            for future in concurrent.futures.as_completed(
+                    futures, timeout=max(1.0, deadline_seconds)):
+                try:
+                    item = future.result()
+                except Exception:
+                    continue
+                if item:
+                    found.append(item)
+        except concurrent.futures.TimeoutError:
+            pass
+    found.sort(key=lambda item: item["ip"])
+    return found
+
+
+def saved_zk_devices(conn: sqlite3.Connection) -> list[dict]:
+    try:
+        devices = json.loads(_get_setting(conn, "zk_devices") or "[]")
+    except ValueError:
+        return []
+    return [d for d in devices if isinstance(d, dict)
+            and is_private_ip(d.get("ip", ""))]
+
+
+def scan_zk_and_save(conn: sqlite3.Connection, *, prober=None,
+                     prefixes=None) -> list[dict]:
+    devices = discover_zk(prefixes, prober=prober)
+    if devices:
+        _set_setting(conn, "zk_devices", json.dumps(devices))
+        _set_setting(conn, "lan_device_ip", devices[0]["ip"])
+        _set_setting(conn, "lan_device_ports", "4370")
+        _set_setting(conn, "lan_device_signature", "1")
+        _set_setting(conn, "lan_scan_status", "found")
+        _set_setting(conn, "lan_last_scan_at", _now_text())
+        _set_setting(conn, "zk_last_ping_at", _now_text())
+        conn.commit()
+    return devices
+
+
+def sync_zk(conn: sqlite3.Connection, import_callback=None, *,
+            device_factory=None, now=None) -> dict:
+    """Kết nối mọi máy FaceId đã dò, lấy log mới từ mốc breakpoint
+    theo ID máy; lần đầu chỉ lấy cửa sổ 10 phút gần nhất, không đổ
+    lịch sử cũ vào điểm danh hôm nay."""
+    from . import zkteco
+    from datetime import datetime as _dt, timedelta as _td
+    factory = device_factory or (
+        lambda ip: zkteco.ZKDevice(ip, timeout=5.0))
+    now_local = now or _dt.now()
+    total_new = 0
+    results = []
+    for saved in saved_zk_devices(conn):
+        ip = saved["ip"]
+        device = factory(ip)
+        try:
+            if not device.connect():
+                results.append({"ip": ip, "connected": False})
+                continue
+            device_id = device.device_id() or saved.get("device_id") \
+                or ip
+            device.register_events()
+            device_moment = device.device_time()
+            skew = (round((device_moment - now_local).total_seconds())
+                    if device_moment else None)
+            records = device.attendance()
+        except Exception as exc:
+            results.append({"ip": ip, "connected": False,
+                            "error": str(exc)[:160]})
+            continue
+        finally:
+            device.close()
+        key = f"zk_breakpoint_{re.sub(r'[^A-Za-z0-9_.-]', '_', device_id)}"
+        breakpoint_text = _get_setting(conn, key)
+        try:
+            breakpoint = _dt.fromisoformat(breakpoint_text)
+        except ValueError:
+            breakpoint = now_local - _td(minutes=10)
+        fresh = [r for r in records if r["timestamp"] > breakpoint]
+        fresh.sort(key=lambda r: r["timestamp"])
+        payloads = [{
+            "personcode": r["user_id"],
+            "attenTime": r["timestamp"].strftime("%Y-%m-%d %H:%M:%S"),
+            "attenId": (f"zk:{device_id}:{r['user_id']}:"
+                        f"{r['timestamp'].isoformat()}:{r['punch']}"),
+            "direction": r["punch"],
+        } for r in fresh]
+        imported = None
+        if payloads and import_callback is not None:
+            imported = import_callback(payloads, device_id)
+        if fresh:
+            _set_setting(conn, key, fresh[-1]["timestamp"].isoformat())
+        _set_setting(conn, "zk_last_ping_at", _now_text())
+        _set_setting(conn, "zk_last_new_logs", str(len(fresh)))
+        if skew is not None:
+            _set_setting(conn, "zk_clock_skew_seconds", str(skew))
+        log_raw_event(conn, ip, {
+            "protocol": "FaceId/ZKTeco TCP 4370",
+            "device_id": device_id, "new_logs": len(fresh),
+            "clock_skew_seconds": skew,
+            "records": payloads[:5]})
+        conn.commit()
+        total_new += len(fresh)
+        results.append({"ip": ip, "device_id": device_id,
+                        "connected": True, "new_logs": len(fresh),
+                        "clock_skew_seconds": skew,
+                        "imported": imported})
+    return {"devices": results, "new_logs": total_new}

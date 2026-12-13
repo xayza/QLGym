@@ -257,6 +257,7 @@ class JourneyTest(unittest.TestCase):
             conn.close()
 
 
+@unittest.skipUnless((Path(__file__).resolve().parent.parent / 'seed_test_members.py').exists(), 'seed mẫu đã gỡ khỏi bản giao khách 2026-12-13')
 class SeedAndSpeedTest(unittest.TestCase):
     def test_seed_on_empty_db_and_rerun_no_duplicates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

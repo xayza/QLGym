@@ -37,6 +37,9 @@ def app_data_dir() -> Path:
 
 
 def default_db_path() -> Path:
+    if not getattr(sys, "frozen", False) and not os.environ.get(
+            "QLGYM_DATA_DIR", "").strip():
+        return DEFAULT_DB_PATH
     target = app_data_dir() / "qlgym.db"
     if getattr(sys, "frozen", False) and not target.exists():
         # Tự chuyển DB cũ data/qlgym.db cạnh file exe/thư mục cài sang

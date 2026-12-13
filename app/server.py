@@ -116,6 +116,7 @@ _KNOWN_API_RESOURCES = {
     "day-tickets",
     "settings", "data", "device-info", "dahahi", "shutdown",
     "notifications", "login", "logout", "webhooks", "lan-device",
+    "setup", "update", "lan-device",
     "setup", "update",
 }
 
@@ -1579,8 +1580,18 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 _audit_access_denied(user, path, conn)
                 raise PermissionError("PT không có quyền tìm máy quét")
             try:
-                return lan_device.scan_and_save(
-                    conn, str(payload.get("ip", "") or ""))
+                manual_ip = str(payload.get("ip", "") or "").strip()
+                if not manual_ip:
+                    devices = lan_device.scan_zk_and_save(conn)
+                    if devices:
+                        lan_device.sync_zk(
+                            conn,
+                            lambda records, device_id:
+                            services.import_dahahi_records(
+                                conn, records, device_id))
+                        return lan_device.device_status(
+                            conn, include_raw=user.get("role") == "admin")
+                return lan_device.scan_and_save(conn, manual_ip)
             except ValueError as exc:
                 raise services.GymError(str(exc)) from exc
         if path == "/api/lan-device/poll" and method == "POST":
@@ -1762,14 +1773,17 @@ def lan_device_loop() -> None:
             if not _CLOSING.is_set():
                 with db_session() as conn:
                     if not services._shop_closed(conn):
-                        lan_device.scan_and_save(conn)
-                        settings = services.get_dahahi_settings(conn)
-                        lan_device.poll_device(
-                            conn,
-                            lambda records: services.import_dahahi_records(
-                                conn, records,
-                                settings.get("device_code")
-                                or "lan-device"))
+                        # Tự quét lại subnet hiện tại mỗi vòng: đổi
+                        # mạng/phòng/máy đổi IP vẫn tự tìm lại.
+                        devices = lan_device.scan_zk_and_save(conn)
+                        if devices:
+                            lan_device.sync_zk(
+                                conn,
+                                lambda records, device_id:
+                                services.import_dahahi_records(
+                                    conn, records, device_id))
+                        else:
+                            lan_device.scan_and_save(conn)
         except Exception:
             pass
         time.sleep(120)
@@ -1808,7 +1822,8 @@ def run(host: str = "127.0.0.1", port: int = 8765) -> None:
         fresh_db = not db_path.exists() and (
             os.environ.get("QLGYM_FIRST_RUN", "") == "1"
             or getattr(sys, "frozen", False)
-            or not os.environ.get("QLGYM_DB", "").strip()) and             os.environ.get("QLGYM_ALLOW_DEFAULT_ADMIN", "") != "1"
+            or not os.environ.get("QLGYM_DB", "").strip()) and \
+            os.environ.get("QLGYM_ALLOW_DEFAULT_ADMIN", "") != "1"
         conn = init_db(create_default_admin=False if fresh_db else None)
         if fresh_db:
             # DB mới giao khách: không admin/admin123 mặc định, lần

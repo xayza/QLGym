@@ -57,9 +57,11 @@ không nút quét giả lập. Test máy quét đúng 4 bước:
 3. Quét thử một khuôn mặt.
 4. Không được thì bấm **Xuất chẩn đoán kết nối** và gửi file cho kỹ thuật.
 
-Chưa test với máy DAH-1017 thật (máy ở chỗ khách): khung tự dò LAN +
-nhận sự kiện + chẩn đoán làm trước, cần 1 máy thật mua/mượn hoặc SDK
-hãng để chốt giao thức trước khi giao khách hàng loạt.
+Máy quét FaceId kết nối TCP/IP trực tiếp cổng 4370 (chuẩn ZKTeco):
+app tự dò mọi subnet hiện tại, tự kết nối lấy log mới từ mốc đã nhập
+(không đổ lịch sử cũ), đổi mạng/IP vẫn tự tìm lại. Chưa test máy
+thật tại phòng khách; khách test theo 4 bước trên, lỗi thì gửi file
+chẩn đoán.
 
 ## Kiểm thử
 

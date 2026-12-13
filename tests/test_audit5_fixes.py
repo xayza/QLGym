@@ -43,6 +43,7 @@ class ServiceTest(unittest.TestCase):
         ).fetchall()
 
 
+@unittest.skipUnless((Path(__file__).resolve().parent.parent / 'seed_test_members.py').exists(), 'seed mẫu đã gỡ khỏi bản giao khách 2026-12-13')
 class SeedIdempotencyTest(unittest.TestCase):
     """Chạy seed 2 lần liên tiếp không được trùng khuyến mại/sản phẩm."""
 
