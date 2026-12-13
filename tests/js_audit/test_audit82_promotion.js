@@ -23,11 +23,12 @@ const state = {
   ],
 };
 eval([
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/const nonnegativeInt = [^\n]+/),
   grab(/const finiteNumber = [^\n]+/),
   grab(/function legacyId\(value\) \{[^\n]+\}/),
+  grab(/function promotionEnumKey[^\n]+/),
   grab(/function promotionBenefitType[^\n]+/),
   grab(/function promotionAppliesTo[^\n]+/),
   grab(/function promotionStatusValue[^\n]+/),

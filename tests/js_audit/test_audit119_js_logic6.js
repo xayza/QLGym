@@ -12,6 +12,11 @@ function check(name, fn) {
 function grab(re) { const m = src.match(re); if (!m) throw new Error('không tìm thấy: ' + re); return m[0]; }
 const HELPERS = [
   /function cleanLegacyText\(value\) \{[\s\S]*?\n\}/,
+  /function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/,
+  /function faceCodeText\(value\) \{[\s\S]*?\n\}/,
+  /function faceCodeKey\(value\) \{[\s\S]*?\n\}/,
+  /function moneyDigits\(value\) \{[\s\S]*?\n\}/,
+  /function vietqrAccountText\(value\) \{[\s\S]*?\n\}/,
   /function cleanLegacyNote\(value\) \{[\s\S]*?\n\}/,
   /function canonicalRole\(value\) \{[\s\S]*?\n\}/,
   /function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/,
@@ -19,6 +24,7 @@ const HELPERS = [
   /const money = [^\n]+/,
   /const nonnegativeInt = [^\n]+/,
   /function invoiceStatus\(value\) \{[^\n]+\}/,
+  /function invoiceCodeText\(value, invoiceId\) \{[\s\S]*?\n\}/,
   /function invoiceDebt\(invoice\) \{[\s\S]*?\n\}/,
   /function paymentMethod\(value\) \{[\s\S]*?\n\}/,
   /const signedInt = [^\n]+/,
@@ -148,7 +154,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '
       grab(/function memberRemaining\(member\) \{[\s\S]*?\n\}/),
       grab(/function updateMemberFilterCounts\(\) \{[\s\S]*?\n\}/),
       grab(/function renderMembers\(\) \{[\s\S]*?\n\}/),
-      grab(/function memberOptions\(selected = ''\) \{[^\n]+/),
+      grab(/function memberOptions\(selected = ''[^)]*\) \{[^\n]+/),
       grab(/function quickCheckinMember\(memberId\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     renderMembers();

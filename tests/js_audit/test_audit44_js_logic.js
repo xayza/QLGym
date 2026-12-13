@@ -11,7 +11,7 @@ function canonicalRole(value) {
   return ['admin', 'staff', 'trainer'].includes(role) ? role : '';
 }
 // Helper vòng 115 cho hàm trích từ app.js.
-eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId', 'invoiceStatus', 'invoiceDebt', 'paymentMethod'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId', 'invoiceStatus', 'invoiceDebt', 'paymentMethod'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
 try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 
@@ -44,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     async function loadReport() { return true; }
     let loadAllSeq = 0;
     eval([
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function canonicalRole\(value\) \{[\s\S]*?\n\}/),
       grab(/async function loadAll\(scanOnly = false\) \{[\s\S]*?\n\}/),
     ].join('\n'));
@@ -200,14 +200,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     async function loadAll() {}
     const toasts = [];
     function toast(msg, err) { toasts.push([msg, err]); }
-    const state = { token: 't' };
+    const state = { token: 't', members: [{ id: 1 }], plans: [{ id: 1 }], promotions: [{ id: 1 }], products: [{ id: 1 }], report: { expenses: [{ id: 1 }] } };
     global.fetch = async () => { throw new Error('mạng chập'); };
     function localDateText() { return '2026-01-01'; }
     eval([
       grab(/async function reloadAfterAction\(successMessage = ''\) \{[\s\S]*?\n\}/),
       grab(/async function deleteMember\(id\) \{[^\n]+/),
       grab(/async function deletePlan\(id\) \{[^\n]+/),
-      grab(/function cleanLegacyText[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/const legacyNumber = [^\n]+/),
       grab(/const nonnegativeInt = [^\n]+/),
       grab(/function legacyId\(value\) \{[^\n]+\}/),
@@ -285,7 +285,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     eval([
       grab(/function esc\(value\) \{[\s\S]*?\n\}/),
       grab(/const asObjectList = [^\n]+/),
-      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function renderBell\(\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/function renderBell\(\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     renderBell();
     if (els['#bellPanel'].innerHTML.includes('evil')) throw new Error('onclick chuông chứa payload: ' + els['#bellPanel'].innerHTML);

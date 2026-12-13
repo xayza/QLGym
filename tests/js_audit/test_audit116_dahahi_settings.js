@@ -78,7 +78,7 @@ global.FormData = class {
 };
 
 eval([
-  grab("cleanLegacyText"), grab("legacyBool"), grab("esc"),
+  grab("cleanLegacyText"), grab("cleanLegacyKey"), grab("memberStatusValue"), grab("legacyBool"), grab("esc"),
   grabConst("legacyNumber"), grabConst("nonnegativeInt"),
   grab("legacyId"), grab("legacyDateTimeText"),
   grab("renderKiosk"), grab("saveDahahi"),

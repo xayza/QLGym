@@ -29,9 +29,10 @@ function esc(s) { return String(s ?? ''); }
 function money(v) { return `${v}đ`; }
 eval([
   grab(/function promotionBenefit\(promotion\) \{[\s\S]*?\n\}/),
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/function legacyId\(value\) \{[^\n]+\}/),
+  grab(/function promotionEnumKey[^\n]+/),
   grab(/function promotionBenefitType[^\n]+/),
   grab(/function promotionAppliesTo[^\n]+/),
   grab(/function promotionStatusValue[^\n]+/),

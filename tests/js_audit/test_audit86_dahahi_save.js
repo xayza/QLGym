@@ -6,7 +6,7 @@ const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static
 function grab(re) { const m = src.match(re); if (!m) throw new Error('không tìm thấy: ' + re); return m[0]; }
 const pieces = [
   'let dahahiSaving = false;',
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = .*;/),
   grab(/const nonnegativeInt = .*;/),
   grab(/async function saveDahahi\(event\) \{[\s\S]*?\n\}/),

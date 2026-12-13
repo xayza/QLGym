@@ -6,6 +6,11 @@ const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static
 function grab(re) { const m = src.match(re); if (!m) throw new Error('không tìm thấy: ' + re); return m[0]; }
 const pieces = [
   'let vietqrSaving = false;',
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/const legacyNumber = [^\n]+/),
+  grab(/const nonnegativeInt = [^\n]+/),
+  grab(/function vietqrAccountText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grab(/async function saveVietqr\(\) \{[\s\S]*?\n\}/),
   grab(/function fillVietqrForm\(\) \{[\s\S]*?\n\}/),
 ].join('\n');
@@ -18,7 +23,7 @@ const els = {
   '#vietqrConfigBadge': { textContent: '', className: '' },
 };
 global.$ = (sel) => els[sel] || null;
-const state = { token: 'tok', vietqr: null, vietqrSettings: null };
+const state = { token: 'tok', vietqr: null, vietqrSettings: { bank: 'MB', account: '123456789', version: 1 } };
 let apiCalls = 0;
 let release;
 async function api() {

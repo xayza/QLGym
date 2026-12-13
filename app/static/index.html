@@ -99,6 +99,13 @@
           </span>
           <small>Ra vào</small>
         </button>
+        <button data-page="daytickets" class="nav" data-role-hide="trainer">
+          <span class="nav-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M13 5v2M13 11v2M13 17v2"/></svg>
+            <span>Vé ngày</span>
+          </span>
+          <small>Khách lẻ</small>
+        </button>
         <button data-page="pos" class="nav" data-role-hide="trainer">
           <span class="nav-main">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
@@ -427,6 +434,29 @@
             </div>
           </details>
         </div>
+      </section>
+
+      <section id="dayticketsPage" class="page hidden">
+        <div class="toolbar">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="dayTicketSearch" placeholder="Tìm khách vé ngày theo tên, SĐT..." oninput="renderDayTickets()" />
+          </div>
+          <button class="primary" type="button" onclick="sellDayTicket()">+ Bán vé ngày</button>
+        </div>
+        <div class="toolbar">
+          <p class="toolbar-note">Vé hiệu lực đúng ngày bán, ra vào nhiều lần trong ngày, không quét mặt. Chỉ xin tên + SĐT để chăm sóc mời đăng ký gói dài.</p>
+          <label>Giá vé ngày (đ) <input id="dayTicketPrice" type="text" inputmode="numeric" /></label>
+          <button class="secondary" type="button" onclick="saveDayTicketPrice()">Lưu giá vé</button>
+        </div>
+        <article class="card table-card" style="margin-bottom:16px">
+          <div class="card-head"><h3>Vé ngày hôm nay</h3></div>
+          <table id="dayTicketsTodayTable"></table>
+        </article>
+        <article class="card table-card">
+          <div class="card-head"><h3>Khách vé ngày chưa đăng ký gói</h3></div>
+          <table id="dayTicketLeadsTable"></table>
+        </article>
       </section>
 
       <section id="ptPage" class="page hidden">

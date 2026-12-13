@@ -14,10 +14,11 @@ const state = { plans: [], promotions: [], members: [], subscriptions: [] };
 const money = (v) => `${Number(v || 0)}đ`;
 const nonnegativeInt = (v) => Math.max(Math.trunc(Number(v) || 0), 0);
 eval([
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function legacyBool[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/function legacyId\(value\) \{[^\n]+\}/),
+  grab(/function promotionEnumKey[^\n]+/),
   grab(/function promotionBenefitType[^\n]+/),
   grab(/function promotionAppliesTo[^\n]+/),
   grab(/function promotionStatusValue[^\n]+/),

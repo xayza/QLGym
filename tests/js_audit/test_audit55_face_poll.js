@@ -4,7 +4,7 @@
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 // Helper vòng 115 cho hàm trích từ app.js.
-eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
 try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 
@@ -65,6 +65,7 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
     function $(sel) { return sel === '#unknownMember-7' ? { value: '3' } : null; }
     eval([
       grab(/async function reloadAfterAction\(successMessage = ''\) \{[\s\S]*?\n\}/),
+      grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/async function assignFaceCode\(eventId\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     await assignFaceCode(7);

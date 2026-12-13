@@ -7,7 +7,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -54,7 +54,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let loadAllSeq = 0;
     let reportSeq = 0;
     eval([
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function canonicalRole\(value\) \{[\s\S]*?\n\}/),
       grab(/async function loadReport\(from = '', to = ''\) \{[\s\S]*?\n\}/),
       grab(/async function loadAll\(scanOnly = false\) \{[\s\S]*?\n\}/),
@@ -104,7 +104,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     function localDateText() { return '2026-01-01'; }
     function promotionBenefit() { return ''; }
     let dashboardSeq = 0;
-    eval([grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const asObjectList = [^\n]+/), grab(/async function renderDashboard\(\) \{[\s\S]*?\n\}/)].join('\n'));
+    eval([grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const asObjectList = [^\n]+/), grab(/async function renderDashboard\(\) \{[\s\S]*?\n\}/)].join('\n'));
     await renderDashboard();
     if (!els['#insideNowList'].innerHTML.includes('Trong Phong')) {
       throw new Error('danh sách trong phòng trống dù server đếm 1: ' + els['#insideNowList'].innerHTML.slice(0, 200));

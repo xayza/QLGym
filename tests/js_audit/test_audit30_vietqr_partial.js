@@ -8,12 +8,16 @@ const pieces = [
   'let vietqrTimer = null;',
   'let vietqrSeq = 0; let vietqrRefreshTimer = null;',
   grab(/function esc\(value\) \{[\s\S]*?\n\}/),
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/const nonnegativeInt = [^\n]+/),
+  grab(/function legacyId\(value\) \{[^\n]+\}/),
+  grab(/function invoiceStatus\(value\) \{[\s\S]*?\n\}/),
+  grab(/function invoiceDebt\(invoice\) \{[\s\S]*?\n\}/),
   grab(/async function toggleVietqr\(select\) \{[\s\S]*?\n\}/),
 ].join('\n');
+const state = { invoices: [] };
 
 const boxEl = { innerHTML: '', dataset: {} };
 const statusEl = { textContent: '' };
@@ -52,7 +56,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   statusQueue = [{ paid: false, cancelled: true }];
   await toggleVietqr(select);
   await sleep(120);
-  if (!statusEl.textContent.includes('hủy')) throw new Error('hóa đơn hủy không báo rõ: ' + statusEl.textContent);
+  // Vòng 194: hóa đơn hủy thì khung QR bị dỡ hẳn (không còn ảnh cho
+  // khách quét), thông báo hủy hiện trong chính khung QR thay vì ô
+  // trạng thái cũ đã bị dỡ cùng khung.
+  if (!boxEl.innerHTML.includes('hủy')) throw new Error('hóa đơn hủy không báo rõ: ' + boxEl.innerHTML);
+  if (boxEl.innerHTML.includes('<img')) throw new Error('hóa đơn hủy mà khung QR vẫn còn ảnh cho khách quét');
   console.log('audit30 OK: QR một phần giữ khung + hiện còn nợ, trả đủ mới đóng, hủy báo rõ');
   process.exit(0);
 })().catch((e) => { console.error('audit30 FAIL:', e.message); process.exit(1); });

@@ -36,7 +36,7 @@ function memberCellButton(name) { return name; }
 function badge(s) { return `[${s}]`; }
 function localDateText(d) { return iso(d); }
 eval([
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function legacyId\(value\) \{[^\n]+\}/),
   grab(/function legacyDateText[\s\S]*?\n\}/),
   grab(/function subscriptionStatus[\s\S]*?\n\}/),

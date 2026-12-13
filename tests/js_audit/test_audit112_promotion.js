@@ -60,7 +60,7 @@ check('khuyến mại biến thể đời cũ', () => {
   const document = { querySelector: () => null };
 
   eval([
-    grab(/function cleanLegacyText[\s\S]*?\n\}/),
+    grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
     grab(/function legacyBool[\s\S]*?\n\}/),
     grab(/function planIsActive[\s\S]*?\n\}/),
     grab(/const legacyNumber = [^\n]+/),
@@ -72,6 +72,7 @@ check('khuyến mại biến thể đời cũ', () => {
     grabOptional(/function subscriptionStatus[\s\S]*?\n\}/),
     grabOptional(/function planDisplayName[\s\S]*?\n\}/),
     grab(/function esc\(value\) \{[\s\S]*?\n\}/),
+    grabOptional(/function promotionEnumKey[^\n]+/),
     grabOptional(/function promotionBenefitType[\s\S]*?\n\}/),
     grabOptional(/function promotionAppliesTo[\s\S]*?\n\}/),
     grabOptional(/function promotionStatusValue[\s\S]*?\n\}/),

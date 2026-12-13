@@ -23,7 +23,7 @@ const document = { querySelector: () => null };
 const $ = () => ({ disabled: false, textContent: '' });
 
 eval([
-  grabOpt(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grabOpt(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grabOpt(/const legacyNumber = .*;/),
   grabOpt(/const nonnegativeInt = .*;/),
   grabOpt(/const finiteNumber = .*;/),

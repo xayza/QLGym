@@ -3,7 +3,7 @@
 // giờ thật.
 const fs = require('fs');
 const src = fs.readFileSync('app/static/app.js', 'utf8');
-eval(['cleanLegacyText', 'legacyDateText', 'legacyDateTimeText'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'legacyDateText', 'legacyDateTimeText'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 
 let failed = 0;
 function check(name, got, want) {

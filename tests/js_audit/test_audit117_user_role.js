@@ -35,7 +35,7 @@ const closeBtn = { classList: { hidden: false, toggle(cls, on) { if (cls === 'hi
 const document = { querySelector: (sel) => (sel === '#closeShopBtn' ? closeBtn : null) };
 
 eval([
-  grabOpt(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grabOpt(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grabOpt(/function canonicalRole\(value\) \{[\s\S]*?\n\}/),
   grabOpt(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grabOpt(/function userIsActive\(value\) \{[\s\S]*?\n\}/),

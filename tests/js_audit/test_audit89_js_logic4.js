@@ -6,7 +6,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceCodeText', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -20,7 +20,7 @@ function canonicalRole(value) {
   return ['admin', 'staff', 'trainer'].includes(role) ? role : '';
 }
 // Helper vòng 115 cho hàm trích từ app.js.
-eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
 try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 const failures = [];
@@ -63,8 +63,9 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
       };
     }
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/),
       grab(/function legacyId\(value\) \{[^\n]+\}/), grab(/function invoiceStatus\(value\) \{[^\n]+\}/), grab(/function legacyDateText[\s\S]*?\n\}/), grab(/function subscriptionStatus[\s\S]*?\n\}/), grab(/function planDisplayName[\s\S]*?\n\}/),
+      grab(/function promotionEnumKey[^\n]+/),
       grab(/function promotionBenefitType[^\n]+/),
       grab(/function promotionAppliesTo[^\n]+/),
       grab(/function promotionStatusValue[^\n]+/),
@@ -92,16 +93,17 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     function eligiblePromotions() { return state.promotions; }
     function bestPromotionId() { return ''; }
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/), grab(/const finiteNumber = [^\n]+/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/), grab(/const finiteNumber = [^\n]+/),
       grab(/function legacyId\(value\) \{[^\n]+\}/), grab(/function invoiceStatus\(value\) \{[^\n]+\}/), grab(/function legacyDateText[\s\S]*?\n\}/), grab(/function subscriptionStatus[\s\S]*?\n\}/), grab(/function planDisplayName[\s\S]*?\n\}/),
+      grab(/function promotionEnumKey[^\n]+/),
       grab(/function promotionBenefitType[^\n]+/),
       grab(/function promotionAppliesTo[^\n]+/),
       grab(/function promotionStatusValue[^\n]+/),
       grab(/function promotionDisplayName[^\n]+/),
       grab(/function promotionNumber\(value\) \{[\s\S]*?\n\}/),
       grab(/function promotionBenefit\(promotion\) \{[\s\S]*?\n\}/),
-      grab(/function memberOptions\(selected = ''\) \{[^\n]+/),
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function memberOptions\(selected = ''[^)]*\) \{[^\n]+/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
       grab(/function planIsActive\(plan\) \{[\s\S]*?\n\}/),
       grab(/function planOptions\(selected = ''\) \{[^\n]+/),
@@ -139,14 +141,15 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     function updateMemberFilterCounts() {}
     function localDateText() { return '2026-12-09'; }
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/),
       grab(/function legacyId\(value\) \{[^\n]+\}/), grab(/function invoiceStatus\(value\) \{[^\n]+\}/), grab(/function legacyDateText[\s\S]*?\n\}/), grab(/function subscriptionStatus[\s\S]*?\n\}/), grab(/function planDisplayName[\s\S]*?\n\}/),
+      grab(/function promotionEnumKey[^\n]+/),
       grab(/function promotionBenefitType[^\n]+/),
       grab(/function promotionAppliesTo[^\n]+/),
       grab(/function promotionStatusValue[^\n]+/),
       grab(/function promotionDisplayName[^\n]+/),
       grab(/function promotionNumber\(value\) \{[\s\S]*?\n\}/),
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
       grab(/function planIsActive\(plan\) \{[\s\S]*?\n\}/),
       grab(/function renderMembers\(\) \{[\s\S]*?\n\}/),

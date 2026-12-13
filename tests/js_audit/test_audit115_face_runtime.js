@@ -7,7 +7,7 @@ const src = fs.readFileSync(
   path.join(__dirname, '..', '..', 'app', 'static', 'app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -59,7 +59,7 @@ global.emptyRow = (cols, msg) => `<tr><td colspan="${cols}">${msg}</td></tr>`;
 global.badge = (label) => `<span>${label}</span>`;
 
 const code = [
-  grab('cleanLegacyText'), grab('legacyBool'), grab('esc'),
+  grab('cleanLegacyText'), grab('cleanLegacyKey'), grab('memberStatusValue'), grab('legacyBool'), grab('esc'),
   grabConst('legacyNumber'), grabConst('nonnegativeInt'), grab('legacyId'), grab('legacyDateText'),
   grabOpt('faceResult'), grabOpt('checkinSource'),
   grabOpt('legacyDateTimeText'), grabOpt('checkoutValue'),

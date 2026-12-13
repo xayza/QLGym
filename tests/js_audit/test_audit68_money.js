@@ -6,7 +6,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceCodeText', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -69,7 +69,7 @@ const window = {
 function toast() {}
 
 eval([
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/const nonnegativeInt = [^\n]+/),
   grab(/const finiteNumber = [^\n]+/),
@@ -109,7 +109,7 @@ check('biên nhận tách giảm nợ khi hủy khỏi giảm giá', () => {
 
 check('hồ sơ ghi rõ hóa đơn đã hủy, không báo đã thanh toán', () => {
   const detail = grab(/async function openMemberDetail\(memberId\) \{[\s\S]*?\n\}/);
-  if (!/cleanLegacyText\([^)]*\)\.toLowerCase\(\) === 'cancelled'/.test(detail)) {
+  if (!/invoiceStatus\([^)]*\) === 'cancelled'/.test(detail)) {
     throw new Error('danh sách hóa đơn hồ sơ không xét trạng thái hủy');
   }
   if (!detail.includes('hóa đơn đã hủy')) {

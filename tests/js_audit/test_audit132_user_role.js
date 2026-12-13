@@ -26,7 +26,7 @@ function openModal(title, html) { modalTitle = title; modalHtml = html; }
 function toast() {}
 
 eval([
-  grabOpt(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grabOpt(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grabOpt(/function canonicalRole\(value\) \{[\s\S]*?\n\}/),
   grabOpt(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grabOpt(/function userIsActive\(value\) \{[\s\S]*?\n\}/),

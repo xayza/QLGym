@@ -33,7 +33,7 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
     let loadAllSeq = 0;
     let reportSeq = 0;
     eval([
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function canonicalRole\(value\) \{[\s\S]*?\n\}/),
       grab(/async function loadReport\(from = '', to = ''\) \{[\s\S]*?\n\}/),
       grab(/async function loadAll\(scanOnly = false\) \{[\s\S]*?\n\}/),

@@ -19,10 +19,14 @@ check('form VietQR tài khoản nhóm số', () => {
   };
   global.$ = (sel) => els[sel] || null;
   const pieces = [
-    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
     grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
     grab(/const legacyNumber = [^\n]+/),
     grab(/const nonnegativeInt = [^\n]+/),
+    grab(/function legacyId\(value\) \{[^\n]+\}/),
+    grab(/function invoiceStatus\(value\) \{[\s\S]*?\n\}/),
+    grab(/function invoiceDebt\(invoice\) \{[\s\S]*?\n\}/),
+    grab(/function vietqrAccountText\(value\) \{[\s\S]*?\n\}/),
     grab(/function fillVietqrForm\(\) \{[\s\S]*?\n\}/),
   ].join('\n');
   const state = { vietqrSettings: { bank: 'MB', account: '1234 5678', account_name: 'A', configured: true, version: 2 }, vietqr: null };
@@ -47,13 +51,17 @@ const pieces = [
   grab(/const \$ = \(selector\) => document\.querySelector\(selector\);/),
   'let vietqrTimer = null;',
   'let vietqrSeq = 0; let vietqrRefreshTimer = null;',
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/const nonnegativeInt = [^\n]+/),
   grab(/function esc\(value\) \{[\s\S]*?\n\}/),
+  grab(/function legacyId\(value\) \{[^\n]+\}/),
+  grab(/function invoiceStatus\(value\) \{[\s\S]*?\n\}/),
+  grab(/function invoiceDebt\(invoice\) \{[\s\S]*?\n\}/),
   grab(/async function toggleVietqr\(select\) \{[\s\S]*?\n\}/),
 ].join('\n');
+const state = { invoices: [] };
 eval(pieces);
 function selectWith(amount) {
   return { value: 'transfer', closest: () => ({ invoice_id: { value: '1' }, amount_vnd: { value: amount } }) };

@@ -2,7 +2,7 @@
 // poll 1.000/enabled 2, exportCsv kind toàn giác gửi đúng loại.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'vietqrAccountText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -58,7 +58,7 @@ check('form DAHAHI poll nghìn enabled 2', () => {
 
 check('exportCsv kind toàn giác', () => {
   const body = grab(/async function exportCsv[\s\S]*?\n\}/);
-  if (!/cleanLegacyText\(kind\)/.test(body)) throw new Error('kind chưa NFKC: ' + body.slice(0, 200));
+  if (!/cleanLegacyKey\(kind\)/.test(body)) throw new Error('kind chưa NFKC: ' + body.slice(0, 200));
 });
 
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }

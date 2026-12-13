@@ -18,7 +18,7 @@ global.document = { createElement: () => ({ click() {} }) };
 global.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} };
 function toast() {}
 const pieces = [
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function localDateText\(d\) \{[\s\S]*?\n\}/),
   'const inFlightActions = new Set();',
   grab(/async function runActionOnce\(key, action\) \{[\s\S]*?\n\}/),

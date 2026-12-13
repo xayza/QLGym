@@ -50,7 +50,7 @@ check('bảng POS số lượng rác và form vượt trần', () => {
   }
 
   eval([
-    grab(/function cleanLegacyText[\s\S]*?\n\}/),
+    grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
     grab(/const legacyNumber = [^\n]+/),
     grab(/const money = [^\n]+/),
     grab(/const nonnegativeInt = [^\n]+/),

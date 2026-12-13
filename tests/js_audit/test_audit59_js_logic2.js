@@ -6,7 +6,7 @@
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 // Helper vòng 115 cho hàm trích từ app.js.
-eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
 try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 
@@ -239,7 +239,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     try {
       eval([
         grab(/function refreshVietqr\(\) \{[\s\S]*?\n\}/),
-        grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+        grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
         grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
         grab(/const legacyNumber = [^\n]+/),
         grab(/const nonnegativeInt = [^\n]+/),
@@ -277,13 +277,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     function showScanToast() { scanToasts++; }
     let detailOpened = 0;
     async function openMemberDetail() { detailOpened++; }
-    const state = { token: 't', faceEvents: [{ id: 7, external_member_id: 'FACE7' }], members: [{ id: 3, status: 'expired' }] };
+    const state = { token: 't', faceEvents: [{ id: 7, external_member_id: 'FACE7' }], members: [{ id: 3, status: 'expired' }, { id: 5, status: 'active' }], subscriptions: [{ id: 2 }] };
     global.$ = () => ({ value: '3' });
     eval([
       grab(/async function reloadAfterAction\(successMessage = ''\) \{[\s\S]*?\n\}/),
       grab(/async function checkout\(id\) \{[\s\S]*?\n\}/),
       grab(/async function resumeSubscription\(id\) \{[^\n]+/),
       grab(/async function deleteMember\(id\) \{[^\n]+/),
+      grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/async function assignFaceCode\(eventId\) \{[\s\S]*?\n\}/),
       grab(/async function deleteFaceEvent\(eventId\) \{[\s\S]*?\n\}/),
     ].join('\n'));

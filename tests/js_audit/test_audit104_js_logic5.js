@@ -5,7 +5,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -126,7 +126,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     function openMemberDetail() {}
     function isInsideNow() { return true; }
     eval([
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function cleanLegacyNote\(value\) \{[\s\S]*?\n\}/),
       grab(/const legacyNumber = [^\n]+/),
       grab(/const nonnegativeInt = [^\n]+/),
@@ -177,7 +177,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     };
     global.$ = (sel) => (sel === '#dahahiForm' ? form : sel === '#dahahiStatus' ? {} : null);
     eval([
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function cleanLegacyNote\(value\) \{[\s\S]*?\n\}/),
       grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
       grab(/function userIsActive\(value\) \{[\s\S]*?\n\}/),

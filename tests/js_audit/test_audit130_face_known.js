@@ -34,7 +34,7 @@ global.state = {
 };
 
 const code = [
-  grab('cleanLegacyText'), grab('canonicalRole'), grab('legacyBool'),
+  grab('cleanLegacyText'), grab('cleanLegacyKey'), grab('faceCodeText'), grab('faceCodeKey'), grab('memberStatusValue'), grab('canonicalRole'), grab('legacyBool'),
   grabConst('legacyNumber'), grabConst('nonnegativeInt'),
   grab('legacyId'), grab('legacyDateText'), grab('legacyDateTimeText'),
   grab('faceResult'), grab('faceMemberExists'),

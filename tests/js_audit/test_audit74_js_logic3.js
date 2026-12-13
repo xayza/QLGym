@@ -7,7 +7,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod', 'faceCodeText', 'faceCodeKey']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -16,7 +16,7 @@ for (const n of ['legacyNumber', 'nonnegativeInt', 'finiteNumber', 'money', 'asO
   if (m) global[n] = eval(m[0].replace('const ' + n + ' =', '').replace(/;$/, ''));
 }
 // Helper vòng 115 cho hàm trích từ app.js.
-eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
 try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 
@@ -62,7 +62,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     global.localStorage = { getItem: () => current };
     eval([
       grab(/function storedText\(key\) \{[^\n]+/),
-      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function canonicalRole\(value\) \{[\s\S]*?\n\}/),
       grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
       grab(/function userIsActive\(value\) \{[\s\S]*?\n\}/),
@@ -71,7 +71,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ].join('\n'));
     current = values.ok;
     if (storedUser()?.username !== 'admin') throw new Error('user hợp lệ bị loại');
-    for (const key of ['str', 'arr', 'badrole', 'noname', 'numname']) {
+    // Username dạng số đời cũ là cùng chữ với dạng chuỗi (vòng 147).
+    current = values.numname;
+    if (storedUser()?.username !== '123') throw new Error('username số bị loại oan');
+    for (const key of ['str', 'arr', 'badrole', 'noname']) {
       current = values[key];
       if (storedUser() !== null) throw new Error(`user sai dạng ${key} vẫn được nhận: ${JSON.stringify(storedUser())}`);
     }
@@ -259,6 +262,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // --- QR đã nhận tiền mà tải lại lỗi: vẫn báo đã nhận + đóng khung ---
   await check('QR nhận tiền xong tải lại lỗi vẫn báo thành công', async () => {
+    const state = { invoices: [] };
     const boxEl = { innerHTML: '' };
     const statusEl = { textContent: '' };
     global.$ = (sel) => (sel === '#vietqrBox' ? boxEl : sel === '#vietqrStatus' ? statusEl : { classList: { contains: () => false }, elements: { method: { value: 'transfer' } } });
@@ -279,7 +283,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     try {
       eval([
         grab(/function refreshVietqr\(\) \{[\s\S]*?\n\}/),
-        grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+        grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
         grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
         grab(/const legacyNumber = [^\n]+/),
         grab(/const nonnegativeInt = [^\n]+/),

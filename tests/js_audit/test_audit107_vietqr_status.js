@@ -8,7 +8,7 @@ const pieces = [
   grab(/const \$ = \(selector\) => document\.querySelector\(selector\);/),
   'let vietqrTimer = null;',
   'let vietqrSeq = 0; let vietqrRefreshTimer = null;',
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/const nonnegativeInt = [^\n]+/),

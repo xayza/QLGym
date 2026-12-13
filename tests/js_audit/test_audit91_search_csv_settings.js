@@ -27,7 +27,7 @@ check('tìm kiếm toàn app bỏ dòng sai dạng', () => {
   global.$ = () => box;
   function memberCell(name) { return esc(name); }
   eval([
-    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
     grab(/const legacyNumber = [^\n]+/),
     grab(/const nonnegativeInt = [^\n]+/),
     grab(/const asObjectList = [^\n]+/),

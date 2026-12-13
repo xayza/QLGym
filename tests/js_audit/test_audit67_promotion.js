@@ -38,10 +38,11 @@ const ICONS = { tag: '' };
 eval([
   grab(/function promotionBadge\(status\) \{[\s\S]*?\n\}/),
   grab(/function promotionBenefit\(promotion\) \{[\s\S]*?\n\}/),
-  grab(/function memberOptions\(selected = ''\) \{[^\n]+/),
-  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+  grab(/function memberOptions\(selected = ''[^)]*\) \{[^\n]+/),
+  grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/const legacyNumber = [^\n]+/),
   grab(/function legacyId\(value\) \{[^\n]+\}/),
+  grab(/function promotionEnumKey[^\n]+/),
   grab(/function promotionBenefitType[^\n]+/),
   grab(/function promotionAppliesTo[^\n]+/),
   grab(/function promotionStatusValue[^\n]+/),

@@ -4,7 +4,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -28,7 +28,7 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
 (async () => {
   await check('money/nonnegativeInt toàn giác', () => {
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/const legacyNumber = [^\n]+/),
       grab(/const money = [^\n]+/),
       grab(/const nonnegativeInt = [^\n]+/), grab(/const signedInt = [^\n]+/),
@@ -44,7 +44,7 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
     const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
     function initials(name) { return String(name || '?').slice(0, 1); }
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/function avatarHtml[\s\S]*?\n\}/),
       grab(/function memberCell\(name[\s\S]*?\n\}/),
     ].join('\n'));
@@ -61,7 +61,7 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
     global.$ = (sel) => els[sel];
     const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/const asObjectList = [^\n]+/),
       grab(/function renderBell\(\) \{[\s\S]*?\n\}/),
     ].join('\n'));
@@ -87,7 +87,7 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
     function memberCell(name) { return name; }
     const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
       grab(/const legacyNumber = [^\n]+/),
       grab(/const money = [^\n]+/),
       grab(/const nonnegativeInt = [^\n]+/), grab(/const signedInt = [^\n]+/),

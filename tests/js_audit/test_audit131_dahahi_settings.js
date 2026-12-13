@@ -45,7 +45,7 @@ const form = {
 };
 
 eval([
-  grab("cleanLegacyText"),
+  grab("cleanLegacyText"), grab("cleanLegacyKey"), grab("memberStatusValue"),
   grabConst("legacyNumber"), grabConst("nonnegativeInt"),
   grab("saveDahahi"),
 ].join("\n"));

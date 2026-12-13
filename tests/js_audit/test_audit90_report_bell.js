@@ -4,7 +4,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -18,7 +18,7 @@ function canonicalRole(value) {
   return ['admin', 'staff', 'trainer'].includes(role) ? role : '';
 }
 // Helper vòng 115 cho hàm trích từ app.js.
-eval(['cleanLegacyText', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
+eval(['cleanLegacyText', 'cleanLegacyKey', 'faceCodeText', 'faceCodeKey', 'moneyDigits', 'faceResult', 'checkinSource', 'legacyDateTimeText', 'checkoutValue', 'legacyId'].map((n) => { const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}')); return m ? m[0] : ''; }).join('\n'));
 try { eval(((src.match(/const legacyNumber = .*;/) || [''])[0]).replace('const legacyNumber', 'var legacyNumber')); } catch {}
 try { eval(((src.match(/const nonnegativeInt = .*;/) || [''])[0]).replace('const nonnegativeInt', 'var nonnegativeInt')); } catch {}
 const failures = [];
@@ -54,7 +54,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
       '#bellPanel': { innerHTML: '' },
     };
     global.$ = (sel) => els[sel];
-    eval([grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const asObjectList = [^\n]+/), grab(/function renderBell\(\) \{[\s\S]*?\n\}/)].join('\n'));
+    eval([grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const asObjectList = [^\n]+/), grab(/function renderBell\(\) \{[\s\S]*?\n\}/)].join('\n'));
     renderBell();
     if (String(els['#bellBadge'].textContent) !== '1') {
       throw new Error(`badge sai: ${els['#bellBadge'].textContent}`);
@@ -83,7 +83,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     function table() {}
     function memberCell(name) { return esc(name); }
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/), grab(/const signedInt = [^\n]+/), grab(/const asObjectList = [^\n]+/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/), grab(/const signedInt = [^\n]+/), grab(/const asObjectList = [^\n]+/),
       grab(/function renderReports\(\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     renderReports();
@@ -115,7 +115,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     function localDateText() { return '2026-12-09'; }
     function isInsideNow() { return false; }
     eval([
-      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/), grab(/const signedInt = [^\n]+/), grab(/const asObjectList = [^\n]+/),
+      grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/), grab(/const legacyNumber = [^\n]+/), grab(/const nonnegativeInt = [^\n]+/), grab(/const signedInt = [^\n]+/), grab(/const asObjectList = [^\n]+/),
       grab(/async function renderDashboard\(\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     await renderDashboard();

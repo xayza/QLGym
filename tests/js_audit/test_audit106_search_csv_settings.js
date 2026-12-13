@@ -4,7 +4,7 @@ const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
-for (const n of ['cleanLegacyText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
+for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'vietqrAccountText', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {
   const m = src.match(new RegExp('function ' + n + '\\([^\\n]*\\}\\s*$', 'm')) || src.match(new RegExp('function ' + n + '\\([\\s\\S]*?\\n\\}'));
   if (m) global[n] = eval('(' + m[0] + ')');
 }
@@ -30,7 +30,7 @@ check('badge VietQR configured toàn giác', () => {
   global.$ = (sel) => els[sel] || null;
   const state = { vietqrSettings: { bank: 'MB', account: '123456', account_name: 'A', configured: 'ｔｒｕｅ', version: '２' }, vietqr: null };
   eval([
-    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
     grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
     grab(/function fillVietqrForm\(\) \{[\s\S]*?\n\}/),
   ].join('\n'));
@@ -47,7 +47,7 @@ check('tìm kiếm toàn app id toàn giác', () => {
   global.$ = () => box;
   function memberCell(name) { return esc(name); }
   eval([
-    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/),
+    grab(/function cleanLegacyText\(value\) \{[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
     grab(/const legacyNumber = [^\n]+/),
     grab(/const nonnegativeInt = [^\n]+/),
     grab(/const asObjectList = [^\n]+/),
@@ -61,7 +61,7 @@ check('tìm kiếm toàn app id toàn giác', () => {
 
 check('exportCsv tên file kind an toàn', () => {
   const exportCsv = grab(/async function exportCsv[\s\S]*?\n\}/);
-  if (!/replace\(\/\[\^a-z0-9_-\]\/g/.test(exportCsv)) {
+  if (!/replace\(\/\[\^a-z0-9\]\/g/.test(exportCsv)) {
     throw new Error('tên file CSV chưa lọc kind lạ');
   }
 });

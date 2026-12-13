@@ -38,7 +38,7 @@ let posTables = {};
 function table(el, headers, rows) { posTables[el] = rows.join(''); }
 function $(sel) { return sel; }
 eval([
-  grab(/function cleanLegacyText[\s\S]*?\n\}/),
+  grab(/function cleanLegacyText[\s\S]*?\n\}/), grab(/function cleanLegacyKey\(value\) \{[\s\S]*?\n\}/), grab(/function memberStatusValue\(value\) \{[\s\S]*?\n\}/),
   grab(/function legacyBool\(value, fallback = false\) \{[\s\S]*?\n\}/),
   grab(/function legacyId\(value\) \{[^\n]+\}/),
   grab(/function productIsActive\(p\) \{[\s\S]*?\n\}/),
