@@ -18,7 +18,7 @@ Trên Windows có thể bấm đúp `run.bat` nếu máy đã cài Python.
 
 ## GitHub chạy trực tiếp được không?
 
-GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện tại có backend local và SQLite nên không chạy trực tiếp trên GitHub Pages. Muốn chạy thử, pull code về máy rồi chạy `python run.py` trong VS Code hoặc bấm `run.bat`. Khi bản chạy ổn, dự án sẽ đóng gói thành `QLGym-Setup.exe` để cài như ứng dụng thông thường.
+GitHub dùng để lưu code và quản lý phiên bản. Bản QLGym hiện tại có backend local và SQLite nên không chạy trực tiếp trên GitHub Pages. Muốn chạy thử, pull code về máy rồi chạy `python run.py` trong VS Code hoặc bấm `run.bat`. Bản giao khách là `QLGym.zip` chạy luôn (giải nén, bấm `QLGym.exe`), xem mục Build ở cuối file.
 
 ## Kết nối máy quét mặt DAHAHI
 
@@ -81,10 +81,38 @@ Chạy dev: database tại `data/qlgym.db`. Bản đóng gói: dữ liệu ở
 `%APPDATA%\QLGym` tách khỏi thư mục cài, tự chuyển DB cũ
 `data/qlgym.db` nếu có; cập nhật/gỡ cài đặt mặc định giữ dữ liệu.
 `QLGYM_DB` vẫn ghi đè được. Không commit file database lên GitHub.
+Cập nhật bản zip (giải nén đè thư mục cũ) và gỡ bỏ (xóa thư mục)
+đều giữ nguyên dữ liệu ở `%APPDATA%\QLGym`.
 
-## Build QLGym-Setup.exe trên Windows
+## Build bản ZIP chạy luôn trên Windows (bản giao khách)
 
-Cần Python 3.11+ và Inno Setup 6 trên máy build. Một lệnh:
+Chỉ cần Python 3.11+ 64-bit trên máy build, không cần Inno Setup.
+Một lệnh:
+
+```powershell
+git pull
+build\build-zip.bat
+```
+
+Ra `dist\QLGym.zip`, gửi file này cho khách. Khách giải nén ra thư
+mục bất kỳ, bấm `QLGym.exe` là chạy (trong zip có `HƯỚNG DẪN.txt`),
+lần đầu tạo mật khẩu quản trị, cắm máy quét cùng mạng LAN. Bản zip
+không cài đặt nên không có mục trong Control Panel; gỡ bằng cách
+xóa thư mục đã giải nén, muốn xóa sạch dữ liệu thì xóa thêm
+`%APPDATA%\QLGym`. Exe chạy từ thư mục giải nén bất kỳ, dữ liệu
+tách riêng ở `%APPDATA%\QLGym`.
+
+Cập nhật: nút **Kiểm tra cập nhật > Cập nhật** trong app tải
+`QLGym.zip` mới từ GitHub Releases về thư mục Downloads; đóng app
+hẳn, giải nén đè lên thư mục QLGym cũ, mở lại `QLGym.exe`, dữ liệu
+giữ nguyên. Phát hành bản mới thì đính kèm `QLGym.zip` vào GitHub
+Release (tag dạng `v1.1.0`, tăng `APP_VERSION` trong
+`app/version.py` trước khi build).
+
+## Build QLGym-Setup.exe (tùy chọn phụ)
+
+Đường Setup/Inno giữ làm tùy chọn phụ, không phải bản giao chính.
+Cần Python 3.11+ và Inno Setup 6 trên máy build:
 
 ```powershell
 build\build.bat
@@ -93,6 +121,5 @@ build\build.bat
 Ra `dist\QLGym-Setup.exe` (cài per-user không cần admin, shortcut
 Desktop/Start Menu, hiện trong Control Panel > Programs and Features
 và Settings > Apps, gỡ cài đặt hỏi giữ/xóa dữ liệu, mặc định giữ).
-Sau khi cài kiểm tra Control Panel có mục **Club Gym Bắc Cường
-(QLGym)** và gỡ thử. Chưa build thử trên Windows từ máy dev Linux này.
+Chưa build thử trên Windows từ máy dev Linux này.
 

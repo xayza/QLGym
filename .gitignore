@@ -5,3 +5,6 @@ data/*.db-*
 data/faces/
 data/backups/
 .venv/
+.venv-build/
+dist/
+build/qlgym/

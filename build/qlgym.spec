@@ -1,4 +1,5 @@
-# PyInstaller spec: build trên Windows bằng build\build.bat
+# PyInstaller spec: build trên Windows bằng build\build-zip.bat
+# (bản zip chạy luôn, chính) hoặc build\build.bat (Setup/Inno, tùy chọn phụ)
 # Gom app/static (giao diện + logo) vào exe; dữ liệu người dùng nằm ở
 # %APPDATA%/QLGym, không nằm trong thư mục cài.
 import os

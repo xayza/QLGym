@@ -1,8 +1,15 @@
 """Kiểm tra/tải bản cập nhật từ GitHub Releases của xayza/QLGym.
 
+Bản giao khách là ZIP chạy luôn (QLGym.zip): nút Cập nhật tải zip mới
+về thư mục Downloads, hướng dẫn đóng app rồi giải nén đè thư mục cũ,
+dữ liệu ở %APPDATA%/QLGym giữ nguyên. Bản Setup/Inno
+(QLGym-Setup.exe) là tùy chọn phụ: release chỉ có Setup thì vẫn tải
+và chạy trình cài như trước.
+
 Chỉ admin bấm mới chạy (server xét quyền); không tự cập nhật ngầm.
-Chưa build thử trên Windows: phần chạy installer chỉ hoạt động trên
-Windows với bản đóng gói, máy dev/Linux báo rõ thay vì giả vờ cập nhật.
+Chưa build thử trên Windows: phần mở thư mục/chạy installer chỉ hoạt
+động trên Windows với bản đóng gói, máy dev/Linux báo rõ thay vì giả
+vờ cập nhật.
 """
 from __future__ import annotations
 
@@ -14,12 +21,16 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from .version import APP_VERSION
 
 RELEASES_API = "https://api.github.com/repos/xayza/QLGym/releases/latest"
+ZIP_NAME = "QLGym.zip"
 INSTALLER_NAME = "QLGym-Setup.exe"
+# Ưu tiên zip chạy luôn; Setup chỉ là đường phụ khi release không có zip.
+ASSET_NAMES = (ZIP_NAME, INSTALLER_NAME)
 
 
 def parse_version(value: object) -> tuple[int, ...]:
@@ -42,14 +53,19 @@ def _fetch_json(url: str, timeout: float = 10.0) -> dict:
 def check_update(fetch=None) -> dict:
     data = (fetch or _fetch_json)(RELEASES_API)
     tag = str(data.get("tag_name") or data.get("name") or "")
+    assets = [item for item in data.get("assets") or []
+              if isinstance(item, dict)]
     asset = next(
-        (item for item in data.get("assets") or []
-         if isinstance(item, dict)
-         and str(item.get("name") or "") == INSTALLER_NAME), None)
+        (item for name in ASSET_NAMES for item in assets
+         if str(item.get("name") or "") == name), None)
+    asset_name = str((asset or {}).get("name") or "")
     return {
         "current_version": APP_VERSION,
         "latest_version": tag.lstrip("vV"),
         "update_available": bool(asset) and is_newer(tag),
+        "asset_name": asset_name,
+        "kind": "zip" if asset_name == ZIP_NAME else
+                "installer" if asset_name == INSTALLER_NAME else "",
         "download_url": str((asset or {}).get("browser_download_url") or ""),
         "size": int((asset or {}).get("size") or 0),
         "digest": str((asset or {}).get("digest") or ""),
@@ -57,13 +73,24 @@ def check_update(fetch=None) -> dict:
     }
 
 
-def download_installer(info: dict, *, opener=None,
-                       dest_dir: str | None = None) -> Path:
+def default_download_dir() -> Path:
+    """Thư mục Downloads của người dùng (khách dễ tìm file zip);
+    không có thì thư mục nhà, không chôn trong thư mục tạm."""
+    downloads = Path.home() / "Downloads"
+    return downloads if downloads.is_dir() else Path.home()
+
+
+def download_update(info: dict, *, opener=None,
+                    dest_dir: str | None = None) -> Path:
+    asset_name = str(info.get("asset_name") or "")
+    if asset_name not in ASSET_NAMES:
+        asset_name = ZIP_NAME if info.get("kind") == "zip" else INSTALLER_NAME
     url = str(info.get("download_url") or "")
     if not url.startswith("https://"):
-        raise ValueError("Bản phát hành không có file QLGym-Setup.exe")
-    dest = Path(dest_dir or tempfile.mkdtemp(prefix="qlgym-update-")) \
-        / INSTALLER_NAME
+        raise ValueError(f"Bản phát hành không có file {asset_name}")
+    dest = Path(dest_dir) / asset_name if dest_dir else \
+        default_download_dir() / asset_name
+    dest.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(
         url, headers={"User-Agent": f"QLGym/{APP_VERSION}"})
     open_url = opener or urllib.request.urlopen
@@ -87,7 +114,44 @@ def download_installer(info: dict, *, opener=None,
             digest.hexdigest() != expected_digest.split(":", 1)[1].lower():
         dest.unlink(missing_ok=True)
         raise ValueError("File cập nhật không khớp mã kiểm tra SHA-256")
+    if asset_name == ZIP_NAME:
+        # Zip hỏng/thiếu exe mà báo tải xong thì khách giải nén đè là
+        # mất bản đang chạy: kiểm tra ngay lúc tải.
+        try:
+            with zipfile.ZipFile(dest) as archive:
+                names = archive.namelist()
+        except zipfile.BadZipFile as exc:
+            dest.unlink(missing_ok=True)
+            raise ValueError("File QLGym.zip tải về bị hỏng") from exc
+        if not any(name.replace("\\", "/").endswith("QLGym.exe")
+                   for name in names):
+            dest.unlink(missing_ok=True)
+            raise ValueError("File QLGym.zip không chứa QLGym.exe")
     return dest
+
+
+def download_installer(info: dict, *, opener=None,
+                       dest_dir: str | None = None) -> Path:
+    """Tên cũ giữ cho tương thích; bản mới dùng download_update."""
+    return download_update(
+        info, opener=opener,
+        dest_dir=dest_dir or tempfile.mkdtemp(prefix="qlgym-update-"))
+
+
+def update_instructions(path: Path) -> str:
+    return (
+        f"Đã tải bản mới về {path}. Đóng app hẳn (nút Đóng cửa), "
+        "giải nén QLGym.zip đè lên thư mục QLGym cũ (chọn ghi đè), "
+        "rồi mở lại QLGym.exe. Dữ liệu giữ nguyên ở %APPDATA%\\QLGym.")
+
+
+def open_download_location(path: Path, *, platform: str | None = None,
+                           runner=None) -> None:
+    if (platform or sys.platform) != "win32":
+        raise ValueError(
+            "Cập nhật tự động chỉ chạy trên bản Windows đã đóng gói")
+    (runner or subprocess.Popen)(
+        ["explorer", f"/select,{path}"], close_fds=True)
 
 
 def launch_installer(path: Path, *, platform: str | None = None,

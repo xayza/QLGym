@@ -4129,9 +4129,11 @@ $('#updateCheckBtn')?.addEventListener('click', () => runActionOnce('update-chec
   } catch (error) { if (status) status.textContent = error.message; toast(error.message, true); }
 }));
 $('#updateInstallBtn')?.addEventListener('click', () => runActionOnce('update-install', async () => {
-  if (!confirm('Tải và cài bản cập nhật mới? App sẽ tự đóng để cài đặt.')) return;
+  const status = $('#updateStatus');
+  if (!confirm('Tải bản cập nhật mới (QLGym.zip) về thư mục Downloads? Sau đó đóng app hẳn, giải nén đè lên thư mục QLGym cũ rồi mở lại QLGym.exe. Dữ liệu giữ nguyên.')) return;
   try {
     const result = await api('/api/update/install', { method: 'POST', body: '{}' });
+    if (status) status.textContent = result.message || 'Đang cập nhật';
     toast(result.message || 'Đang cập nhật');
   } catch (error) { toast(error.message, true); }
 }));

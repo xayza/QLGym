@@ -1613,8 +1613,24 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 if not info["update_available"]:
                     return {"ok": False,
                             "message": "Chưa có bản cập nhật mới"}
-                installer = updater.download_installer(info)
-                updater.launch_installer(installer)
+                downloaded = updater.download_update(info)
+                if info.get("kind") == "zip":
+                    # Bản zip chạy luôn: tải về Downloads, khách đóng
+                    # app rồi giải nén đè thư mục cũ (exe đang chạy bị
+                    # khóa, không tự ghi đè được). Dữ liệu ở
+                    # %APPDATA%/QLGym giữ nguyên.
+                    try:
+                        updater.open_download_location(downloaded)
+                    except Exception:
+                        pass  # mở thư mục lỗi không chặn hướng dẫn
+                    services.audit(
+                        conn, int(user["id"]), "update_install",
+                        f"Tải bản zip {info['latest_version']}")
+                    conn.commit()
+                    return {"ok": True,
+                            "message": updater.update_instructions(
+                                downloaded)}
+                updater.launch_installer(downloaded)
             except services.GymError:
                 raise
             except Exception as exc:
