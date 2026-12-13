@@ -18,8 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import services
-from .db import DEFAULT_DB_PATH, auto_backup_db, database_health, db_session, init_db, optimize_database
+from . import lan_device, services, updater
+from .db import DEFAULT_DB_PATH, auto_backup_db, database_health, db_session, default_db_path, hash_password, init_db, optimize_database
+from .version import APP_VERSION
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # token -> {"user": ..., "created_at": epoch}. Token hết hạn sau 24h:
@@ -114,7 +115,8 @@ _KNOWN_API_RESOURCES = {
     "sales", "users", "audit-logs", "reports", "backup", "vietqr",
     "day-tickets",
     "settings", "data", "device-info", "dahahi", "shutdown",
-    "notifications", "login", "logout", "webhooks",
+    "notifications", "login", "logout", "webhooks", "lan-device",
+    "setup", "update",
 }
 
 
@@ -156,14 +158,15 @@ def _sensitive_denied(user: dict, normalized: str) -> bool:
                 "/api/invoices", "/api/payments", "/api/reports",
                 "/api/expenses", "/api/sales", "/api/products",
                 "/api/backup", "/api/vietqr", "/api/device-info",
-                "/api/day-tickets",
+                "/api/day-tickets", "/api/lan-device", "/api/update",
                 "/api/data/health", "/api/data/optimize"))
             or _path_is(normalized, "/api/users")
             or _path_is(normalized, "/api/audit-logs")):
         return True
     if role != "admin" and any(_path_is(normalized, prefix) for prefix in (
             "/api/users", "/api/audit-logs", "/api/expenses",
-            "/api/backup", "/api/data/health", "/api/data/optimize")):
+            "/api/backup", "/api/data/health", "/api/data/optimize",
+            "/api/update")):
         return True
     return False
 
@@ -844,6 +847,43 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     headers={"Set-Cookie": "qlgym_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"},
                 )
                 return
+            if path == "/api/setup" and method == "POST":
+                if _CLOSING.is_set():
+                    raise services.GymError("Đang đóng cửa, không nhận thao tác mới")
+                password = payload.get("password", "")
+                confirm = payload.get("confirm_password", "")
+                if not isinstance(password, str) or len(password) < 8:
+                    raise services.GymError(
+                        "Mật khẩu quản trị cần ít nhất 8 ký tự")
+                if password != confirm:
+                    raise services.GymError("Mật khẩu nhập lại không khớp")
+                with services.write_lock():
+                    with db_session() as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        try:
+                            if not _needs_first_setup(conn):
+                                raise services.GymError(
+                                    "App đã có tài khoản quản trị")
+                            conn.execute(
+                                "INSERT INTO users(username, password_hash,"
+                                " full_name, role, is_active) VALUES"
+                                " ('admin', ?, 'Quản trị viên', 'admin', 1)",
+                                (hash_password(password),))
+                            conn.execute(
+                                "INSERT INTO app_settings(key, value)"
+                                " VALUES('first_run_pending', '0')"
+                                " ON CONFLICT(key) DO UPDATE SET"
+                                " value = '0'")
+                            services.audit(
+                                conn, None, "first_setup",
+                                "Tạo mật khẩu quản trị lần đầu")
+                            conn.commit()
+                        except BaseException:
+                            if conn.in_transaction:
+                                conn.rollback()
+                            raise
+                self.send_json({"ok": True})
+                return
             if path == "/api/login" and method == "POST":
                 if _CLOSING.is_set():
                     raise services.GymError("Đang đóng cửa, không nhận thao tác mới")
@@ -906,7 +946,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
             # Đồng bộ/nhập DAHAHI chạy lâu (tải mạng/lô nhiều lượt) nên chỉ
             # xét lại rồi nhả khóa; từng lượt nhập vẫn qua khóa ghi riêng
             # và xét lại đóng cửa/cài đặt/phiên trong khóa của lượt đó.
-            if path in {"/api/dahahi/sync", "/api/dahahi/import"} and method == "POST":
+            if path in {"/api/dahahi/sync", "/api/dahahi/import",
+                        "/api/lan-device/scan",
+                        "/api/update/install"} and method == "POST":
                 with services.write_lock():
                     if _CLOSING.is_set():
                         raise services.GymError("Đang đóng cửa, không nhận thao tác mới")
@@ -916,7 +958,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     user = fresh_user
                 with db_session() as conn:
                     result = self.route_write(
-                        conn, method, path, payload, user, bearer=bearer)
+                        conn, method, path, payload, user, bearer=bearer,
+                        client_ip=client_ip)
             else:
                 with services.write_lock():
                     if _CLOSING.is_set() and path != "/api/shutdown":
@@ -946,7 +989,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
                                 user = fresh_user
                             result = self.route_write(
                                 conn, method, path, payload, user,
-                                bearer=bearer)
+                                bearer=bearer, client_ip=client_ip)
                         except PermissionError:
                             # Nhật ký truy cập trái quyền ghi trong route
                             # phải được giữ lại, không rollback mất dấu vết.
@@ -986,6 +1029,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.server.shutdown()
 
     def handle_api_get(self, path: str, query: dict) -> None:
+        if path == "/api/setup/status":
+            with db_session() as conn:
+                needs = _needs_first_setup(conn)
+            self.send_json({"needs_setup": needs,
+                            "app_version": APP_VERSION})
+            return
         user = self.require_user()
         bearer = _bearer_token(self.headers.get("Authorization", ""))
 
@@ -1026,14 +1075,15 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 _path_is(normalized, prefix) for prefix in (
                     "/api/invoices", "/api/payments", "/api/reports",
                     "/api/expenses", "/api/sales", "/api/products",
-                    "/api/backup", "/api/vietqr", "/api/day-tickets")):
+                    "/api/backup", "/api/vietqr", "/api/day-tickets",
+                    "/api/lan-device", "/api/update")):
             _audit_access_denied(user, path)
             raise PermissionError("PT không có quyền xem tài chính")
         if user.get("role") != "admin" and any(
                 _path_is(normalized, prefix) for prefix in (
                     "/api/users", "/api/audit-logs", "/api/expenses",
                     "/api/backup", "/api/data/health",
-                    "/api/data/optimize")):
+                    "/api/data/optimize", "/api/update")):
             _audit_access_denied(user, path)
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
         if user.get("role") == "trainer" and _path_is(
@@ -1212,6 +1262,32 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 invoice = services.get_invoice(conn, int(query.get("invoice_id", 0)))
                 amount = int(query.get("amount", 0) or services.invoice_debt(invoice))
                 result = {"url": services.vietqr_url(conn, invoice, amount), "code": invoice["code"]}
+            elif path == "/api/lan-device":
+                if user.get("role") == "trainer":
+                    _audit_access_denied(user, path, conn)
+                    raise PermissionError("PT không có quyền xem kết nối máy quét")
+                result = lan_device.device_status(
+                    conn, port=self.server.server_address[1],
+                    include_raw=user.get("role") == "admin")
+            elif path == "/api/lan-device/diagnostics":
+                if user.get("role") == "trainer":
+                    _audit_access_denied(user, path, conn)
+                    raise PermissionError("PT không có quyền xuất chẩn đoán")
+                result = {
+                    "filename": "qlgym-chan-doan-lan.txt",
+                    "content": lan_device.diagnostics_text(
+                        conn, include_raw=user.get("role") == "admin"),
+                }
+            elif path == "/api/update/check":
+                if user.get("role") != "admin":
+                    _audit_access_denied(user, path, conn)
+                    raise PermissionError("Chỉ quản trị viên mới cập nhật app")
+                try:
+                    result = updater.check_update()
+                except Exception as exc:
+                    raise services.GymError(
+                        f"Không kiểm tra được bản cập nhật (mạng?): {exc}"
+                    ) from exc
             elif path == "/api/device-info":
                 if user.get("role") == "trainer":
                     _audit_access_denied(user, path, conn)
@@ -1235,7 +1311,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         assert_still_authorized()
         self.send_json(result)
 
-    def route_write(self, conn, method: str, path: str, payload: dict, user: dict, bearer: str = "") -> object:
+    def route_write(self, conn, method: str, path: str, payload: dict, user: dict, bearer: str = "", client_ip: str = "") -> object:
         member_match = re.fullmatch(r"/api/members/(\d+)", path)
         member_face_match = re.fullmatch(r"/api/members/(\d+)/face-code", path)
         plan_match = re.fullmatch(r"/api/plans/(\d+)", path)
@@ -1498,7 +1574,49 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return result
         if checkout_match and method == "POST":
             return services.check_out(conn, int(checkout_match.group(1)), user_id=int(user["id"]) if user.get("id") is not None else None)
+        if path == "/api/lan-device/scan" and method == "POST":
+            if user.get("role") == "trainer":
+                _audit_access_denied(user, path, conn)
+                raise PermissionError("PT không có quyền tìm máy quét")
+            try:
+                return lan_device.scan_and_save(
+                    conn, str(payload.get("ip", "") or ""))
+            except ValueError as exc:
+                raise services.GymError(str(exc)) from exc
+        if path == "/api/lan-device/poll" and method == "POST":
+            if user.get("role") == "trainer":
+                _audit_access_denied(user, path, conn)
+                raise PermissionError("PT không có quyền poll máy quét")
+            settings = services.get_dahahi_settings(conn)
+            return lan_device.poll_device(
+                conn,
+                lambda records: services.import_dahahi_records(
+                    conn, records,
+                    settings.get("device_code") or "lan-device"))
+        if path == "/api/update/install" and method == "POST":
+            if user.get("role") != "admin":
+                _audit_access_denied(user, path, conn)
+                raise PermissionError("Chỉ quản trị viên mới cập nhật app")
+            try:
+                info = updater.check_update()
+                if not info["update_available"]:
+                    return {"ok": False,
+                            "message": "Chưa có bản cập nhật mới"}
+                installer = updater.download_installer(info)
+                updater.launch_installer(installer)
+            except services.GymError:
+                raise
+            except Exception as exc:
+                raise services.GymError(
+                    f"Không tải/chạy được bản cập nhật: {exc}") from exc
+            services.audit(conn, int(user["id"]), "update_install",
+                           f"Cập nhật lên {info['latest_version']}")
+            conn.commit()
+            threading.Timer(1.5, lambda: os._exit(0)).start()
+            return {"ok": True,
+                    "message": "Đang mở trình cài đặt bản mới, app sẽ tự đóng"}
         if path == "/api/face-events" and method == "POST":
+            lan_device.log_raw_event(conn, client_ip, payload)
             result = services.face_scan(conn, payload, for_role=user.get("role", ""))
             if user.get("role") == "device" and isinstance(result.get("member"), dict):
                 # Máy quét không cần hồ sơ đầy đủ (SĐT/địa chỉ/công nợ):
@@ -1622,6 +1740,41 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def _needs_first_setup(conn) -> bool:
+    try:
+        row = conn.execute(
+            "SELECT value FROM app_settings"
+            " WHERE key = 'first_run_pending'").fetchone()
+        if row and str(row[0]) == "1":
+            return True
+    except sqlite3.Error:
+        pass
+    return False
+
+
+def lan_device_loop() -> None:
+    """Tự dò máy quét khi khởi động và định kỳ (IP đổi tự dò lại),
+    chạy nền không chặn app. Tắt bằng QLGYM_LAN_SCAN=0 khi test."""
+    if os.environ.get("QLGYM_LAN_SCAN", "") == "0":
+        return
+    while True:
+        try:
+            if not _CLOSING.is_set():
+                with db_session() as conn:
+                    if not services._shop_closed(conn):
+                        lan_device.scan_and_save(conn)
+                        settings = services.get_dahahi_settings(conn)
+                        lan_device.poll_device(
+                            conn,
+                            lambda records: services.import_dahahi_records(
+                                conn, records,
+                                settings.get("device_code")
+                                or "lan-device"))
+        except Exception:
+            pass
+        time.sleep(120)
+
+
 def dahahi_poll_loop() -> None:
     while True:
         try:
@@ -1646,7 +1799,26 @@ def run(host: str = "127.0.0.1", port: int = 8765) -> None:
         print("Tắt ứng dụng kia rồi mở lại QLGym, hoặc chạy với cổng khác: python run.py --port 8766", file=sys.stderr)
         raise SystemExit(1) from exc
     try:
-        init_db().close()
+        db_path = Path(os.environ.get("QLGYM_DB", "") or default_db_path())
+        # DB mới giao khách (đóng gói hoặc chạy thường không chỉ định
+        # QLGYM_DB): bắt tạo mật khẩu quản trị, không admin mặc định.
+        # Test nội bộ chỉ định QLGYM_DB tạm vẫn seed admin như cũ;
+        # QLGYM_FIRST_RUN=1 ép luồng lần đầu, QLGYM_ALLOW_DEFAULT_ADMIN=1
+        # tắt hẳn khi cần.
+        fresh_db = not db_path.exists() and (
+            os.environ.get("QLGYM_FIRST_RUN", "") == "1"
+            or getattr(sys, "frozen", False)
+            or not os.environ.get("QLGYM_DB", "").strip()) and             os.environ.get("QLGYM_ALLOW_DEFAULT_ADMIN", "") != "1"
+        conn = init_db(create_default_admin=False if fresh_db else None)
+        if fresh_db:
+            # DB mới giao khách: không admin/admin123 mặc định, lần
+            # đầu mở app bắt tạo mật khẩu quản trị.
+            conn.execute(
+                "INSERT INTO app_settings(key, value)"
+                " VALUES('first_run_pending', '1')"
+                " ON CONFLICT(key) DO UPDATE SET value = '1'")
+            conn.commit()
+        conn.close()
     except sqlite3.OperationalError as exc:
         # OperationalError là con của DatabaseError nên phải bắt trước.
         if "locked" in str(exc):
@@ -1682,6 +1854,7 @@ def run(host: str = "127.0.0.1", port: int = 8765) -> None:
     except Exception as exc:  # sao lưu là việc phụ, không chặn khởi động
         print(f"Cảnh báo: sao lưu tự động lỗi ({exc}). App vẫn chạy bình thường.", file=sys.stderr)
     threading.Thread(target=dahahi_poll_loop, daemon=True).start()
+    threading.Thread(target=lan_device_loop, daemon=True).start()
     print(f"QLGym đang chạy tại http://127.0.0.1:{port}")
     print(f"Máy quét mặt trong LAN gọi webhook tới http://<IP-may-tinh>:{port}/api/face-events")
     server.serve_forever()

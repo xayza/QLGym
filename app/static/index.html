@@ -28,13 +28,17 @@
           <span>Mật khẩu</span>
           <div class="input-icon-wrap">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <input name="password" type="password" value="admin123" autocomplete="current-password" placeholder="Nhập mật khẩu..." required />
+            <input name="password" type="password" value="" autocomplete="current-password" placeholder="Nhập mật khẩu..." required />
           </div>
         </label>
-        <button class="primary login-submit" type="submit">Đăng nhập vào quầy</button>
+        <label id="setupConfirmWrap" class="hidden">
+          <span>Nhập lại mật khẩu quản trị</span>
+          <input name="confirm_password" type="password" autocomplete="new-password" placeholder="Nhập lại mật khẩu (ít nhất 8 ký tự)..." />
+        </label>
+        <button class="primary login-submit" id="loginSubmitBtn" type="submit">Đăng nhập vào quầy</button>
       </form>
       <div class="login-hint">
-        <small>Tài khoản mặc định: <strong>admin</strong> / <strong>admin123</strong></small>
+        <small id="loginHint">Đăng nhập bằng tài khoản quản trị của phòng tập.</small>
       </div>
     </section>
   </div>
@@ -395,6 +399,29 @@
             </summary>
             <div class="collapsible-body">
               <p id="deviceInfo" class="device-info"></p>
+              <div id="lanDeviceBox">
+                <h4>Kết nối trực tiếp LAN (tự động)</h4>
+                <p id="lanDeviceStatus" class="device-info">Đang tìm máy quét…</p>
+                <p class="device-info">Hướng dẫn test máy quét: 1) Cắm nguồn + dây LAN cho máy quét cùng mạng với máy tính. 2) Mở app, xem trạng thái kết nối ở đây. 3) Quét thử một khuôn mặt. 4) Không được thì bấm Xuất chẩn đoán kết nối và gửi file cho kỹ thuật.</p>
+                <div class="actions">
+                  <button class="primary small-btn" id="lanScanBtn" type="button">Tìm lại</button>
+                  <button class="secondary small-btn" id="lanDiagnosticsBtn" type="button">Xuất chẩn đoán kết nối</button>
+                  <button class="secondary small-btn" id="updateCheckBtn" type="button" data-role-only="admin">Kiểm tra cập nhật</button>
+                  <button class="primary small-btn hidden" id="updateInstallBtn" type="button" data-role-only="admin">Cập nhật</button>
+                </div>
+                <p id="updateStatus" class="device-info"></p>
+                <details>
+                  <summary>Nâng cao (kỹ thuật hỗ trợ từ xa)</summary>
+                  <p id="lanReceiveUrl" class="device-info"></p>
+                  <p class="device-info">Cắm LAN vào router/switch cùng mạng, đặt IP tĩnh cho máy quét nếu cần, khai địa chỉ nhận ở trên vào mục máy chủ/server của máy quét (nếu có), cho phép QLGym/Python qua Windows Firewall. Chưa test với máy DAH-1017 thật; cần test máy thật để chốt giao thức.</p>
+                  <label>IP máy quét (dự phòng, không bắt buộc)<input id="lanManualIp" placeholder="Ví dụ 192.168.1.50" /></label>
+                  <button class="secondary small-btn" id="lanManualBtn" type="button">Kiểm tra IP này</button>
+                  <div id="lanRawEvents" class="device-info"></div>
+                </details>
+              </div>
+              <details>
+                <summary>Kết nối cloud DAHAHI (tùy chọn phụ)</summary>
+
               <form id="dahahiForm" class="dahahi-form">
                 <label>Website DAHAHI<input name="domain" placeholder="https://..." /></label>
                 <label>API URL (nếu hãng cấp riêng)<input name="api_url" placeholder="Để trống nếu dùng website" /></label>
@@ -409,34 +436,10 @@
                 </div>
                 <p id="dahahiStatus" class="device-info"></p>
               </form>
+              </details>
             </div>
           </details>
 
-          <details class="card collapsible-card simulate-card" open>
-            <summary class="collapsible-head">
-              <div>
-                <h3>Quét thử giả lập &amp; Camera Laptop</h3>
-                <p>Kiểm thử nhanh luồng thông báo điểm danh và tự gắn mã khuôn mặt ngay trên máy tính</p>
-              </div>
-              <span class="badge trial">Kiểm thử</span>
-            </summary>
-            <div class="collapsible-body">
-              <div class="actions" style="margin-top:4px">
-                <select id="simulateMember"></select>
-                <button class="primary small-btn" id="simulateScanBtn" type="button">Quét Check-in giả lập</button>
-                <button class="secondary small-btn" id="simulateCheckoutBtn" type="button">Quét Check-out giả lập</button>
-                <button class="secondary small-btn" id="simulateUnknownBtn" type="button">Mặt lạ giả lập</button>
-                <button class="secondary small-btn" id="openCameraBtn" type="button">Mở camera laptop</button>
-              </div>
-              <div id="cameraBox" class="camera-box hidden">
-                <video id="cameraVideo" autoplay playsinline muted></video>
-                <div class="actions" style="margin-top:10px">
-                  <button class="primary small-btn" id="captureScanBtn" type="button">Chụp mặt &amp; quét thử</button>
-                  <button class="secondary small-btn" id="closeCameraBtn" type="button">Tắt camera</button>
-                </div>
-              </div>
-            </div>
-          </details>
         </div>
       </section>
 

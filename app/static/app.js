@@ -169,6 +169,7 @@ const state = {
   auditLogs: [],
   deviceInfo: null,
   dahahiSettings: null,
+  lanDevice: null,
   memberFilter: 'all',
   checkinFilter: 'all',
   memberSearchResults: null,
@@ -1124,6 +1125,7 @@ async function loadAll(scanOnly = false) {
         // xong mà không tải lại thì trạng thái trong phòng cũ mãi
         // tới lượt tải đầy đủ sau (vòng 228). PT không xem vé ngày.
         isTrainer ? Promise.resolve(null) : api('/api/day-tickets').catch(() => state.dayTickets),
+      isTrainer ? Promise.resolve(null) : api('/api/lan-device').catch(() => state.lanDevice),
       ]);
     } catch (error) {
       // Lượt cũ lỗi về sau không toast đè lượt mới đã thành công.
@@ -1171,7 +1173,7 @@ async function loadAll(scanOnly = false) {
     if (myLoadSeq !== loadAllSeq) return false;
     throw error;
   }
-  const [members, memberSearchResults, plans, promotions, subscriptions, invoices, payments, checkins, checkinSearchResults, faceEvents, deviceInfo, notifications, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales, dayTickets] = loadData;
+  const [members, memberSearchResults, plans, promotions, subscriptions, invoices, payments, checkins, checkinSearchResults, faceEvents, deviceInfo, notifications, vietqrSettings, dahahiSettings, trainers, ptSessions, users, auditLogs, classes, products, sales, dayTickets, lanDevice] = loadData;
   if (state.token !== loadToken) return false;
   // Lượt quét chen ngang đã áp members/checkins mới hơn thì lượt full
   // này chỉ áp phần còn lại (gói/hóa đơn/...), không đè phần quét mới
@@ -1185,7 +1187,7 @@ async function loadAll(scanOnly = false) {
   const asSettings = (v, prev) => (v && typeof v === 'object' && !Array.isArray(v) ? v : prev);
   Object.assign(state, {
     ...(applyScan ? { members: asList(members), memberSearchResults: Array.isArray(memberSearchResults) ? asList(memberSearchResults) : null, checkins: asList(checkins), checkinSearchResults: Array.isArray(checkinSearchResults) ? asList(checkinSearchResults) : null, faceEvents: asList(faceEvents), ...(bellStillMine() ? { notifications: asList(notifications) } : {}), dayTickets: asSettings(dayTickets, state.dayTickets) } : {}),
-    ...(applyFull ? { plans: asList(plans), promotions: asList(promotions), subscriptions: asList(subscriptions), invoices: asList(invoices), payments: asList(payments), deviceInfo: asSettings(deviceInfo, state.deviceInfo), vietqrSettings: asSettings(vietqrSettings, state.vietqrSettings), dahahiSettings: asSettings(dahahiSettings, state.dahahiSettings), trainers: asList(trainers), ptSessions: asList(ptSessions), users: asList(users), auditLogs: asList(auditLogs), classes: asList(classes), products: asList(products), sales: asList(sales) } : {}),
+    ...(applyFull ? { plans: asList(plans), promotions: asList(promotions), subscriptions: asList(subscriptions), invoices: asList(invoices), payments: asList(payments), deviceInfo: asSettings(deviceInfo, state.deviceInfo), vietqrSettings: asSettings(vietqrSettings, state.vietqrSettings), dahahiSettings: asSettings(dahahiSettings, state.dahahiSettings), lanDevice: asSettings(lanDevice, state.lanDevice), trainers: asList(trainers), ptSessions: asList(ptSessions), users: asList(users), auditLogs: asList(auditLogs), classes: asList(classes), products: asList(products), sales: asList(sales) } : {}),
   });
   if (applyFull && !isTrainer) {
     const reportForm = $('#reportForm');
@@ -1936,6 +1938,24 @@ function dedupeUnknownFaces(events) {
   });
 }
 
+function lanStatusText(info) {
+  if (!info) return 'Đang tìm máy quét…';
+  if (info.status === 'searching') return 'Đang tìm máy quét…';
+  if (info.status === 'found' && info.device_ip) return `Đã kết nối máy quét (${info.device_ip})`;
+  return 'Chưa thấy máy quét';
+}
+function renderLanDevice() {
+  const el = $('#lanDeviceStatus');
+  if (!el) return;
+  el.textContent = lanStatusText(state.lanDevice);
+  const url = $('#lanReceiveUrl');
+  if (url) url.textContent = state.lanDevice?.receive_url ? `Địa chỉ nhận sự kiện: ${state.lanDevice.receive_url}` : '';
+  const raw = $('#lanRawEvents');
+  if (raw) {
+    const events = Array.isArray(state.lanDevice?.raw_events) ? state.lanDevice.raw_events : [];
+    raw.textContent = events.length ? `Payload gần nhất: ${JSON.stringify(events[0]).slice(0, 500)}` : '';
+  }
+}
 function renderKiosk() {
   const info = $('#deviceInfo');
   if (info) {
@@ -1956,8 +1976,7 @@ function renderKiosk() {
     form.dataset.version = settings.version == null || settings.version === '' ? '' : nonnegativeInt(settings.version);
   }
   if (settings && $('#dahahiStatus')) $('#dahahiStatus').textContent = cleanLegacyText(settings.last_status) || (settings.last_sync_at ? `Đồng bộ gần nhất: ${legacyDateTimeText(settings.last_sync_at)}` : 'Chưa đồng bộ DAHAHI.');
-  const simulateEl = $('#simulateMember');
-  if (simulateEl) { const prev = simulateEl.value; simulateEl.innerHTML = state.members.length ? memberOptions() : '<option value="">Chưa có hội viên, quét như khách mới</option>'; if (prev) simulateEl.value = prev; }
+  if (typeof renderLanDevice === 'function') renderLanDevice();
   const unknownEl = $('#unknownFaces');
   const unknownCard = $('#unknownFaceCard');
   if (unknownEl) {
@@ -3831,7 +3850,7 @@ function logout() {
     payments: [], checkins: [], faceEvents: [], trainers: [], ptSessions: [],
     classes: [], products: [], sales: [], report: null, users: [],
     dayTickets: { price_vnd: 0, today_tickets: [], leads: [] },
-    auditLogs: [], notifications: [], deviceInfo: null, dahahiSettings: null,
+    auditLogs: [], notifications: [], deviceInfo: null, dahahiSettings: null, lanDevice: null,
     vietqrSettings: null, vietqr: null, dbHealth: null, memberSearchResults: null,
     checkinSearchResults: null, lastFaceEventId: null,
     pendingFaceMemberId: null, pendingFaceModalSeq: null,
@@ -3865,6 +3884,8 @@ function logout() {
   dahahiForm?.reset?.();
   if (dahahiForm?.elements?.secret_key) dahahiForm.elements.secret_key.placeholder = 'Đã lưu thì để trống';
   if ($('#dahahiStatus')) $('#dahahiStatus').textContent = '';
+  if ($('#lanDeviceStatus')) $('#lanDeviceStatus').textContent = '';
+  if ($('#updateStatus')) $('#updateStatus').textContent = '';
   $('#globalSearchResults')?.classList.add('hidden');
   $('#scanToast')?.classList.add('hidden');
   // DOM dữ liệu phiên cũ không ở lại cho người đăng nhập tiếp theo ở
@@ -3881,7 +3902,7 @@ function logout() {
     '#reportStats', '#reportByPlan', '#reportPeakHours', '#reportAtRisk',
     '#expensesTable', '#usersTable', '#auditList', '#dbHealthBox',
     '#dayTicketsTodayTable', '#dayTicketLeadsTable',
-    '#globalSearchResults', '#modalForm', '#simulateMember',
+    '#globalSearchResults', '#modalForm', '#lanRawEvents',
   ].forEach((sel) => { const el = $(sel); if (el) el.innerHTML = ''; });
   ['#bellBadge', '#modalTitle', '#toast', '#scanToast', '#userInfo',
     '#userAvatarChip', '#dahahiStatus',
@@ -3902,6 +3923,11 @@ $('#loginForm').addEventListener('submit', async (event) => {
   if (submitButton) submitButton.disabled = true;
   const data = Object.fromEntries(new FormData(event.target).entries());
   try {
+    if (state.needsSetup) {
+      await api('/api/setup', { method: 'POST', body: JSON.stringify(data) });
+      state.needsSetup = false;
+      toast('Đã tạo mật khẩu quản trị, đăng nhập bằng mật khẩu vừa tạo');
+    }
     const result = await api('/api/login', { method: 'POST', body: JSON.stringify(data) });
     state.token = result.token; state.user = normalizeStoredUser(result.user) || result.user;
     storeText('qlgym_token', state.token); storeText('qlgym_user', JSON.stringify(state.user));
@@ -4069,86 +4095,45 @@ async function saveDahahi(event) {
   finally { dahahiSaving = false; }
 }
 $('#dahahiForm').addEventListener('submit', saveDahahi);
-function simulateMember() {
-  const selected = legacyId($('#simulateMember')?.value);
-  return state.members.find((m) => legacyId(m.id) === selected && selected > 0);
-}
-$('#simulateScanBtn').addEventListener('click', () => runActionOnce('simulate-scan', async () => {
-  const member = simulateMember();
-  if (!member) { toast('Chưa có hội viên để quét thử'); return; }
-  const token = state.token;
-  try {
-    await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: cleanLegacyText(member.face_code) || cleanLegacyText(member.code) }) });
-    if (state.token !== token) return;
-    await pollFaceEvents().catch(() => { if (state.token === token) toast('Đã ghi lượt quét nhưng tải thông báo lỗi — bấm Làm mới', true); });
-  } catch (error) { if (state.token === token) toast(error.message, true); }
-}));
-$('#simulateCheckoutBtn')?.addEventListener('click', () => runActionOnce('simulate-checkout', async () => {
-  const member = simulateMember();
-  if (!member) { toast('Chưa có hội viên để quét thử'); return; }
-  const token = state.token;
-  const open = (state.checkins || []).find((c) => legacyId(c.member_id) === legacyId(member.id) && isInsideNow(c));
-  if (!open) {
-    try {
-      await api('/api/checkins', { method: 'POST', body: JSON.stringify({ member_id: legacyId(member.id), source: 'face' }) });
-    } catch (error) {
-      if (state.token === token) toast(error.message, true);
-      return;
-    }
-    // Đổi phiên giữa hai bước: lượt check-out không chạy dưới token mới.
-    if (state.token !== token) return;
-  }
-  try {
-    await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: cleanLegacyText(member.face_code) || cleanLegacyText(member.code), direction: 'checkout' }) });
-    if (state.token !== token) return;
-    await pollFaceEvents().catch(() => { if (state.token === token) toast('Đã ghi lượt quét nhưng tải thông báo lỗi — bấm Làm mới', true); });
-  } catch (error) { if (state.token === token) toast(error.message, true); }
-}));
-$('#simulateUnknownBtn').addEventListener('click', () => runActionOnce('simulate-unknown', async () => {
-  const code = `FACE-${Date.now().toString(36)}-${Math.floor(100000 + Math.random() * 900000)}`;
-  const token = state.token;
-  try {
-    await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code }) });
-    if (state.token !== token) return;
-    await pollFaceEvents().catch(() => { if (state.token === token) toast('Đã ghi lượt quét nhưng tải thông báo lỗi — bấm Làm mới', true); });
-  } catch (error) { if (state.token === token) toast(error.message, true); }
-}));
 let cameraStream = null;
 let cameraGen = 0;
-$('#openCameraBtn').addEventListener('click', async () => {
-  if (cameraStream) { $('#cameraBox').classList.remove('hidden'); return; }
-  const myCameraGen = ++cameraGen;
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-    if (myCameraGen !== cameraGen) { stream.getTracks().forEach((track) => track.stop()); return; }
-    cameraStream = stream;
-    $('#cameraVideo').srcObject = cameraStream;
-    $('#cameraBox').classList.remove('hidden');
-  } catch {
-    if (myCameraGen === cameraGen) toast('Không mở được camera. Kiểm tra quyền camera của trình duyệt.');
-  }
-});
-$('#closeCameraBtn').addEventListener('click', () => {
-  cameraGen++;
-  cameraStream?.getTracks().forEach((track) => track.stop());
-  cameraStream = null;
-  $('#cameraBox').classList.add('hidden');
-});
-$('#captureScanBtn').addEventListener('click', () => runActionOnce('capture-scan', async () => {
-  const video = $('#cameraVideo');
-  if (!video.videoWidth) { toast('Camera chưa sẵn sàng'); return; }
-  const canvas = document.createElement('canvas');
-  canvas.width = 320; canvas.height = 240;
-  canvas.getContext('2d').drawImage(video, 0, 0, 320, 240);
-  const image = canvas.toDataURL('image/jpeg', 0.8);
-  const member = simulateMember();
-  const code = member ? (cleanLegacyText(member.face_code) || cleanLegacyText(member.code)) : `FACE-${Date.now().toString(36)}-${Math.floor(100000 + Math.random() * 900000)}`;
+async function lanScan(ip) {
   const token = state.token;
+  const el = $('#lanDeviceStatus'); if (el) el.textContent = 'Đang tìm máy quét…';
   try {
-    await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code, attenImage: image }) });
+    const result = await api('/api/lan-device/scan', { method: 'POST', body: JSON.stringify(ip ? { ip } : {}) });
     if (state.token !== token) return;
-    await pollFaceEvents().catch(() => { if (state.token === token) toast('Đã ghi lượt quét nhưng tải thông báo lỗi — bấm Làm mới', true); });
-  } catch (error) { if (state.token === token) toast(error.message, true); }
+    state.lanDevice = result; renderLanDevice();
+    toast(result.device_ip ? `Đã kết nối máy quét (${result.device_ip})` : 'Chưa thấy máy quét');
+  } catch (error) { if (state.token === token) { renderLanDevice(); toast(error.message, true); } }
+}
+$('#lanScanBtn')?.addEventListener('click', () => runActionOnce('lan-scan', () => lanScan('')));
+$('#lanManualBtn')?.addEventListener('click', () => runActionOnce('lan-manual', () => lanScan($('#lanManualIp')?.value?.trim() || '')));
+$('#lanDiagnosticsBtn')?.addEventListener('click', () => runActionOnce('lan-diagnostics', async () => {
+  try {
+    const result = await api('/api/lan-device/diagnostics');
+    const blob = new Blob([result.content || ''], { type: 'text/plain;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = result.filename || 'qlgym-chan-doan-lan.txt';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch (error) { toast(error.message, true); }
+}));
+$('#updateCheckBtn')?.addEventListener('click', () => runActionOnce('update-check', async () => {
+  const status = $('#updateStatus');
+  try {
+    const info = await api('/api/update/check');
+    if (status) status.textContent = info.update_available ? `Có bản mới ${info.latest_version} (đang dùng ${info.current_version})` : `Đang dùng bản mới nhất (${info.current_version})`;
+    $('#updateInstallBtn')?.classList.toggle('hidden', !info.update_available);
+  } catch (error) { if (status) status.textContent = error.message; toast(error.message, true); }
+}));
+$('#updateInstallBtn')?.addEventListener('click', () => runActionOnce('update-install', async () => {
+  if (!confirm('Tải và cài bản cập nhật mới? App sẽ tự đóng để cài đặt.')) return;
+  try {
+    const result = await api('/api/update/install', { method: 'POST', body: '{}' });
+    toast(result.message || 'Đang cập nhật');
+  } catch (error) { toast(error.message, true); }
 }));
 $('#dahahiSyncBtn').addEventListener('click', () => runActionOnce('dahahi-sync', async () => {
   const token = state.token;
@@ -4200,5 +4185,20 @@ setInterval(() => {
 // Token còn mà user lưu hỏng/thiếu (hoặc ngược lại) thì phiên không
 // dùng được đúng quyền: xóa cả hai, bắt đăng nhập lại thay vì vào app
 // với vai trò mặc định staff.
+async function checkFirstSetup() {
+  try {
+    const info = await api('/api/setup/status');
+    state.needsSetup = Boolean(info?.needs_setup);
+    if (state.needsSetup) {
+      $('#setupConfirmWrap')?.classList.remove('hidden');
+      const btn = $('#loginSubmitBtn'); if (btn) btn.textContent = 'Tạo mật khẩu quản trị';
+      const hint = $('#loginHint'); if (hint) hint.textContent = 'Lần đầu mở app: tạo mật khẩu quản trị (ít nhất 8 ký tự), không có mật khẩu mặc định.';
+      const form = $('#loginForm');
+      if (form?.elements?.username) { form.elements.username.value = 'admin'; form.elements.username.readOnly = true; }
+      if (form?.elements?.password) form.elements.password.value = '';
+    }
+  } catch { /* app cũ/mạng lỗi: giữ màn đăng nhập thường */ }
+}
 if (state.token && state.user) enterApp();
-else if (state.token || state.user) { state.token = ''; state.user = null; removeStored('qlgym_token'); removeStored('qlgym_user'); }
+else if (state.token || state.user) { state.token = ''; state.user = null; removeStored('qlgym_token'); removeStored('qlgym_user'); checkFirstSetup(); }
+else checkFirstSetup();

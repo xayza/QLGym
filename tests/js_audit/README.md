@@ -5,6 +5,7 @@ Các harness trích hàm thật từ `app/static/app.js` rồi chạy kịch b�
 - `test_b3_paid_amount_cap.js` — "Thu tiền ngay" vượt công nợ thì chỉ thu đúng phần còn nợ.
 - `test_b4_vietqr_timer.js` — đóng khung Thu tiền thì dừng hỏi SePay; mở QR lại không chạy chồng timer.
 - `test_b6_end_date_preview.js` — xem trước ngày hết hạn khớp cách tính của máy chủ (kẹp cuối tháng).
+- `test_lan_device.js` — trạng thái kết nối LAN zero-config cho khách (Đang tìm/Đã kết nối (IP)/Chưa thấy), nút Tìm lại + Xuất chẩn đoán + hướng dẫn test 4 bước, không còn nút quét giả lập/mật khẩu mặc định trên giao diện giao khách.
 - `test_audit5_receipt.js` — biên nhận có mã hóa đơn và ngày thanh toán.
 - `test_audit5_no_auto_profile.js` — thu tiền / check-in tay xong không tự mở hồ sơ hội viên.
 - `test_audit5_search_debounce.js` — gõ tìm kiếm hội viên / lịch sử ra vào debounce, nhiều phím chỉ tải lại 1 lần.

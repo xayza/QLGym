@@ -297,8 +297,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     if (!/loginSaving|disabled/.test(login)) throw new Error('đăng nhập không chặn bấm hai lần');
     const close = src.slice(src.indexOf("$('#closeShopBtn').addEventListener"), src.indexOf("$('#quickMemberBtn')"));
     if (!/catch/.test(close)) throw new Error('đóng cửa lỗi mạng không báo toast');
-    const sim = src.slice(src.indexOf("$('#simulateScanBtn').addEventListener"), src.indexOf("let cameraStream"));
-    if ((sim.match(/catch/g) || []).length < 3) throw new Error('nút quét thử/chụp camera lỗi mạng không báo toast');
+    const sim = src.slice(src.indexOf("async function lanScan"), src.indexOf("$('#dahahiSyncBtn')"));
+    if ((sim.match(/catch/g) || []).length < 3) throw new Error('nút LAN/cập nhật lỗi mạng không báo toast');
+    if (src.includes('simulateScanBtn')) throw new Error('bản giao khách còn nút quét giả lập');
   });
 
   if (failures.length) {

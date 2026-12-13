@@ -9,7 +9,9 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import sys
 import threading
 import unicodedata
 import urllib.parse
@@ -18,6 +20,38 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "data" / "qlgym.db"
+
+
+def app_data_dir() -> Path:
+    """Thư mục dữ liệu người dùng: bản đóng gói để DB ở
+    %APPDATA%/QLGym tách khỏi thư mục cài (cập nhật không mất dữ
+    liệu); chạy dev python run.py vẫn data/ như cũ. QLGYM_DATA_DIR
+    ghi đè được khi cần."""
+    override = os.environ.get("QLGYM_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    if getattr(sys, "frozen", False):
+        appdata = os.environ.get("APPDATA", "").strip()
+        return (Path(appdata) / "QLGym") if appdata else Path.home() / ".qlgym"
+    return BASE_DIR / "data"
+
+
+def default_db_path() -> Path:
+    target = app_data_dir() / "qlgym.db"
+    if getattr(sys, "frozen", False) and not target.exists():
+        # Tự chuyển DB cũ data/qlgym.db cạnh file exe/thư mục cài sang
+        # thư mục dữ liệu người dùng một lần, không ghi đè bản mới.
+        for legacy in (Path(sys.executable).resolve().parent / "data" / "qlgym.db",
+                       DEFAULT_DB_PATH):
+            if legacy.exists() and legacy.resolve() != target.resolve():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(legacy, target)
+                for suffix in ("-wal", "-shm"):
+                    side = Path(str(legacy) + suffix)
+                    if side.exists():
+                        shutil.copy2(side, Path(str(target) + suffix))
+                break
+    return target
 
 
 def normalize_phone(phone: str) -> str:
@@ -436,7 +470,7 @@ def _resolve_db_path(db_path: str | os.PathLike[str] | None = None) -> Path:
     if raw is None or not str(raw).strip():
         raw = os.environ.get("QLGYM_DB", "")
     if not str(raw).strip():
-        raw = DEFAULT_DB_PATH
+        raw = default_db_path()
     return Path(raw)
 
 
@@ -4669,7 +4703,8 @@ def _init_file_lock(path: Path):
         yield
 
 
-def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+def init_db(db_path: str | os.PathLike[str] | None = None,
+            create_default_admin: bool | None = None) -> sqlite3.Connection:
     path = _resolve_db_path(db_path).resolve()
     # Khóa toàn bộ quá trình mở/nâng cấp: nhiều luồng cùng mở DB lần đầu
     # (máy quét + trình duyệt dồn lúc khởi động) trước đây cùng ALTER TABLE
@@ -4720,7 +4755,21 @@ def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection
                 or _seed_key(user["username"]) == "admin"
                 for user in existing_users
             )
-            if not has_admin:
+            # Lần đầu mở bản giao khách: server gọi với
+            # create_default_admin=False và đặt cờ first_run_pending,
+            # khách tự tạo mật khẩu quản trị, không có admin/admin123
+            # mặc định. DB cũ đã có tài khoản không bị đụng. Test nội
+            # bộ gọi init_db() như cũ vẫn seed admin trong DB tạm.
+            if create_default_admin is None:
+                try:
+                    row = conn.execute(
+                        "SELECT value FROM app_settings"
+                        " WHERE key = 'first_run_pending'").fetchone()
+                    create_default_admin = not (
+                        row and str(row[0]) == "1")
+                except sqlite3.Error:
+                    create_default_admin = True
+            if not has_admin and create_default_admin:
                 conn.execute(
                     "INSERT INTO users(username, password_hash, full_name, role, is_active) "
                     "VALUES (?, ?, ?, 'admin', 1)",

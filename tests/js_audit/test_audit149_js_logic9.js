@@ -102,35 +102,16 @@ const helpers = [
     if (rescanCalls !== 1) throw new Error(`trạng thái vô hình không quét lại điểm danh: ${rescanCalls}`);
   });
 
-  await check('quét thử id/mã biến thể và lượt đang trong phòng', async () => {
-    const state = {
-      token: 't',
-      members: [{ id: '７', face_code: ' FACE7\u200b ', code: 'HV7' }],
-      checkins: [{ member_id: '7' }],
-    };
-    const calls = [];
-    async function api(path, options) { calls.push([path, options && options.body]); return {}; }
-    async function pollFaceEvents() {}
-    function toast(msg) { calls.push(['toast', msg]); }
-    function isInsideNow() { return true; }
-    const handlers = {};
-    global.$ = (sel) => ({
-      value: '7',
-      addEventListener: (ev, fn) => { handlers[sel] = fn; },
-    });
-    eval([helpers,
-      grabOpt(/function simulateMember\(\) \{[\s\S]*?\n\}/),
-      grab(/\$\('#simulateScanBtn'\)\.addEventListener\('click',[\s\S]*?\n\}\)\);/),
-      grab(/\$\('#simulateCheckoutBtn'\)\?\.addEventListener\('click',[\s\S]*?\n\}\)\);/),
-    ].join('\n'));
-    await handlers['#simulateScanBtn']();
-    await handlers['#simulateCheckoutBtn']();
-    const bodies = calls.map((c) => String(c[1] || '')).join(' ');
-    if (!bodies.includes('"external_member_id":"FACE7"')) {
-      throw new Error('mã quét thử chưa canonical: ' + JSON.stringify(calls));
+  await check('không còn nút quét giả lập, có trạng thái LAN', () => {
+    if (src.includes('simulateScanBtn') || src.includes('simulateUnknownBtn')) {
+      throw new Error('bản giao khách còn nút quét giả lập');
     }
-    if (calls.some((c) => c[0] === '/api/checkins')) {
-      throw new Error('đang trong phòng vẫn tạo check-in mới: ' + JSON.stringify(calls));
+    const text = eval(grab(/function lanStatusText\(info\) \{[\s\S]*?\n\}/) + '; lanStatusText');
+    if (!text({ status: 'found', device_ip: '192.168.1.50' }).includes('192.168.1.50')) {
+      throw new Error('trạng thái LAN không hiện IP máy quét');
+    }
+    if (text({ status: 'not_found' }) !== 'Chưa thấy máy quét') {
+      throw new Error('trạng thái LAN chưa thấy sai');
     }
   });
 

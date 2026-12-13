@@ -262,7 +262,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     if (!/if \(state\.token && state\.user\) enterApp\(\)/.test(src)) {
       throw new Error('token còn mà user hỏng vẫn enterApp với quyền mặc định staff');
     }
-    for (const key of ['simulate-scan', 'simulate-checkout', 'simulate-unknown', 'capture-scan', 'dahahi-sync', 'close-shop']) {
+    for (const key of ['lan-scan', 'lan-diagnostics', 'update-check', 'dahahi-sync', 'close-shop']) {
       if (!src.includes(`runActionOnce('${key}'`)) throw new Error(`thiếu chống bấm đúp: ${key}`);
     }
     // Xuất CSV khóa theo từng loại (vòng 123): export-csv-${exportKind}.

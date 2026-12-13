@@ -10,10 +10,9 @@ Yêu cầu: Python 3.11+.
 python run.py
 ```
 
-App tự mở trình duyệt tại `http://127.0.0.1:8765`. Tài khoản thử:
-
-- Tên đăng nhập: `admin`
-- Mật khẩu: `admin123`
+App tự mở trình duyệt tại `http://127.0.0.1:8765`. Lần đầu mở app trên
+DB mới, app bắt tạo mật khẩu quản trị (tên đăng nhập `admin`, không có
+mật khẩu mặc định). DB cũ đã có tài khoản thì đăng nhập như cũ.
 
 Trên Windows có thể bấm đúp `run.bat` nếu máy đã cài Python.
 
@@ -48,15 +47,19 @@ Payload thực tế tùy model/API của máy; QLGym nhận các khóa mã ngư�
 - Tổng quan: hội viên, doanh thu, check-in hôm nay, gói phổ biến.
 - Sao lưu: tự sao lưu xoay vòng theo ngày trong `data/backups/`, admin tải được file sao lưu `.db` từ app.
 
-## Dữ liệu test
+## Bàn giao khách + test máy quét LAN
 
-Muốn có dữ liệu mẫu để thử (4 gói, 3 khuyến mại, 8 hội viên mẫu), chạy:
+Bản giao khách sạch dữ liệu: cài mới DB trống, không hội viên/gói mẫu,
+không nút quét giả lập. Test máy quét đúng 4 bước:
 
-```powershell
-python seed_test_members.py
-```
+1. Cắm nguồn + dây LAN cho máy quét cùng mạng với máy tính.
+2. Mở app, vào **Điểm danh** xem trạng thái kết nối máy quét.
+3. Quét thử một khuôn mặt.
+4. Không được thì bấm **Xuất chẩn đoán kết nối** và gửi file cho kỹ thuật.
 
-Chạy lại lần nữa không tạo trùng. Đây là dữ liệu test, không dùng cho phòng thật.
+Chưa test với máy DAH-1017 thật (máy ở chỗ khách): khung tự dò LAN +
+nhận sự kiện + chẩn đoán làm trước, cần 1 máy thật mua/mượn hoặc SDK
+hãng để chốt giao thức trước khi giao khách hàng loạt.
 
 ## Kiểm thử
 
@@ -66,4 +69,22 @@ python -m unittest discover -s tests
 
 ## Dữ liệu
 
-Database mặc định nằm tại `data/qlgym.db` (đổi bằng biến môi trường `QLGYM_DB`). Ảnh mặt nằm ở `data/faces/`, bản sao lưu tự động ở `data/backups/`. Không commit file database lên GitHub.
+Chạy dev: database tại `data/qlgym.db`. Bản đóng gói: dữ liệu ở
+`%APPDATA%\QLGym` tách khỏi thư mục cài, tự chuyển DB cũ
+`data/qlgym.db` nếu có; cập nhật/gỡ cài đặt mặc định giữ dữ liệu.
+`QLGYM_DB` vẫn ghi đè được. Không commit file database lên GitHub.
+
+## Build QLGym-Setup.exe trên Windows
+
+Cần Python 3.11+ và Inno Setup 6 trên máy build. Một lệnh:
+
+```powershell
+build\build.bat
+```
+
+Ra `dist\QLGym-Setup.exe` (cài per-user không cần admin, shortcut
+Desktop/Start Menu, hiện trong Control Panel > Programs and Features
+và Settings > Apps, gỡ cài đặt hỏi giữ/xóa dữ liệu, mặc định giữ).
+Sau khi cài kiểm tra Control Panel có mục **Club Gym Bắc Cường
+(QLGym)** và gỡ thử. Chưa build thử trên Windows từ máy dev Linux này.
+
