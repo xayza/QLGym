@@ -176,6 +176,7 @@ const state = {
   checkinSearchResults: null,
   pendingFaceMemberId: null,
   pendingFaceModalSeq: null,
+  pendingNewMemberFaceSeq: null,
   modalSeq: 0,
   lastFaceEventId: null,
   scanToastTimer: null,
@@ -210,6 +211,25 @@ function invoiceCodeText(value, invoiceId) {
   if (match) return 'HD' + match[1].replace(/[^0-9]/g, '');
   const id = legacyId(invoiceId);
   return id > 0 ? 'HD' + String(id).padStart(6, '0') : cleanLegacyText(value);
+}
+function formatMoneyInput(input) {
+  // Định dạng nghìn khi gõ mà giữ nguyên vị trí con trỏ theo số chữ
+  // số đứng trước: ghi đè input.value làm con trỏ nhảy, gõ tiếp là
+  // chèn số vào giữa/sau dấu chấm, giá 400000 thành 440000.
+  const caret = typeof input.selectionStart === 'number' ? input.selectionStart : null;
+  const digitsBefore = caret === null ? null
+    : moneyDigits(String(input.value || '').slice(0, caret)).length;
+  const digits = moneyDigits(input.value);
+  input.value = digits ? Number(digits).toLocaleString('vi-VN') : '';
+  if (digitsBefore !== null && typeof input.setSelectionRange === 'function') {
+    let pos = 0;
+    let seen = 0;
+    while (pos < input.value.length && seen < digitsBefore) {
+      if (/[0-9]/.test(input.value[pos])) seen += 1;
+      pos += 1;
+    }
+    try { input.setSelectionRange(pos, pos); } catch { /* ô không đặt được con trỏ */ }
+  }
 }
 function moneyDigits(value) {
   // Ô tiền gõ chữ số Ả Rập/toàn giác bị replace(/\D/g,'') xóa sạch;
@@ -1864,6 +1884,16 @@ async function pollFaceEventsOnce() {
   // các lượt này rồi, không hiện bây giờ là mất thông báo vĩnh viễn.
   try { await loadAll(true); } catch { /* vẫn hiện toast bằng dữ liệu cũ */ }
   if (state.token !== token) return;
+  // Đang chờ quét mặt hội viên mới bằng máy LAN: lượt lạ vừa quét là
+  // của người đó, mở thẳng form thêm hội viên gắn sẵn mã/ảnh, không
+  // hiện toast mặt lạ nữa.
+  if (state.pendingNewMemberFaceSeq != null
+      && state.pendingNewMemberFaceSeq === state.modalSeq
+      && pendingUnknown && !attachedUnknownIds.has(legacyId(pendingUnknown.id))) {
+    state.pendingNewMemberFaceSeq = null;
+    newMemberFromFace(pendingUnknown.id);
+    return;
+  }
   // Lượt lạ vừa gắn thành công không hiện toast "chưa nhận diện" nữa.
   fresh.filter((event) => !attachedUnknownIds.has(legacyId(event.id)))
     .forEach((event) => state.scanToastQueue.push(event));
@@ -2701,6 +2731,7 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
   // form đang gõ, mặt lạ tự gắn cho hội viên không còn chờ nữa.
   state.pendingFaceMemberId = null;
   state.pendingFaceModalSeq = null;
+  state.pendingNewMemberFaceSeq = null;
   if (typeof vietqrSeq !== 'undefined') {
     vietqrSeq++;
     if (typeof vietqrTimer !== 'undefined' && vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
@@ -2714,9 +2745,11 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
   form.innerHTML = `<div class="form-grid">${fieldsHtml}</div>${showSubmit ? '<div class="modal-actions"><button class="secondary" type="button" onclick="closeModal()">Đóng</button><button class="primary" type="submit">Lưu thông tin</button></div>' : ''}`;
   $('#modal').classList.remove('hidden');
   form.querySelectorAll('[data-money]').forEach((input) => {
-    const format = () => { const digits = moneyDigits(input.value); input.value = digits ? Number(digits).toLocaleString('vi-VN') : ''; };
-    format();
-    input.addEventListener('input', format);
+    formatMoneyInput(input);
+    input.addEventListener('input', () => formatMoneyInput(input));
+    // Bấm vào ô giá đã có số cũ là chọn hết: gõ giá mới thay hẳn,
+    // không chèn thêm chữ số vào giá cũ (400000 thành 440000).
+    input.addEventListener('focus', () => { try { input.select(); } catch { /* bỏ qua */ } });
   });
   form.querySelector('input:not([type="hidden"]), select, textarea')?.focus();
   let saving = false;
@@ -2766,6 +2799,7 @@ function closeModal() {
   // không tự gắn cho hội viên này nữa.
   state.pendingFaceMemberId = null;
   state.pendingFaceModalSeq = null;
+  state.pendingNewMemberFaceSeq = null;
   vietqrSeq++;
   if (vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
   if (vietqrRefreshTimer) { clearTimeout(vietqrRefreshTimer); vietqrRefreshTimer = null; }
@@ -3058,7 +3092,23 @@ function frameQuality(video) {
   if (centerSharp < 6) return { ok: false, message: 'Đưa mặt vào chính giữa khung và giữ yên cho nét' };
   return { ok: true, message: 'Mặt đã nét, đang chụp…' };
 }
+function lanScannerConnected() {
+  return state.lanDevice?.status === 'found' && Boolean(state.lanDevice?.device_ip);
+}
+function showLanEnroll() {
+  // Máy quét LAN đã kết nối: không mở camera laptop (khách tưởng
+  // chưa kết nối), hướng dẫn đưa mặt vào máy DAH-1017 và chờ sự
+  // kiện quét thật qua poll để gắn mã vào form thêm hội viên.
+  openModal('Quét mặt bằng máy DAH-1017', `
+    <div class="full">
+      <p class="device-info" style="margin:12px 0">Máy quét đã kết nối. Bảo khách đưa mặt vào máy DAH-1017 để đăng ký mặt. App đang chờ, nhận được lượt quét sẽ tự mở form thêm hội viên gắn sẵn mã và ảnh.</p>
+      <p id="lanEnrollStatus" class="device-info" style="margin:12px 0">Đang chờ máy quét…</p>
+      <div class="actions"><button class="primary" type="button" onclick="skipCameraEnroll()">Nhập tay</button><button class="secondary" type="button" onclick="closeModal()">Hủy</button></div>
+    </div>`, async () => {}, false);
+  state.pendingNewMemberFaceSeq = state.modalSeq;
+}
 async function showCameraEnroll() {
+  if (lanScannerConnected()) { showLanEnroll(); return; }
   openModal('Quét mặt hội viên mới', `
     <div class="full">
       <div class="face-frame"><video id="enrollVideo" autoplay playsinline muted style="width:100%;border-radius:16px;background:#0f172a"></video><div class="face-guide"></div></div>
@@ -3122,6 +3172,9 @@ function skipCameraEnroll() {
 function newMember() {
   const unknown = latestUnknownFace();
   if (unknown) { newMemberFromFace(unknown.id); return; }
+  // Có máy quét LAN thì chờ quét thật, không có mới dùng camera
+  // laptop dự phòng.
+  if (lanScannerConnected()) { showLanEnroll(); return; }
   showCameraEnroll();
 }
 function editMember(id) { const memberId = legacyId(id); const m = state.members.find((x) => legacyId(x.id) === memberId && memberId > 0) || (detailMember && legacyId(detailMember.id) === memberId && memberId > 0 ? detailMember : null); if (!m) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; } openModal('Sửa hội viên', memberForm(m), (data) => api(`/api/members/${memberId}`, { method: 'PUT', body: JSON.stringify(data) })); }
@@ -4046,7 +4099,8 @@ document.addEventListener('click', (event) => {
   if (!event.target.closest('.global-search')) $('#globalSearchResults').classList.add('hidden');
 });
 ['#vietqrBank', '#vietqrAccount', '#vietqrName', '#vietqrSepay'].forEach((sel) => $(sel)?.addEventListener('input', (event) => { event.target.dataset.dirty = '1'; }));
-$('#dayTicketPrice')?.addEventListener('input', (event) => { event.target.dataset.dirty = '1'; });
+$('#dayTicketPrice')?.addEventListener('input', (event) => { event.target.dataset.dirty = '1'; formatMoneyInput(event.target); });
+$('#dayTicketPrice')?.addEventListener('focus', (event) => { try { event.target.select(); } catch { /* bỏ qua */ } });
 $('#dahahiForm').addEventListener('input', (event) => { event.currentTarget.dataset.dirty = '1'; });
 async function saveDahahi(event) {
   event.preventDefault();

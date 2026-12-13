@@ -12,7 +12,7 @@ if not exist .venv-build (
   python -m venv .venv-build || exit /b 1
 )
 call .venv-build\Scripts\activate.bat
-python -m pip install --upgrade pip pyinstaller || exit /b 1
+python -m pip install --upgrade pip pyinstaller certifi || exit /b 1
 pyinstaller --noconfirm --clean build\qlgym.spec || exit /b 1
 
 set ISCC=

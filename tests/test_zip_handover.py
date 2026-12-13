@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import ssl
+import urllib.error
 import sys
 import tempfile
 import unittest
@@ -160,6 +162,61 @@ class UpdaterZipTest(unittest.TestCase):
             (Path(self.tmp.name) / "Downloads").mkdir()
             self.assertEqual(updater.default_download_dir(),
                              Path(self.tmp.name) / "Downloads")
+
+
+class CertifiUpdaterTest(unittest.TestCase):
+    """Máy khách bản zip thiếu chứng chỉ gốc: updater phải dùng
+    certifi đóng kèm, lỗi hiện ngắn gọn không lộ mã kỹ thuật."""
+
+    def test_ssl_context_uses_certifi_when_available(self):
+        import certifi
+        seen = {}
+        real_create = ssl.create_default_context
+
+        def fake_create(cafile=None, **kwargs):
+            seen["cafile"] = cafile
+            return real_create(cafile=cafile, **kwargs)
+
+        with mock.patch.object(ssl, "create_default_context",
+                               fake_create):
+            context = updater._ssl_context()
+        self.assertEqual(seen["cafile"], certifi.where())
+        self.assertIsInstance(context, ssl.SSLContext)
+
+    def test_fetch_and_download_pass_ssl_context(self):
+        calls = []
+
+        def fake_urlopen(request, timeout=None, context=None):
+            calls.append(context)
+            return io.BytesIO(b'{"tag_name": "v9.9.9", "assets": []}')
+
+        with mock.patch.object(updater.urllib.request, "urlopen",
+                               fake_urlopen):
+            updater._fetch_json("https://example.invalid/releases")
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(calls[0], ssl.SSLContext)
+
+    def test_friendly_error_hides_technical_detail(self):
+        exc = ssl.SSLCertVerificationError(
+            "CERTIFICATE_VERIFY_FAILED unable to get local issuer")
+        text = updater.friendly_update_error(exc)
+        self.assertNotIn("CERTIFICATE_VERIFY_FAILED", text)
+        self.assertIn("chứng chỉ", text)
+        text = updater.friendly_update_error(
+            urllib.error.URLError("getaddrinfo failed"))
+        self.assertNotIn("getaddrinfo", text)
+        self.assertIn("mạng", text)
+
+    def test_spec_and_bats_bundle_certifi(self):
+        spec = (ROOT / "build" / "qlgym.spec").read_text(
+            encoding="utf-8")
+        self.assertIn("import certifi", spec)
+        self.assertIn("certifi.where()", spec)
+        self.assertIn('"certifi"', spec)
+        for bat_name in ("build-zip.bat", "build.bat"):
+            bat = (ROOT / "build" / bat_name).read_text(
+                encoding="utf-8", errors="ignore")
+            self.assertIn("certifi", bat, bat_name)
 
 
 if __name__ == "__main__":

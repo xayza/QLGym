@@ -11,12 +11,19 @@ from app.version import APP_VERSION  # noqa: E402,F401  (hằng số phiên bả
 block_cipher = None
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
 
+# Chứng chỉ gốc certifi đóng kèm: bản zip trên máy khách thiếu
+# chứng chỉ hệ thống thì updater chết CERTIFICATE_VERIFY_FAILED.
+# Thiếu certifi lúc build phải báo lỗi ngay, không đóng gói thiếu.
+import certifi
+
 a = Analysis(
     [os.path.join(root, "run.py")],
     pathex=[root],
     binaries=[],
-    datas=[(os.path.join(root, "app", "static"), os.path.join("app", "static"))],
-    hiddenimports=["app.lan_device", "app.updater", "app.version", "app.zkteco"],
+    datas=[(os.path.join(root, "app", "static"), os.path.join("app", "static")),
+           (certifi.where(), "certifi")],
+    hiddenimports=["app.lan_device", "app.updater", "app.version", "app.zkteco",
+                   "certifi"],
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter", "test", "unittest", "pydoc"],  # nhẹ cho máy yếu

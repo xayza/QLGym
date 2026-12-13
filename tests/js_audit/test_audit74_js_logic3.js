@@ -243,6 +243,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     async function api() { return {}; }
     async function loadAll() { throw new Error('mạng chập lúc tải lại'); }
     function newMemberFromFace() {}
+    function lanScannerConnected() { return false; }
+    function showLanEnroll() {}
     const toasts = [];
     function toast(msg, err) { toasts.push([msg, err]); }
     const realSetInterval = global.setInterval;

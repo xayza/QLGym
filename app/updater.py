@@ -17,9 +17,11 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -42,11 +44,40 @@ def is_newer(latest: object, current: object = APP_VERSION) -> bool:
     return parse_version(latest) > parse_version(current)
 
 
+def _ssl_context() -> ssl.SSLContext:
+    """Bản zip PyInstaller trên máy khách thiếu chứng chỉ gốc hệ
+    thống nên kiểm tra cập nhật chết CERTIFICATE_VERIFY_FAILED:
+    dùng gói certifi đóng kèm trong spec (cacert.pem), máy dev
+    không có certifi thì dùng chứng chỉ mặc định của Python."""
+    try:
+        import certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def friendly_update_error(exc: BaseException) -> str:
+    """Lỗi cập nhật hiện cho khách ngắn gọn, không lộ traceback/
+    mã lỗi kỹ thuật (SSL CERTIFICATE_VERIFY_FAILED...)."""
+    if isinstance(exc, ValueError) and str(exc):
+        return str(exc)
+    if isinstance(exc, (ssl.SSLError, ssl.CertificateError)):
+        return ("Không kiểm tra được bản cập nhật do lỗi chứng chỉ "
+                "bảo mật. Kiểm tra mạng rồi thử lại.")
+    if isinstance(exc, (urllib.error.URLError, TimeoutError,
+                        ConnectionError, OSError)):
+        return ("Không kiểm tra được bản cập nhật. "
+                "Kiểm tra kết nối mạng rồi thử lại.")
+    return "Không kiểm tra được bản cập nhật. Thử lại sau."
+
+
 def _fetch_json(url: str, timeout: float = 10.0) -> dict:
     request = urllib.request.Request(
         url, headers={"Accept": "application/vnd.github+json",
                       "User-Agent": f"QLGym/{APP_VERSION}"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(
+            request, timeout=timeout,
+            context=_ssl_context()) as response:
         return json.loads(response.read(1024 * 1024).decode("utf-8"))
 
 
@@ -93,10 +124,15 @@ def download_update(info: dict, *, opener=None,
     dest.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(
         url, headers={"User-Agent": f"QLGym/{APP_VERSION}"})
-    open_url = opener or urllib.request.urlopen
     digest = hashlib.sha256()
     total = 0
-    with open_url(request, timeout=60) as response, \
+    # Tải zip cũng qua chứng chỉ certifi như kiểm tra cập nhật;
+    # opener giả lập trong test giữ nguyên chữ ký cũ.
+    response_ctx = (
+        opener(request, timeout=60) if opener is not None
+        else urllib.request.urlopen(
+            request, timeout=60, context=_ssl_context()))
+    with response_ctx as response, \
             open(dest, "wb") as handle:
         while True:
             chunk = response.read(1024 * 256)

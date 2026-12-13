@@ -134,6 +134,7 @@ const helpers = [
     function stopEnrollCamera() {}
     eval([helpers,
       grabOpt(/function moneyDigits\(value\) \{[\s\S]*?\n\}/),
+      grabOpt(/function formatMoneyInput\(input\) \{[\s\S]*?\n\}/),
       grab(/function openModal\(title, fieldsHtml, onSubmit, showSubmit = true\) \{[\s\S]*?\n\}/),
     ].join('\n'));
     openModal('Thu tiền', '<input data-money>', async () => {});

@@ -1287,8 +1287,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     result = updater.check_update()
                 except Exception as exc:
                     raise services.GymError(
-                        f"Không kiểm tra được bản cập nhật (mạng?): {exc}"
-                    ) from exc
+                        updater.friendly_update_error(exc)) from exc
             elif path == "/api/device-info":
                 if user.get("role") == "trainer":
                     _audit_access_denied(user, path, conn)
@@ -1635,7 +1634,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 raise
             except Exception as exc:
                 raise services.GymError(
-                    f"Không tải/chạy được bản cập nhật: {exc}") from exc
+                    updater.friendly_update_error(exc)) from exc
             services.audit(conn, int(user["id"]), "update_install",
                            f"Cập nhật lên {info['latest_version']}")
             conn.commit()
