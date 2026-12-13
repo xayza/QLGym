@@ -459,7 +459,7 @@ def all_subnet_prefixes() -> list[str]:
     return prefixes
 
 
-def discover_zk(prefixes=None, *, prober=None, max_workers: int = 64,
+def discover_zk(prefixes=None, *, prober=None, max_workers: int = 32,
                 deadline_seconds: float = 30.0) -> list[dict]:
     from . import zkteco
     probe = prober or zkteco.probe_zk

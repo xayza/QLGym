@@ -5,6 +5,7 @@ rem Build QLGym-Setup.exe tren Windows: can Python 3.11+ va Inno Setup 6.
 rem Mot lenh: build\build.bat  ->  dist\QLGym-Setup.exe
 
 for /f "delims=" %%v in ('python -c "from app.version import APP_VERSION; print(APP_VERSION)"') do set APP_VERSION=%%v
+python -c "import struct,sys; sys.exit(0 if struct.calcsize('P')==8 else 1)" || (echo Can Python 64-bit de build ban Windows 10 64-bit & exit /b 1)
 echo Building QLGym %APP_VERSION%
 
 if not exist .venv-build (

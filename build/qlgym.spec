@@ -18,7 +18,7 @@ a = Analysis(
     hiddenimports=["app.lan_device", "app.updater", "app.version", "app.zkteco"],
     hookspath=[],
     runtime_hooks=[],
-    excludes=[],
+    excludes=["tkinter", "test", "unittest", "pydoc"],  # nhẹ cho máy yếu
     cipher=block_cipher,
 )
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)

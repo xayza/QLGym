@@ -49,6 +49,12 @@ Payload thực tế tùy model/API của máy; QLGym nhận các khóa mã ngư�
 
 ## Bàn giao khách + test máy quét LAN
 
+Yêu cầu tối thiểu máy khách: Windows 10 64-bit, RAM 4GB trở lên, trống
+đĩa 500MB. App nhẹ (Python stdlib + SQLite, mở trình duyệt mặc định sẵn
+có, không thư viện nặng); tự quét mạng có trần song song và giãn cách
+2 phút để không ăn CPU trên máy yếu.
+
+
 Bản giao khách sạch dữ liệu: cài mới DB trống, không hội viên/gói mẫu,
 không nút quét giả lập. Test máy quét đúng 4 bước:
 
