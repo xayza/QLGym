@@ -3,13 +3,16 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import html
 import json
+import math
 import os
 import re
 import secrets
 import sqlite3
 import threading
 import unicodedata
+import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -23,10 +26,17 @@ def normalize_phone(phone: str) -> str:
     if isinstance(phone, (bytes, bytearray)):
         phone = bytes(phone).decode("utf-8", errors="ignore")
     text = unicodedata.normalize("NFKC", str(phone or "")).strip()
+    # Chữ số thập phân Unicode khác (Ả Rập ٠٩٠..., Devanagari...) là
+    # cùng dãy số: NFKC không đổi chúng, lọc [0-9] nguyên văn thì SĐT
+    # lưu/gõ dạng này thành rỗng, tìm không ra và hiện sai số.
+    text = "".join(
+        str(unicodedata.digit(ch))
+        if unicodedata.category(ch) == "Nd" else ch
+        for ch in text)
     # SĐT lưu dạng số thực (TEXT affinity thành "901234567.0") là cùng
     # số với 0901234567: giữ đuôi .0 thì dãy số thừa một số 0 cuối,
     # tìm/hiện/xuất đều sai số.
-    float_text = re.fullmatch(r"\+?([0-9]+)\.0", text)
+    float_text = re.fullmatch(r"\+?([0-9]+)[.,]0+", text)
     if float_text:
         text = float_text.group(1)
     digits = "".join(ch for ch in text if ch in "0123456789")
@@ -128,6 +138,9 @@ CREATE TABLE IF NOT EXISTS members (
     note TEXT NOT NULL DEFAULT '',
     is_locked INTEGER NOT NULL DEFAULT 0,
     trial_until TEXT,
+    member_kind TEXT NOT NULL DEFAULT 'member',
+    lead_status TEXT NOT NULL DEFAULT '',
+    converted_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at TEXT
@@ -210,6 +223,7 @@ CREATE TABLE IF NOT EXISTS invoices (
     cancel_wipe_vnd INTEGER NOT NULL DEFAULT 0 CHECK (cancel_wipe_vnd >= 0),
     paid_vnd INTEGER NOT NULL DEFAULT 0 CHECK (paid_vnd >= 0),
     status TEXT NOT NULL CHECK (status IN ('unpaid', 'partial', 'paid', 'cancelled')) DEFAULT 'unpaid',
+    invoice_kind TEXT NOT NULL DEFAULT 'subscription',
     issued_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     note TEXT NOT NULL DEFAULT ''
 );
@@ -384,6 +398,23 @@ CREATE TABLE IF NOT EXISTS sales (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS day_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL REFERENCES members(id),
+    invoice_id INTEGER REFERENCES invoices(id),
+    valid_date TEXT NOT NULL,
+    price_vnd INTEGER NOT NULL DEFAULT 0 CHECK (price_vnd >= 0),
+    member_name_snapshot TEXT NOT NULL DEFAULT '',
+    member_phone_snapshot TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('valid', 'cancelled')) DEFAULT 'valid',
+    sold_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_day_tickets_member_date ON day_tickets(member_id, valid_date);
+CREATE INDEX IF NOT EXISTS idx_day_tickets_valid_date ON day_tickets(valid_date);
+
 CREATE TABLE IF NOT EXISTS member_measurements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INTEGER NOT NULL REFERENCES members(id),
@@ -397,8 +428,20 @@ CREATE TABLE IF NOT EXISTS member_measurements (
 """
 
 
+def _resolve_db_path(db_path: str | os.PathLike[str] | None = None) -> Path:
+    # QLGYM_DB để trống/toàn khoảng trắng (file .env mẫu chưa điền)
+    # là chưa cấu hình: dùng mặc định thay vì mở thư mục hiện tại
+    # thành file DB và app không khởi động được.
+    raw = db_path
+    if raw is None or not str(raw).strip():
+        raw = os.environ.get("QLGYM_DB", "")
+    if not str(raw).strip():
+        raw = DEFAULT_DB_PATH
+    return Path(raw)
+
+
 def connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
-    path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH))
+    path = _resolve_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=10.0)
     conn.row_factory = sqlite3.Row
@@ -423,6 +466,27 @@ def db_dir_for_conn(conn: sqlite3.Connection) -> Path | None:
     return db_file.parent if db_file is not None else None
 
 
+def _face_ref_candidate(text: str) -> str:
+    """Giai ma tham chieu anh dang bien the ma hoa ve dang thuong:
+    /faces%2Fkeep.jpg, /faces&#47;keep.jpg, slash Unicode/fullwidth,
+    fac\\u0065s/keep.jpg, ma hoa kep %252F. Chi giai ma dau gach
+    cheo/ky tu dieu khien, giu nguyen %XX khac trong ten file
+    (keep%20x.jpg van la ten ma hoa nhu cu)."""
+    candidate = html.unescape(str(text or ""))
+    candidate = unicodedata.normalize("NFKC", candidate)
+    candidate = re.sub(
+        r"\\u([0-9a-fA-F]{4})",
+        lambda m: chr(int(m.group(1), 16)), candidate)
+    candidate = candidate.translate(
+        {0x2215: "/", 0x2044: "/", 0x29F8: "/", 0x29F5: "\\"})
+    for _ in range(3):
+        decoded = re.sub(r"(?i)%5c", lambda m: "\\", re.sub(r"(?i)%2f", "/", candidate))
+        if decoded == candidate:
+            break
+        candidate = decoded
+    return candidate
+
+
 def persist_face_image(value: str, db_dir: Path | None) -> str:
     """Chuyển chuỗi Base64 data:image/... thành file ảnh nhẹ trong <db_dir>/faces/
     để tránh phình dữ liệu SQLite và giảm hàng trăm lần dung lượng JSON trên máy yếu.
@@ -443,12 +507,22 @@ def persist_face_image(value: str, db_dir: Path | None) -> str:
         # sạch máy quét gửi kèm; scheme lạ (javascript:, data:text/html...),
         # đường dẫn leo thư mục (/faces/../), dấu ngoặc/khoảng trắng hay
         # chuỗi khổng lồ từ payload máy quét không được thành avatar_path.
-        if len(text) <= 2048 and re.fullmatch(
-            r"/faces/[^\s/\\\"'<>`][^\s/\\\"'<>`]*", text
-        ) and ".." not in text and not any(
+        # Tham chiếu mã hóa dấu gạch (/faces%2Fkeep.jpg, entity,
+        # slash Unicode/fullwidth, fac\u0065s/...) là cùng file
+        # faces/keep.jpg: xét nguyên văn thì avatar bị xóa rồi
+        # optimize dọn luôn file đang dùng (vòng 223). Giải mã
+        # trước rồi mới xét, leo thư mục mã hóa vẫn bị chặn dưới.
+        candidate = _face_ref_candidate(text)
+        if len(candidate) <= 2048 and re.fullmatch(
+            r"/faces/[^\s/\\\"'<>`][^\s/\\\"'<>`]*", candidate,
+            re.IGNORECASE
+        ) and ".." not in candidate and not any(
             unicodedata.category(ch) in {"Cf", "Cc", "Cs", "Zl", "Zp"}
-            for ch in text):
-            return text
+            for ch in candidate):
+            # /FACES/ hoa đời cũ là cùng thư mục faces: giữ nguyên
+            # hoa thì route /faces/ không phục vụ, migration xóa mất
+            # avatar dù file còn đó; chuẩn hóa tiền tố về /faces/.
+            return "/faces/" + candidate[len("/faces/"):]
         if len(text) <= 2048 and text.lower().startswith(("http://", "https://")) and not re.search(
             r"[\s\"'<>\\`\u200b-\u200f\u202a-\u202e\u2060\ufeff]", text
         ):
@@ -591,6 +665,16 @@ def _migrate_inline_face_images(conn: sqlite3.Connection) -> int:
             else:
                 raw_avatar = raw_avatar.decode("utf-8", errors="ignore")
         new_url = persist_face_image(raw_avatar, db_dir)
+        if new_url.startswith("/faces/"):
+            # Avatar đời cũ URL-encoded/kèm query: file thật còn đó
+            # thì chuẩn hóa về tên file thật, không xóa avatar rồi
+            # optimize xóa luôn file đang được tham chiếu.
+            face_name = urllib.parse.unquote(
+                new_url.removeprefix("/faces/")
+                .split("?", 1)[0].split("#", 1)[0])
+            if face_name and "/" not in face_name \
+                    and (db_dir / "faces" / face_name).is_file():
+                new_url = f"/faces/{face_name}"
         if new_url.startswith("/faces/") and not (
                 db_dir / "faces" / new_url.removeprefix("/faces/")
         ).is_file():
@@ -718,7 +802,10 @@ _TABLE_COLUMNS: dict[str, dict[str, tuple[str, str | None]]] = {
               "version": _I0},
     "members": {"code": _T, "full_name": _T, "phone": _T, "email": _T, "gender": _T,
                 "birth_date": _NT, "address": _T, "avatar_path": _T, "note": _T,
-                "is_locked": _I0, "trial_until": _NT, "created_at": _T, "updated_at": _T,
+                "is_locked": _I0, "trial_until": _NT,
+                "member_kind": ("TEXT NOT NULL DEFAULT 'member'", "'member'"),
+                "lead_status": _T, "converted_at": _NT,
+                "created_at": _T, "updated_at": _T,
                 "deleted_at": _NT, "version": _I0},
     "plans": {"name": _T, "price_vnd": _I0,
               "duration_months": ("INTEGER NOT NULL DEFAULT 1", "1"),
@@ -745,6 +832,8 @@ _TABLE_COLUMNS: dict[str, dict[str, tuple[str, str | None]]] = {
                  "total_vnd": _I0, "discount_vnd": _I0, "credit_vnd": _I0,
                  "cancel_wipe_vnd": _I0, "paid_vnd": _I0,
                  "status": ("TEXT NOT NULL DEFAULT 'unpaid'", "'unpaid'"),
+                 "invoice_kind": ("TEXT NOT NULL DEFAULT 'subscription'",
+                                  "'subscription'"),
                  "issued_at": _T, "note": _T, "due_date": _NT, "code": _NT},
     "payments": {"invoice_id": _I0, "amount_vnd": _I0,
                  "method": ("TEXT NOT NULL DEFAULT 'cash'", "'cash'"),
@@ -786,6 +875,12 @@ _TABLE_COLUMNS: dict[str, dict[str, tuple[str, str | None]]] = {
               "product_name_snapshot": _T, "total_vnd": _I0,
               "method": ("TEXT NOT NULL DEFAULT 'cash'", "'cash'"),
               "created_by": _NI, "created_at": _T},
+    "day_tickets": {"member_id": _I0, "invoice_id": _NI, "valid_date": _T,
+                    "price_vnd": _I0, "member_name_snapshot": _T,
+                    "member_phone_snapshot": _T,
+                    "status": ("TEXT NOT NULL DEFAULT 'valid'", "'valid'"),
+                    "sold_by": _NI, "created_at": _T, "updated_at": _T,
+                    "deleted_at": _NT},
     "member_measurements": {"member_id": _I0, "measured_on": _T, "weight_kg": _NR,
                             "height_cm": _NR, "body_fat_percent": _NR, "note": _T,
                             "created_at": _T},
@@ -985,6 +1080,29 @@ def _rebuild_broken_shape_tables(conn: sqlite3.Connection) -> None:
         # "cannot INSERT into generated column" (thêm hội viên sập).
         broken = broken or any(
             row[6] != 0 and row[1].lower() in known for row in xinfo)
+        # Cột chữ nghiệp vụ affinity số (code/phone INTEGER...):
+        # SQLite tự ép giá trị khi ghi, mã hội viên mất số 0 đầu và
+        # SĐT thành số nguyên dù code ghi chuỗi chuẩn. Cột số affinity
+        # chữ/BLOB giữ nguyên dạng nhóm nghìn/BLOB để chuẩn hóa tiền
+        # đời cũ đọc đúng giá trị, không rebuild (chép sang INTEGER
+        # sẽ biến '300.000' thành 300).
+        def _affinity(declared: object) -> str:
+            text = str(declared or "").upper()
+            if "INT" in text:
+                return "INTEGER"
+            if any(token in text for token in ("CHAR", "CLOB", "TEXT")):
+                return "TEXT"
+            if "BLOB" in text or not text:
+                return "BLOB"
+            if any(token in text for token in ("REAL", "FLOA", "DOUB")):
+                return "REAL"
+            return "NUMERIC"
+
+        broken = broken or any(
+            row[1].lower() in columns
+            and columns[row[1].lower()][0].split()[0] == "TEXT"
+            and _affinity(row[2]) in ("INTEGER", "NUMERIC", "REAL")
+            for row in xinfo)
         broken = broken or bool(
             re.search(r"(?i)\bWITHOUT\s+ROWID\b", sql))
         pk_rows = sorted(
@@ -1032,7 +1150,7 @@ def _rebuild_broken_shape_tables(conn: sqlite3.Connection) -> None:
                 continue
             broken = True
         if broken:
-            targets.append((table, actual, xinfo))
+            targets.append((table, actual, xinfo, sql))
     if not targets:
         return
     # PRAGMA foreign_keys là no-op trong transaction: commit trước.
@@ -1045,7 +1163,7 @@ def _rebuild_broken_shape_tables(conn: sqlite3.Connection) -> None:
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
     try:
-        for table, actual, xinfo in targets:
+        for table, actual, xinfo, sql in targets:
             columns = _TABLE_COLUMNS[table]
             known = set(columns) | {"id"}
             kept = []
@@ -1105,13 +1223,25 @@ def _rebuild_broken_shape_tables(conn: sqlite3.Connection) -> None:
                 if row[2]
             }
             source_cols = [row[1] for row, _c in kept if row is not None]
+            # Bảng cũ thiếu cột id: rowid chính là danh tính mà bảng
+            # khác đang tham chiếu (hóa đơn -> subscription_id...).
+            # Đánh lại id 1..N thì mọi tham chiếu cũ thành mồ côi
+            # (vòng 178). Giữ rowid làm id khi bảng còn rowid; bảng
+            # WITHOUT ROWID không có rowid thì đánh lại như cũ.
+            use_rowid = (
+                table != "app_settings" and "id" not in seen
+                and not re.search(r"(?i)\bWITHOUT\s+ROWID\b", sql))
+            select_cols = source_cols + (["rowid"] if use_rowid else [])
             try:
                 rows = conn.execute(
                     "SELECT " + ", ".join(
-                        _quote_ident(name) for name in source_cols)
+                        _quote_ident(name) for name in select_cols)
                     + f" FROM {_quote_ident(actual)} ORDER BY rowid"
                 ).fetchall()
             except sqlite3.OperationalError:
+                # rowid không đọc được (WITHOUT ROWID): đánh lại id
+                # thay vì lấy raw[len(source_cols)] vỡ IndexError.
+                use_rowid = False
                 rows = conn.execute(
                     "SELECT " + ", ".join(
                         _quote_ident(name) for name in source_cols)
@@ -1122,7 +1252,9 @@ def _rebuild_broken_shape_tables(conn: sqlite3.Connection) -> None:
                 pos = 0
                 for row, canonical in kept:
                     if row is None:
-                        record[canonical] = None
+                        record[canonical] = (
+                            raw[len(source_cols)] if use_rowid
+                            and canonical == "id" else None)
                     else:
                         record[canonical] = raw[pos]
                         pos += 1
@@ -1177,7 +1309,18 @@ def _rebuild_broken_shape_tables(conn: sqlite3.Connection) -> None:
                         record["id"] = next_id
                         used.add(next_id)
                         next_id += 1
+            # Bảng tạm sót __qlgym_new còn dữ liệu (rebuild lần trước
+            # tắt giữa chừng, bảng chính trống/hỏng) không được bị
+            # DROP làm staging cho rebuild này: dữ liệu thật nằm ở
+            # đó, vòng khôi phục trong migrate chạy sau rebuild.
+            # Staging dùng tên khác khi tên chuẩn đã bị chiếm.
             tmp_table = f"{table}__qlgym_new"
+            if tmp_table in objects:
+                tmp_table = f"{table}__qlgym_rebuild"
+                counter = 2
+                while tmp_table in objects:
+                    tmp_table = f"{table}__qlgym_rebuild{counter}"
+                    counter += 1
             conn.execute(f"DROP TABLE IF EXISTS {_quote_ident(tmp_table)}")
             conn.execute(
                 f"CREATE TABLE {_quote_ident(tmp_table)}"
@@ -1238,11 +1381,30 @@ def _dedupe_invoice_codes(conn: sqlite3.Connection) -> None:
     rows = conn.execute("SELECT id, code FROM invoices ORDER BY id").fetchall()
 
     def valid_code(raw) -> str:
-        code = str(raw or "").strip().upper()
-        # Chỉ mã đúng dạng HD + 6 số mới khớp được nội dung chuyển khoản
-        # SePay/VietQR: mã cũ HD123/ABC/có khoảng trắng giữa/7 số/chứa
-        # ký tự vô hình giữ nguyên là tiền không bao giờ ghi được.
-        return code if re.fullmatch(r"HD[0-9]{6}", code) else ""
+        # Mã biến thể toàn giác/BLOB/dấu phân cách/vô hình/chữ số thập
+        # phân Unicode là cùng mã HD chuẩn như runtime/QR đã in: sinh
+        # mã mới khi mở lại app là tiền chuyển theo mã cũ không khớp.
+        # Mã sai thật (HD123/ABC/7 số 0 dẫn đầu) vẫn sinh lại ở dưới;
+        # mã HD1000000 trở lên (7+ số, đầu khác 0) là mã thật của hóa
+        # đơn id lớn, sinh lại là mã QR đã in không khớp nữa.
+        if isinstance(raw, (bytes, bytearray)):
+            raw = bytes(raw).decode("utf-8", errors="ignore")
+        # Mã chèn dấu tổ hợp/HĐ là cùng mã HD như runtime vòng 218.
+        text = unicodedata.normalize("NFKD", str(raw or ""))
+        text = "".join(
+            str(unicodedata.digit(ch))
+            if unicodedata.category(ch) == "Nd" else ch
+            for ch in text)
+        text = "".join(
+            ch for ch in text
+            if unicodedata.category(ch)
+            not in {"Cf", "Cc", "Cs", "Mn", "Me"})
+        text = text.replace("đ", "d").replace("Đ", "D")
+        match = re.fullmatch(
+            r"HD[\s\-._/:]*((?:[0-9][\s\-._/:]*){5}[0-9]"
+            r"|[1-9](?:[\s\-._/:]*[0-9]){6,})",
+            text.strip().upper())
+        return "HD" + re.sub(r"[^0-9]", "", match.group(1)) if match else ""
 
     reserved = set()
     for row in rows:
@@ -1258,11 +1420,15 @@ def _dedupe_invoice_codes(conn: sqlite3.Connection) -> None:
                 conn.execute("UPDATE invoices SET code = ? WHERE id = ?", (code, row["id"]))
             continue
         row_id = int(row["id"])
-        number = row_id if 1 <= row_id <= 999999 else (row_id % 999999) + 1
+        # Mã sinh lại theo đúng id như lúc tạo hóa đơn (id từ
+        # 1.000.000 cho mã 7 số HD1000000): modulo về 6 số là mã
+        # sinh lại đâm vào dãy mã hóa đơn nhỏ và lệch mã theo id
+        # runtime suy ra khi mã lưu sai dạng.
+        number = row_id if row_id >= 1 else 1
         candidate = f"HD{number:06d}"
         attempts = 0
         while candidate in reserved or candidate in seen:
-            number = number + 1 if number < 999999 else 1
+            number += 1
             attempts += 1
             candidate = f"HD{number:06d}"
             if attempts > 1000000:
@@ -1354,30 +1520,42 @@ def _ensure_app_settings(conn: sqlite3.Connection) -> None:
     # bảng chính trống mà bảng tạm có dữ liệu thì khôi phục bảng tạm,
     # còn lại bảng tạm sót bị bỏ ở đoạn rebuild dưới, không được làm
     # CREATE TABLE app_settings_new vỡ "already exists" chặn mở app.
+    # Tên bảng/cột bảng tạm sót khác hoa thường (APP_SETTINGS_NEW,
+    # KEY/VALUE) vẫn là cùng bảng với SQLite: tra chính xác chữ
+    # thường thì cài đặt mồ côi, bảng chính trống (vòng 223).
     leftover = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'"
-        " AND name = 'app_settings_new'"
+        " AND lower(name) = 'app_settings_new'"
     ).fetchone()
     if leftover:
+        leftover_name = leftover[0]
         leftover_columns = {
-            row[1] for row in conn.execute("PRAGMA table_info(app_settings_new)")
+            row[1].lower() for row in conn.execute(
+                f"PRAGMA table_info({_quote_ident(leftover_name)})")
         }
-        main_exists = conn.execute(
+        main_row = conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
-            " AND name = 'app_settings'"
+            " AND lower(name) = 'app_settings'"
         ).fetchone()
+        main_exists = main_row is not None
         main_empty = (
-            main_exists is None
-            or conn.execute("SELECT COUNT(*) FROM app_settings").fetchone()[0] == 0
+            not main_exists
+            or conn.execute(
+                f"SELECT COUNT(*) FROM {_quote_ident(main_row[0])}"
+            ).fetchone()[0] == 0
         )
         if (
             main_empty
             and {"key", "value"} <= leftover_columns
-            and conn.execute("SELECT COUNT(*) FROM app_settings_new").fetchone()[0] > 0
+            and conn.execute(
+                f"SELECT COUNT(*) FROM {_quote_ident(leftover_name)}"
+            ).fetchone()[0] > 0
         ):
             if main_exists:
-                conn.execute("DROP TABLE app_settings")
-            conn.execute("ALTER TABLE app_settings_new RENAME TO app_settings")
+                conn.execute(f"DROP TABLE {_quote_ident(main_row[0])}")
+            conn.execute(
+                f"ALTER TABLE {_quote_ident(leftover_name)}"
+                " RENAME TO app_settings")
             leftover = None
     exists = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
@@ -1393,7 +1571,7 @@ def _ensure_app_settings(conn: sqlite3.Connection) -> None:
             """
         )
         return
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(app_settings)").fetchall()}
+    columns = {row[1].lower() for row in conn.execute("PRAGMA table_info(app_settings)").fetchall()}
     has_unique_key = False
     if "key" in columns:
         for index in conn.execute("PRAGMA index_list(app_settings)").fetchall():
@@ -1404,7 +1582,7 @@ def _ensure_app_settings(conn: sqlite3.Connection) -> None:
                 index_columns = [
                     row[2] for row in conn.execute(f"PRAGMA index_info({index[1]})").fetchall()
                 ]
-                if index_columns == ["key"]:
+                if [c.lower() for c in index_columns] == ["key"]:
                     has_unique_key = True
                     break
     if has_unique_key:
@@ -1478,7 +1656,16 @@ def _normalize_legacy_users(conn: sqlite3.Connection) -> None:
             key = desired.casefold()
             username_counts[key] = username_counts.get(key, 0) + 1
     for row in rows:
-        role = clean(row["role"]).lower()
+        # Vai trò dấu tổ hợp (ad\u0301min) là cùng vai trò như
+        # services._canonical_role đã nhận: clean() giữ dấu nên
+        # migration hạ admin/staff xuống PT, rồi seed thêm admin
+        # mặc định admin123 vì tưởng chưa có quản trị viên (vòng 207).
+        # Chỉ bỏ dấu tổ hợp ở vai trò, tên người vẫn giữ dấu tiếng Việt.
+        role = "".join(
+            ch for ch in unicodedata.normalize(
+                "NFD", clean(row["role"]))
+            if unicodedata.category(ch) not in {"Mn", "Me"}
+        ).lower()
         if role not in {"admin", "staff", "trainer"}:
             role = "trainer"
         raw_active = row["is_active"]
@@ -1489,12 +1676,15 @@ def _normalize_legacy_users(conn: sqlite3.Connection) -> None:
         elif isinstance(raw_active, (int, float)):
             is_active = 1 if raw_active >= 1 else 0
         else:
-            active_text = clean(raw_active).lower()
+            active_text = "".join(
+                str(unicodedata.digit(ch))
+                if unicodedata.category(ch) == "Nd" else ch
+                for ch in clean(raw_active).lower())
             # is_active chữ '2'/'２'/BLOB/'1.0' là cùng giá trị số
             # đang dùng như gói/sản phẩm: chỉ nhận '1' là mở DB khóa
             # tài khoản oan lệch giao diện legacyBool.
             is_active = 1 if active_text in {
-                "1", "true", "yes", "on"} or (
+                "1", "true", "yes", "on", "enabled", "active"} or (
                 re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", active_text)
                 and float(active_text) >= 1) else 0
         updates: dict[str, object] = {}
@@ -1576,21 +1766,23 @@ def _normalize_legacy_members(conn: sqlite3.Connection) -> None:
                 ch for ch in unicodedata.normalize(
                     "NFKC", str(raw_locked))
                 if unicodedata.category(ch) not in {"Cf", "Zl", "Zp"})
-            is_locked = 1 if locked_text.strip().lower() in {
-                "1", "true", "yes", "on"} else 0
+            locked_key = locked_text.strip().lower()
+            # Dạng chữ số '2'/'２'/BLOB/'2.0' là cùng giá trị khóa với
+            # số 2 như runtime/giao diện: chỉ nhận '1' thì mở lại DB
+            # là hội viên đã khóa thành chưa khóa.
+            is_locked = 1 if locked_key in {
+                "1", "true", "yes", "on"} or (
+                    re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", locked_key)
+                    and float(locked_key) >= 1) else 0
         updates: dict[str, object] = {}
         if is_locked != raw_locked or not isinstance(raw_locked, int):
             updates["is_locked"] = is_locked
         for name in extra:
             raw_version = row[name]
-            if isinstance(raw_version, (bytes, bytearray)):
-                raw_version = bytes(raw_version).decode(
-                    "utf-8", errors="ignore")
-            try:
-                version = max(int(unicodedata.normalize(
-                    "NFKC", str(raw_version)).strip()), 0)
-            except (TypeError, ValueError):
-                version = 0
+            # Version nhóm nghìn/BLOB ('1.000.000'/b'1.000') runtime
+            # đọc đúng giá trị thật nhưng int() nguyên văn ở migration
+            # reset về 0, mở lại app là form cũ lọt khóa lạc quan.
+            version = _legacy_version_value(raw_version)
             if version != raw_version or not isinstance(raw_version, int):
                 updates[name] = version
         if updates:
@@ -1746,14 +1938,29 @@ def _normalize_legacy_active_flags(conn: sqlite3.Connection) -> None:
                 is_active = 1 if raw_active >= 1 else 0
             else:
                 active_text = "".join(
-                    ch for ch in unicodedata.normalize(
-                        "NFKC", str(raw_active))
-                    if unicodedata.category(ch)
-                    not in {"Cf", "Zl", "Zp"}).strip().lower()
-                # is_active chữ '2' là cùng giá trị số 2 đang bán:
-                # chỉ nhận '1' là mở DB tắt gói/khuyến mại/sản phẩm oan.
+                    str(unicodedata.digit(ch))
+                    if unicodedata.category(ch) == "Nd" else ch
+                    for ch in "".join(
+                        ch for ch in unicodedata.normalize(
+                            "NFD", unicodedata.normalize(
+                                "NFKC", str(raw_active)))
+                        if unicodedata.category(ch)
+                        not in {"Cf", "Zl", "Zp", "Mn", "Me"}
+                    ).strip().lower())
+                # is_active chữ '2'/'enabled'/'active'/chữ số Ả Rập là
+                # cùng giá trị đang bán như runtime/JS: chỉ nhận '1'
+                # là mở DB tắt gói/khuyến mại/sản phẩm oan. Chữ tiếng
+                # Việt 'đang bán'/'mở bán'/'bật' cũng vậy (vòng 216).
                 is_active = 1 if active_text in {
-                    "1", "true", "yes", "on"} or (
+                    "1", "true", "yes", "on", "enabled", "active",
+                    "bat", "mo", "đang bat", "dang bat",
+                    "đang ban", "dang ban", "mo ban",
+                    "đang mo ban", "dang mo ban",
+                    "đang chay", "dang chay", "đang ap dung",
+                    "dang ap dung", "đang dien ra", "dang dien ra",
+                    "đang hoat đong", "dang hoat dong",
+                    "con ban", "đang kinh doanh",
+                    "dang kinh doanh"} or (
                     re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", active_text)
                     and float(active_text) >= 1) else 0
             updates: dict[str, object] = {}
@@ -1764,13 +1971,10 @@ def _normalize_legacy_active_flags(conn: sqlite3.Connection) -> None:
                 # Version nhóm nghìn/toàn giác '1.000'/'１０００' là
                 # version thật: int() nguyên văn vỡ/reset về 0 làm
                 # khóa lạc quan mất tác dụng sau khi mở lại app.
-                # Version sản phẩm âm/rác reset về 0/1 làm form cũ
-                # expected_version nhỏ lọt qua ghi đè tồn: ghi số
-                # mới ngẫu nhiên lớn (vòng 129).
-                version = (
-                    _legacy_version_value(raw_version)
-                    if table == "products"
-                    else _legacy_money_value(raw_version))
+                # Version sản phẩm/gói/khuyến mại âm/rác reset về 0/1
+                # làm form cũ expected_version nhỏ lọt qua ghi đè:
+                # ghi số mới ngẫu nhiên lớn (vòng 129/141).
+                version = _legacy_version_value(raw_version)
                 if version != raw_version or not isinstance(raw_version, int):
                     updates[name] = version
             if updates:
@@ -1850,10 +2054,425 @@ def _clean_legacy_datetime_text(raw: object) -> str:
     if isinstance(raw, (bytes, bytearray)):
         raw = bytes(raw).decode("utf-8", errors="ignore")
     text = unicodedata.normalize("NFKC", str(raw or ""))
-    return "".join(
-        ch for ch in text
-        if unicodedata.category(ch) not in {"Cf", "Cc", "Zl", "Zp"}
-    ).strip()
+    # Dấu tổ hợp/dấu ngăn gạch dài-chấm giữa trong ngày đời cũ là
+    # cùng ngày như runtime vòng 216: giữ nguyên thì mở DB ngày hạn
+    # gói thành ngày rác, gói mất hiệu lực sau restart.
+    text = "".join(
+        ch for ch in unicodedata.normalize("NFD", text)
+        if unicodedata.category(ch)
+        not in {"Cf", "Cc", "Zl", "Zp", "Mn", "Me"})
+    text = re.sub(r"(?<=\d)[\u2013\u2014\u2212\u00b7\u2022](?=\d)",
+                  "-", text)
+    return text.strip()
+
+
+def _split_offset_body(body: str) -> tuple[int, int, int] | None:
+    """Giờ:phút:giây của offset không dấu ('7:30', '0730', '07:30:15').
+
+    Offset giờ 1 chữ số kèm phút ('+7:30') từng bị cắt chuỗi số
+    thành giờ 73 rồi loại ở mọi đường chuẩn hóa khi mở DB; tách
+    theo dấu ':' thì giờ là phần trước dấu đầu tiên, còn dạng dính
+    số thì độ dài lẻ là giờ 1 chữ số, độ dài chẵn là giờ 2 chữ số."""
+    if not body:
+        return None
+    if ":" in body:
+        parts = body.split(":")
+        if len(parts) > 3 or not all(
+                part.isdigit() and len(part) <= 2 for part in parts):
+            return None
+        values = [int(part) for part in parts]
+        while len(values) < 3:
+            values.append(0)
+        hours, minutes, seconds = values
+    else:
+        if not body.isdigit() or len(body) > 6:
+            return None
+        hour_width = 1 if len(body) % 2 else 2
+        hours = int(body[:hour_width])
+        minutes = int(body[hour_width:hour_width + 2] or 0)
+        seconds = int(body[hour_width + 2:hour_width + 4] or 0)
+    if hours > 23 or minutes >= 60 or seconds >= 60:
+        return None
+    return hours, minutes, seconds
+
+
+_LEGACY_MONTH_NAMES = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_LEGACY_MONTH_PATTERN = (
+    r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|"
+    r"Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t\.?|tember)?|Oct(?:ober)?|"
+    r"Nov(?:ember)?|Dec(?:ember)?)")
+
+# Tên múi không mơ hồ như runtime/SePay (vòng 182/197/199); BST/IST
+# mơ hồ nhiều nước nên không đoán.
+# Offset tinh bang phut nhu runtime (NPT +05:45/ACST +09:30), gom
+# ten mui con lai SePay da nhan vong 212.
+_LEGACY_ZONE_NAME_OFFSETS = {
+    "EST": -300, "EDT": -240, "CST": -360, "CDT": -300,
+    "MST": -420, "MDT": -360, "PST": -480, "PDT": -420,
+    "WIB": 420, "WITA": 480, "WIT": 540, "SGT": 480, "HKT": 480,
+    "JST": 540, "KST": 540, "CET": 60, "CEST": 120,
+    "EET": 120, "EEST": 180,
+    "WET": 0, "WEST": 60, "SAST": 120, "MSK": 180, "TRT": 180,
+    "EAT": 180, "PKT": 300, "NPT": 345, "AWST": 480, "ACST": 570,
+    "AEST": 600, "AEDT": 660, "NZST": 720, "NZDT": 780,
+    "AKST": -540, "AKDT": -480, "HST": -600,
+}
+_LEGACY_ZONE_NAME_PATTERN = (
+    r"(?:CEST|CET|EEST|EET|EST|EDT|CST|CDT|MST|MDT|PST|PDT|"
+    r"WITA|WIB|WIT|SGT|HKT|JST|KST|WEST|WET|SAST|MSK|TRT|EAT|"
+    r"PKT|NPT|AWST|ACST|AEST|AEDT|NZST|NZDT|AKST|AKDT|HST)")
+
+
+def _strip_weekday_prefix(text: str) -> str:
+    """Tien to thu trong tuan nhu runtime: bo roi doc gio tuong,
+    khong doc ISO kem thu thanh UTC lech voi luc app dang chay."""
+    return re.sub(
+        r"^(?:th[u\u1ee9]\s+(?:hai|ba|t[u\u01b0]|n[a\u0103]m|"
+        r"s[a\u00e1]u|b[a\u1ea3]y)|ch[u\u1ee7]\s+nh[a\u1ead]t|"
+        r"chu\s+nhat|(?:mon|tues?|wed(?:nes)?|thur?s?|fri|sat|sun)"
+        r"(?:day)?\.?|t[2-7]|cn)\s*,?\s+",
+        "", text, flags=re.IGNORECASE)
+
+
+def _normalize_time_notation(text: str) -> str:
+    """Giờ kiểu Việt '10h30'/'22h00'/'10h30p15' và 'a.m.'/'p.m.' về
+    dạng hai chấm/AM-PM: dạng nhập tay/bảng tính VN phổ biến mà mọi
+    đường ngày/giờ đều trả rác làm mất lượt quét/ngày hồ sơ. Giờ rác
+    (25h00/10h99) giữ nguyên để đường parse từ chối như cũ."""
+    def _h(match: re.Match) -> str:
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        second = int(match.group(3) or 0)
+        if minute > 59 or second > 59 or hour > 24 or (
+                hour == 24 and (minute or second)):
+            return match.group(0)
+        return f"{hour:02d}:{minute:02d}:{second:02d}"
+
+    # Gio Viet ruoi/kem (10 gio ruoi = 10:30, 11 gio kem 15 = 10:45,
+    # 11 gio kem ruoi = 10:30) va 10h30phut la nhap tay VN pho bien
+    # ma moi duong tra rac (vong 229). Kem phai truoc nhanh gio:
+    # khong thi nhanh gio an "11 gio" de lai "kem 15". Gio rac
+    # (25 gio ruoi/kem 60/0 gio kem) giu nguyen de parse tu choi.
+    def _kem(match: re.Match) -> str:
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 30)
+        if hour < 1 or hour > 24 or minute < 1 or minute > 59:
+            return match.group(0)
+        total = hour * 60 - minute
+        return f"{total // 60:02d}:{total % 60:02d}:00"
+
+    text = re.sub(
+        r"(?<=[\sT,])(\d{1,2})\s*(?:giờ|gio)?\s*(?:kém|kem)\s*"
+        r"(?:(\d{1,2})(?:\s*(?:phút|phut))?|rưỡi|ruoi)"
+        r"(?=$|\s|[+-]|[Zz](?:$|\s))",
+        _kem, text, flags=re.IGNORECASE)
+
+    def _ruoi(match: re.Match) -> str:
+        hour = int(match.group(1))
+        if hour > 23:
+            return match.group(0)
+        return f"{hour:02d}:30:00"
+
+    text = re.sub(
+        r"(?<=[\sT,])(\d{1,2})\s*(?:giờ|gio)?\s*(?:rưỡi|ruoi)"
+        r"(?=$|\s|[+-]|[Zz](?:$|\s))",
+        _ruoi, text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?<=[\sT,])(\d{1,2})[hH](\d{1,2})\s*(?:phút|phut|ph)"
+        r"(?:\s*(\d{1,2})\s*(?:giây|giay)?)?"
+        r"(?=$|\s|[+-]|[Zz](?:$|\s))",
+        _h, text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?<=[\sT,])(\d{1,2})[hH](?:(\d{1,2})(?:[pP](\d{1,2})?)?)?"
+        r"(?=$|\s|[+-]|[Zz](?:$|\s))",
+        _h, text)
+    # "10 gio 30 phut 15 giay"/"10 gio 30"/"10 gio" (ca khong dau) va
+    # "luc 10:30" la gio tuong Viet nhu 10h30: khong chuan hoa thi
+    # moi duong tra rac. Gio rac (25 gio/10 gio 99) giu nguyen.
+    def _gio(match: re.Match) -> str:
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        second = int(match.group(3) or 0)
+        if minute > 59 or second > 59 or hour > 24 or (
+                hour == 24 and (minute or second)):
+            return match.group(0)
+        return f"{hour:02d}:{minute:02d}:{second:02d}"
+
+    text = re.sub(
+        r"(?<=[\sT,])(\d{1,2})\s*(?:gi[o\u1edd]|gio)"
+        r"(?!\s*(?:kém|kem|rưỡi|ruoi)\b)"
+        r"(?:\s*(\d{1,2})\s*(?:ph[u\u00fa]t|phut)?"
+        r"(?:\s*(\d{1,2})\s*(?:gi[a\u00e2]y|giay)?)?)?"
+        r"(?=$|\s|[+-]|[Zz](?:$|\s))",
+        _gio, text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?<=\s)(?:l[u\u00fa]c|luc)\s+(?=\d{1,2}[:hH])",
+        "", text, flags=re.IGNORECASE)
+    # Gio cham 10.30/10.30.15 (locale chau Au) va offset cham
+    # +07.00/GMT+07.00: migration tung cat cut 10.30 thanh 10:00,
+    # cac duong khac tra rac (vong 229). Ngay cham 09.12.2026 khong
+    # bi an vi sau 09.12 con .2026 khong qua lookahead.
+    def _dot(match: re.Match) -> str:
+        hour = int(match.group(1))
+        minute = int(match.group(2))
+        second = int(match.group(3) or 0)
+        if minute > 59 or second > 59 or hour > 24 or (
+                hour == 24 and (minute or second)):
+            return match.group(0)
+        frac = f".{match.group(4)}" if match.group(4) else ""
+        return f"{hour:02d}:{minute:02d}:{second:02d}{frac}"
+
+    text = re.sub(
+        r"(?<=[\sT,])(\d{1,2})\.(\d{2})(?:\.(\d{2})(?:\.(\d+))?)?"
+        r"(?=$|\s|[+-]|[Zz](?:$|\s)|[AaPp][Mm](?:$|\s))",
+        _dot, text)
+    text = re.sub(
+        r"([+-]\d{1,2})\.(\d{2})(?::(\d{2}))?(?=$|\s)",
+        lambda m: f"{m.group(1)}:{m.group(2)}" + (
+            f":{m.group(3)}" if m.group(3) else ""), text)
+    # AM/PM dinh lien 10:00PM/10:00p.m/10:00 p.m: migration/SePay/JS
+    # doc duoc, runtime event/stored tra rac (vong 229).
+    text = re.sub(
+        r"(?<=[\s\d])([AaPp])\.[Mm]\.?(?=$|\s|[+-])",
+        lambda m: " " + m.group(1).upper() + "M", text)
+    text = re.sub(
+        r"([\s\d])([AaPp][Mm])\.?(?=$|\s|[+-]|[Zz](?:$|\s))",
+        lambda m: m.group(1) + (
+            "" if m.group(1).isspace() else " ") + m.group(2).upper(),
+        text)
+    return text
+
+
+def _iso_week_date(text: str) -> date | None:
+    """Ngày tuần ISO thuần '2026-W50-3'/'2026W503' -> ngày thật,
+    khớp runtime: ngày thuần là nửa đêm địa phương, không phải nửa
+    đêm UTC như fromisoformat từng cho."""
+    match = re.fullmatch(r"(\d{4})-?[Ww](\d{2})(?:-?(\d))?", text)
+    if not match:
+        return None
+    try:
+        return date.fromisocalendar(
+            int(match.group(1)), int(match.group(2)),
+            int(match.group(3) or 1))
+    except ValueError:
+        return None
+
+
+def _offset_delta(text: str) -> timedelta | None:
+    """Offset cuối chuỗi -> timedelta; phút/giây >= 60 hoặc tổng
+    >= 24 giờ là offset rác, fromisoformat vẫn lặng lẽ gập thành
+    offset khác (+07:99 thành +08:39) làm instant lệch."""
+    match = re.search(
+        r"([Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)$", text)
+    if not match:
+        return None
+    raw = match.group(1)
+    if raw in ("Z", "z"):
+        return timedelta(0)
+    parts = _split_offset_body(raw[1:])
+    if parts is None:
+        return None
+    hours, minutes, seconds = parts
+    delta = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    return delta if raw[0] == "+" else -delta
+
+
+def _iso_ordinal_date(text: str) -> date | None:
+    """Ngay ordinal ISO thuan '2026-343'/'2026343' -> ngay that nhu
+    tuan ISO: ngay thu 366 chi nam nhuan moi co, khong tu lan sang
+    nam sau (vong 229)."""
+    match = re.fullmatch(r"(\d{4})-(\d{3})|(\d{4})(\d{3})", text)
+    if not match:
+        return None
+    year = int(match.group(1) or match.group(3))
+    day_of_year = int(match.group(2) or match.group(4))
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    if day_of_year < 1 or day_of_year > 365 + leap:
+        return None
+    try:
+        return date(year, 1, 1) + timedelta(days=day_of_year - 1)
+    except ValueError:
+        return None
+
+
+def _ordinal_prefix_iso(text: str) -> tuple[str, bool]:
+    """Tien to ordinal kem gio ve ngay ISO; dang ordinal rac
+    (2026-366 kem gio) bao invalid de khong roi xuong duong khac."""
+    match = re.match(r"^(\d{4}-\d{3}|\d{7})(?=[ T])", text)
+    if not match:
+        return text, False
+    day = _iso_ordinal_date(match.group(1))
+    if day is None:
+        return text, True
+    return day.isoformat() + text[match.end():], False
+
+
+def _epoch_date_value(value: object) -> date | None:
+    """Ngay o cot ngay dang epoch giay/mili/micro: cot *_at epoch doc
+    duoc ma cot ngay (valid_date ve ngay/start_date) tra rac thi ve
+    mat hieu luc (vong 229). Compact 20261209 (8 so) duoi nguong
+    epoch 2000 nen khong dung nhau."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        timestamp = float(value)
+    elif isinstance(value, str):
+        text = _clean_legacy_datetime_text(value)
+        if not re.fullmatch(
+                r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
+            return None
+        timestamp = float(text)
+    else:
+        return None
+    if not math.isfinite(timestamp) or timestamp <= 0:
+        return None
+    while timestamp > 10_000_000_000:
+        timestamp /= 1000
+    if not (946_684_800 <= timestamp <= 4_102_444_800):
+        return None
+    return datetime.fromtimestamp(
+        timestamp, tz=timezone.utc).astimezone().date()
+
+
+# Hau to IANA (Asia/Bangkok, [Asia/Bangkok], (Asia/Bangkok), bracket
+# fold America/New_York kem offset) moi duong tra rac (vong 229).
+# Windows khong co tzdata thi zoneinfo khong doc duoc hau het ten
+# mui: mui khong DST pho bien dung bang offset co dinh, bracket kem
+# offset thi offset la chuan (phan biet fold), hau to DST khong
+# offset chi doc khi may co tzdata.
+_IANA_FIXED_OFFSETS = {
+    "Asia/Bangkok": 420, "Asia/Ho_Chi_Minh": 420, "Asia/Saigon": 420,
+    "Asia/Phnom_Penh": 420, "Asia/Vientiane": 420,
+    "Asia/Jakarta": 420, "Asia/Makassar": 480, "Asia/Jayapura": 540,
+    "Asia/Singapore": 480, "Asia/Kuala_Lumpur": 480,
+    "Asia/Manila": 480, "Asia/Shanghai": 480, "Asia/Chongqing": 480,
+    "Asia/Hong_Kong": 480, "Asia/Taipei": 480, "Asia/Tokyo": 540,
+    "Asia/Seoul": 540, "Asia/Kolkata": 330, "Asia/Calcutta": 330,
+    "Asia/Dhaka": 360, "Asia/Kathmandu": 345, "Asia/Katmandu": 345,
+    "Asia/Yangon": 390, "Asia/Rangoon": 390, "Asia/Dubai": 240,
+    "Asia/Karachi": 300, "Asia/Tashkent": 300, "Asia/Almaty": 300,
+    "Asia/Novosibirsk": 420, "Europe/Moscow": 180,
+    "Europe/Istanbul": 180, "Asia/Istanbul": 180,
+    "Australia/Perth": 480, "Australia/Brisbane": 600,
+    "UTC": 0, "Etc/UTC": 0, "Etc/GMT": 0,
+}
+_IANA_KNOWN_ZONES = set(_IANA_FIXED_OFFSETS) | {
+    "America/New_York", "America/Chicago", "America/Denver",
+    "America/Los_Angeles", "America/Toronto", "America/Vancouver",
+    "America/Sao_Paulo", "America/Mexico_City", "Europe/London",
+    "Europe/Paris", "Europe/Berlin", "Europe/Madrid", "Europe/Rome",
+    "Australia/Sydney", "Australia/Melbourne", "Australia/Adelaide",
+    "Pacific/Auckland", "Africa/Cairo", "Asia/Beirut",
+    "Asia/Jerusalem", "Asia/Tehran", "Pacific/Fiji",
+}
+_IANA_ZONE_PATTERN = r"[A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+)+"
+
+
+def _iana_zone_known(zone: str) -> bool:
+    if zone in _IANA_KNOWN_ZONES:
+        return True
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(zone)
+        return True
+    except Exception:
+        return False
+
+
+def _extract_iana_zone(text: str):
+    """Hau to IANA -> (gio tuong khong offset, ten mui, offset|None);
+    khong co dang IANA tra None, ten mui la/offset rac tra False."""
+    match = (
+        re.search(r"\[(" + _IANA_ZONE_PATTERN + r")\]\s*$", text)
+        or re.search(r"\s*\((" + _IANA_ZONE_PATTERN + r")\)\s*$", text)
+        or re.search(r"\s+(" + _IANA_ZONE_PATTERN + r")\s*$", text))
+    if not match:
+        return None
+    zone = match.group(1)
+    wall = _normalize_time_notation(text[:match.start()].strip())
+    if not wall or not _iana_zone_known(zone):
+        return False
+    offset = None
+    # Offset chi khi gio tuong co gio: khong an "-09" cua ngay ISO.
+    if re.search(r"\d{1,2}:\d{2}|\d{6}(?:\.\d+)?$|[T ]\d{1,2}$",
+                 wall):
+        offset_match = re.search(
+            r"([Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)$", wall)
+        if offset_match:
+            offset = _offset_delta(wall)
+            if offset is None:
+                return False
+            wall = wall[:offset_match.start()].strip()
+    return wall, zone, offset
+
+
+def _iana_instant(wall: datetime, zone: str,
+                  offset: timedelta | None) -> datetime | None:
+    """Instant UTC cua gio tuong trong mui IANA: bracket kem offset
+    thi offset chuan (fold phan biet bang offset), offset lech mui
+    co dinh la rac."""
+    if offset is not None:
+        fixed = _IANA_FIXED_OFFSETS.get(zone)
+        if fixed is not None and offset != timedelta(minutes=fixed):
+            return None
+        return (wall - offset).replace(tzinfo=timezone.utc)
+    fixed = _IANA_FIXED_OFFSETS.get(zone)
+    if fixed is not None:
+        return (wall - timedelta(minutes=fixed)).replace(
+            tzinfo=timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        return wall.replace(
+            tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _vietnamese_date_iso(text: str) -> str:
+    """Ngày dạng Việt '09 tháng 12 năm 2026' (có/không dấu, có/không
+    tiền tố 'ngày') về ISO, khớp runtime services._vietnamese_date_iso
+    để mở lại DB không lệch giờ/ngày với lúc app đang chạy."""
+    text = re.sub(r"^(?:ng[aà]y)\s+", "", text, flags=re.IGNORECASE)
+    return re.sub(
+        r"^(\d{1,2})\s+th[aá]ng\s+(\d{1,2})\s+n[aă]m\s+(\d{4})\b",
+        lambda m: (
+            f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-"
+            f"{int(m.group(1)):02d}"),
+        text, flags=re.IGNORECASE)
+
+
+def _month_name_to_iso(text: str) -> str:
+    """Tên tháng tiếng Anh ('09 Dec 2026', 'Dec 09, 2026', cả viết
+    tắt 'Sept.'/'Sept') về ISO, khớp runtime. Ngày thứ tự ('9th Dec
+    2026') và gạch nối/chéo/chấm ('09-Dec-2026') cũng vậy."""
+    sep = r"[\s\-/.,]+"
+    text = re.sub(
+        rf"^(\d{{1,2}})(?:st|nd|rd|th)?{sep}{_LEGACY_MONTH_PATTERN}"
+        rf"{sep}(\d{{4}})\b",
+        lambda m: (
+            f"{m.group(3)}-"
+            f"{_LEGACY_MONTH_NAMES[m.group(2)[:3].lower()]:02d}-"
+            f"{int(m.group(1)):02d}"),
+        text, flags=re.IGNORECASE)
+    text = re.sub(
+        rf"^{_LEGACY_MONTH_PATTERN}{sep}(\d{{1,2}})(?:st|nd|rd|th)?"
+        rf"{sep}(\d{{4}})\b",
+        lambda m: (
+            f"{m.group(3)}-"
+            f"{_LEGACY_MONTH_NAMES[m.group(1)[:3].lower()]:02d}-"
+            f"{int(m.group(2)):02d}"),
+        text, flags=re.IGNORECASE)
+    return re.sub(
+        rf"^(\d{{4}}){sep}{_LEGACY_MONTH_PATTERN}{sep}"
+        rf"(\d{{1,2}})(?:st|nd|rd|th)?\b",
+        lambda m: (
+            f"{m.group(1)}-"
+            f"{_LEGACY_MONTH_NAMES[m.group(2)[:3].lower()]:02d}-"
+            f"{int(m.group(3)):02d}"),
+        text, flags=re.IGNORECASE)
 
 
 def _legacy_date_value(raw: object) -> date | None:
@@ -1865,13 +2484,102 @@ def _legacy_date_value(raw: object) -> date | None:
     không được cắt thành ngày hợp lệ rồi chuẩn hóa thành nửa đêm."""
     if isinstance(raw, float) and raw.is_integer():
         raw = int(raw)
-    text = _clean_legacy_datetime_text(raw)
+    epoch_day = _epoch_date_value(raw)
+    if epoch_day is not None:
+        return epoch_day
+    text = _strip_weekday_prefix(_clean_legacy_datetime_text(raw))
+    text = re.sub(
+        r"\s*\((" + _IANA_ZONE_PATTERN + r")\)\s*$", r" \1", text)
+    comment = re.search(r"\s*\(([^()]*)\)\s*$", text)
+    if comment and not re.search(r"\d", comment.group(1)):
+        text = text[:comment.start()].strip()
+    week_day = _iso_week_date(text)
+    if week_day is not None:
+        return week_day
+    ordinal_day = _iso_ordinal_date(text)
+    if ordinal_day is not None:
+        return ordinal_day
+    week_prefix = re.match(r"^(\d{4}-?[Ww]\d{2}(?:-?\d)?)(?=[ T])", text)
+    if week_prefix:
+        week_day = _iso_week_date(week_prefix.group(1))
+        if week_day is not None:
+            text = week_day.isoformat() + text[week_prefix.end():]
+    text, ordinal_invalid = _ordinal_prefix_iso(text)
+    if ordinal_invalid:
+        return None
+    # Tên tháng đời cũ là cùng ngày với ISO như runtime vòng 142:
+    # không chuẩn hóa khi mở DB thì ngày khuyến mại/hồ sơ dạng
+    # '11 Dec 2026' giữ nguyên văn và bị coi rác. Giờ kiểu Việt
+    # '10h30'/'p.m.' cũng vậy.
+    text = _normalize_time_notation(
+        _month_name_to_iso(_vietnamese_date_iso(text)))
+    iana = _extract_iana_zone(text)
+    if iana is False:
+        return None
+    if iana:
+        wall, _zone, offset = iana
+        if offset is not None:
+            sign = "+" if offset >= timedelta(0) else "-"
+            total = abs(int(offset.total_seconds()))
+            wall = (f"{wall}{sign}{total // 3600:02d}:"
+                    f"{(total % 3600) // 60:02d}")
+        return _legacy_date_value(wall)
+    # Đuôi giờ phải là giờ thật: 25:99:99/999999/13:00 PM/+07:99
+    # không được cắt thành ngày hợp lệ rồi chuẩn hóa thành nửa đêm.
+    tail = re.search(
+        r"(?:[T ]|,\s*)(?:(\d{1,2}):(\d{1,2})"
+        r"(?::(\d{1,2})(?:[.,]\d+)?)?|(\d{1,2}))"
+        r"\s*([AaPp][Mm])?"
+        r"\s*([Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?"
+        r"|[Ii][Cc][Tt]|[Gg][Mm][Tt](?:[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?"
+        r"|[Uu][Tt](?:[Cc](?:[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?)?"
+        rf"|{_LEGACY_ZONE_NAME_PATTERN})?$",
+        text, re.IGNORECASE)
+    if tail:
+        hour = int(tail.group(1) or tail.group(4))
+        minute = int(tail.group(2) or 0)
+        second = int(tail.group(3) or 0)
+        ampm = tail.group(5)
+        offset = tail.group(6) or ""
+        if minute > 59 or second > 59:
+            return None
+        if ampm:
+            if not 1 <= hour <= 12:
+                return None
+        elif hour > 24 or (hour == 24 and (minute or second)):
+            return None
+        if offset[:1] in ("+", "-"):
+            if _split_offset_body(offset[1:]) is None:
+                return None
+        # Offset số sau tên múi (GMT+24:00/GMT+7:60) cũng phải hợp lệ.
+        zone_offset = re.search(
+            r"([+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)$", offset)
+        if zone_offset and _split_offset_body(
+                zone_offset.group(1)[1:]) is None:
+            return None
+    compact_tail = re.search(
+        r"(?:[T ]|,\s*)(\d{2})(\d{2})(\d{2})?(?:\.\d+)?"
+        r"\s*(?:[AaPp][Mm])?\s*(?:[Zz]|[+-]\d{1,2}(?::?\d{2})?"
+        rf"(?::\d{{2}})?|{_LEGACY_ZONE_NAME_PATTERN})?$",
+        text, re.IGNORECASE)
+    if compact_tail and not tail:
+        hour = int(compact_tail.group(1))
+        minute = int(compact_tail.group(2))
+        second = int(compact_tail.group(3) or 0)
+        if (minute > 59 or second > 59 or hour > 24
+                or (hour == 24 and (minute or second))):
+            return None
     suffix = (
         r"(?:(?:[T ]|,\s*)(?:"
-        r"\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?"
+        r"(?:\d{1,2}:\d{1,2}(?::\d{1,2}(?:[.,]\d+)?)?|\d{1,2})"
         r"\s*(?:[AaPp][Mm])?"
-        r"\s*(?:[Zz]|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)?"
-        r"|\d{6}(?:\.\d+)?|\d{4}))?")
+        r"\s*(?:[Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?"
+        r"|[Ii][Cc][Tt]|[Gg][Mm][Tt](?:[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?"
+        r"|[Uu][Tt](?:[Cc](?:[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?)?"
+        rf"|{_LEGACY_ZONE_NAME_PATTERN})?"
+        r"|(?:\d{6}(?:\.\d+)?|\d{4})\s*(?:[AaPp][Mm])?"
+        r"\s*(?:[Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?"
+        rf"|{_LEGACY_ZONE_NAME_PATTERN})?))?")
     for pattern, order in (
             (r"(\d{4})-(\d{1,2})-(\d{1,2})" + suffix, (0, 1, 2)),
             (r"(\d{4})(\d{2})(\d{2})" + suffix, (0, 1, 2)),
@@ -1880,7 +2588,7 @@ def _legacy_date_value(raw: object) -> date | None:
             (r"(\d{1,2})-(\d{1,2})-(\d{4})" + suffix, (2, 1, 0)),
             (r"(\d{4})\.(\d{1,2})\.(\d{1,2})" + suffix, (0, 1, 2)),
             (r"(\d{1,2})\.(\d{1,2})\.(\d{4})" + suffix, (2, 1, 0))):
-        match = re.fullmatch(pattern, text)
+        match = re.fullmatch(pattern, text, re.IGNORECASE)
         if not match:
             continue
         parts = [int(match.group(index + 1)) for index in order]
@@ -1906,6 +2614,7 @@ def _normalize_legacy_date_columns(conn: sqlite3.Connection) -> None:
         "invoices": ("due_date",),
         "expenses": ("spent_on",),
         "member_measurements": ("measured_on",),
+        "day_tickets": ("valid_date",),
     }
     tables = {
         row[0] for row in conn.execute(
@@ -1955,9 +2664,14 @@ def _legacy_money_value(raw: object) -> int:
         # zero-width/khoảng trắng trong lòng số hoặc thập phân toàn 0
         # ('100.000,00') là số nguyên thật, không phải rác: về 0 là
         # mất tiền và hóa đơn thành trả đủ.
+        # Chữ số Ả Rập/Devanagari đã lưu là cùng số tiền như runtime
+        # vòng 143: về 0 khi mở DB là mất tiền/công nợ.
         text = "".join(
-            ch for ch in unicodedata.normalize("NFKC", raw)
-            if unicodedata.category(ch) not in {"Cf", "Zl", "Zp"}
+            str(unicodedata.digit(ch))
+            if unicodedata.category(ch) == "Nd" else ch
+            for ch in unicodedata.normalize("NFKC", raw)
+            if unicodedata.category(ch)
+            not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
         if re.fullmatch(r"[+-]?[0-9]+", text):
             value = int(text)
@@ -1995,7 +2709,8 @@ def _legacy_version_value(raw: object) -> int:
     elif isinstance(raw, str):
         text = "".join(
             ch for ch in unicodedata.normalize("NFKC", raw)
-            if unicodedata.category(ch) not in {"Cf", "Zl", "Zp"}
+            if unicodedata.category(ch)
+            not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
         if re.fullmatch(r"[+-]?[0-9]+", text):
             value = int(text)
@@ -2038,10 +2753,18 @@ def _legacy_method_value(raw: object) -> str:
         ch for ch in unicodedata.normalize("NFKD", lowered)
         if unicodedata.category(ch) != "Mn").replace("đ", "d")
     key = re.sub(r"[^a-z0-9]", "", folded)
-    if key in {"cash", "tienmat", "cashpayment", "cod"}:
+    if key in {"cash", "tienmat", "cashpayment", "cod",
+               "cashondelivery", "thanhtoantienmat",
+               "tienmattaiquay", "tratienmat"}:
         return "cash"
     if key in {"transfer", "chuyenkhoan", "banktransfer",
-               "vietqr", "qr", "qrcode", "sepay"}:
+               "vietqr", "qr", "qrcode", "sepay",
+               "transferpayment", "paymenttransfer",
+               "chuyenkhoanquetqr", "quetqr", "chuyenkhoannganhang",
+               "ck", "thanhtoanchuyenkhoan",
+               "chuyenkhoanquanganhang", "quetmaqr", "maqr",
+               "chuyenkhoanqr", "thanhtoanqr", "internetbanking",
+               "mobilebanking"}:
         return "transfer"
     return text
 
@@ -2090,6 +2813,22 @@ def _legacy_timestamp(raw: object, *, local_wall: bool) -> str | None:
     text = _clean_legacy_datetime_text(raw)
     if not text:
         return None
+    iana = _extract_iana_zone(text)
+    if iana is False:
+        return None
+    if iana:
+        wall_text, zone, offset = iana
+        wall_canonical = _legacy_timestamp(wall_text, local_wall=True)
+        if wall_canonical is None:
+            return None
+        wall = datetime.strptime(wall_canonical, "%Y-%m-%d %H:%M:%S")
+        instant = _iana_instant(wall, zone, offset)
+        if instant is None:
+            return None
+        converted = (
+            instant.astimezone() if local_wall
+            else instant.astimezone(timezone.utc))
+        return converted.strftime("%Y-%m-%d %H:%M:%S")
     if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", text):
         try:
             datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
@@ -2131,6 +2870,111 @@ def _legacy_timestamp(raw: object, *, local_wall: bool) -> str | None:
         except (ValueError, OverflowError):
             return None
 
+    # Tuần ISO thuần là ngày thuần: nửa đêm địa phương như runtime,
+    # không phải nửa đêm UTC của fromisoformat. Tuần kèm giờ đổi
+    # tiền tố về ngày ISO rồi đi đường ISO naive = UTC như runtime.
+    week_day = _iso_week_date(text)
+    if week_day is not None:
+        return finish_wall(datetime(
+            week_day.year, week_day.month, week_day.day))
+    ordinal_day = _iso_ordinal_date(text)
+    if ordinal_day is not None:
+        return finish_wall(datetime(
+            ordinal_day.year, ordinal_day.month, ordinal_day.day))
+    week_prefix = re.match(r"^(\d{4}-?[Ww]\d{2}(?:-?\d)?)(?=[ T])", text)
+    if week_prefix:
+        week_day = _iso_week_date(week_prefix.group(1))
+        if week_day is not None:
+            text = week_day.isoformat() + text[week_prefix.end():]
+    text, ordinal_invalid = _ordinal_prefix_iso(text)
+    if ordinal_invalid:
+        return None
+    # Giờ kiểu Việt '10h30' là giờ tường: chuẩn hóa hai chấm nhưng
+    # gắn cờ để nhánh ISO naive không coi thành UTC.
+    h_wall = bool(re.search(
+        r"(?<=[\sT,])\d{1,2}(?:[hH]|\s*(?:gi[o\u1edd]|gio)\b)"
+        r"|(?<=\s)(?:l[u\u00fa]c|luc)\s+\d"
+        r"|(?<=[\sT,])\d{1,2}\.\d{2}(?:\.\d{2})?(?=$|\s|[+-])"
+        r"|rưỡi|ruoi|kém|kem",
+        text, flags=re.IGNORECASE))
+    text = _normalize_time_notation(text)
+    # Thu trong tuan/chu thich cuoi khong so: runtime doc gio tuong,
+    # migration bo tien to/chu thich roi doc ISO naive thanh UTC thi
+    # mo lai app gio lech ca mui. Gan co gio tuong nhu ten thang.
+    weekday_wall = _strip_weekday_prefix(text) != text
+    text = _strip_weekday_prefix(text)
+
+    # Tên tháng/hậu tố ICT-GMT-UTC đời cũ (09 Dec 2026 10:00 ICT)
+    # máy quét/bảng tính ghi được nhưng chuẩn hóa bỏ qua thì báo cáo
+    # mất lượt thật: đổi tên tháng về ISO và hậu tố về offset số,
+    # giữ cờ giờ tường vì tên tháng naive là giờ địa phương.
+    month_wall = False
+    # Chú thích cuối RFC 2822 ("+0000 (UTC)") không mang giờ: bỏ
+    # để offset trước nó đọc được; chú thích mang số ("(GMT+7)")
+    # giữ nguyên để không cắt thành giờ thật.
+    comment = re.search(r"\s*\(([^()]*)\)\s*$", text)
+    comment_wall = bool(
+        comment and not re.search(r"\d", comment.group(1)))
+    if comment_wall:
+        text = text[:comment.start()].strip()
+    # Ngày Việt đổi về ISO vẫn là giờ tường địa phương như tên
+    # tháng (month_wall): không gắn cờ thì nhánh ISO naive dưới
+    # coi thành UTC, lệch 7 tiếng so với lúc app đang chạy.
+    vietnamese_wall = bool(re.search(
+        r"^(?:ng[aà]y\s+)?\d{1,2}\s+th[aá]ng\s+\d{1,2}\s+n[aă]m"
+        r"\s+\d{4}\b",
+        text, flags=re.IGNORECASE))
+    text = _vietnamese_date_iso(text)
+    replaced = _month_name_to_iso(text)
+    if replaced != text:
+        month_wall = True
+        text = replaced
+    # Offset kèm giây (GMT+7:30:15) và khoảng trắng giữa tên múi với
+    # offset (GMT +7) cũng là cùng mốc như runtime: không nhận ở đây
+    # thì migration giữ nguyên văn, mở lại app giờ lượt vào/tiền lệch
+    # với lúc app đang chạy (runtime đã đọc được qua _parse_event_datetime).
+    tz_suffix = re.search(
+        r"\s+(ICT|GMT|UTC|UT|" + _LEGACY_ZONE_NAME_PATTERN[3:-1] + r")"
+        r"\s*([+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?$",
+        text, re.IGNORECASE)
+    if tz_suffix:
+        suffix = tz_suffix.group(2)
+        zone_name = tz_suffix.group(1).upper()
+        if suffix and zone_name not in ("ICT", "GMT", "UTC", "UT"):
+            return None
+        if suffix:
+            sign = suffix[0]
+            parts = _split_offset_body(suffix[1:])
+            if parts is None:
+                return None
+            offset_hours, offset_minutes, offset_seconds = parts
+        elif zone_name == "ICT":
+            sign, offset_hours, offset_minutes, offset_seconds = "+", 7, 0, 0
+        elif zone_name in _LEGACY_ZONE_NAME_OFFSETS:
+            zone_minutes = _LEGACY_ZONE_NAME_OFFSETS[zone_name]
+            sign = "+" if zone_minutes >= 0 else "-"
+            offset_hours = abs(zone_minutes) // 60
+            offset_minutes = abs(zone_minutes) % 60
+            offset_seconds = 0
+        else:
+            sign, offset_hours, offset_minutes, offset_seconds = "+", 0, 0, 0
+        text = text[:tz_suffix.start()] + (
+            f"{sign}{offset_hours:02d}:{offset_minutes:02d}"
+            + (f":{offset_seconds:02d}" if offset_seconds else ""))
+
+    # Chỉ-giờ rút gọn ('2026-12-09 22', '09 Dec 2026 22' đã đổi về
+    # ISO kèm cờ month_wall, '2026-12-09 22-05:00' sau đổi tên múi):
+    # pad về HH:00:00 để đường generic giữ đúng cờ giờ tường/UTC,
+    # thay vì rơi xuống fromisoformat coi mọi dạng thành UTC.
+    hour_only = re.fullmatch(
+        r"(.+?)[ T](\d{1,2})(\s*[AaPp][Mm])?"
+        r"(\s*(?:[Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?))?",
+        text)
+    if hour_only and _legacy_date_value(hour_only.group(1)) is not None:
+        text = (
+            f"{hour_only.group(1)} {int(hour_only.group(2)):02d}:00:00"
+            f"{hour_only.group(3) or ''}{hour_only.group(4) or ''}")
+
     joined = re.fullmatch(
         r"(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?(?:\.\d+)?", text)
     if joined:
@@ -2169,11 +3013,48 @@ def _legacy_timestamp(raw: object, *, local_wall: bool) -> str | None:
         moment = build_wall(day, hour, minute, second, ampm)
         return finish_wall(moment) if moment is not None else None
 
+    # Ngày + giờ compact (2026-12-09 100000): đường generic dưới
+    # trích ngày rồi mặc định nửa đêm làm mất giờ thật, giờ compact
+    # rác (999999) cũng thành nửa đêm thay vì giữ nguyên.
+    date_compact = re.fullmatch(
+        r"(.+?)(?:[ T]|,\s*)(\d{2})(\d{2})(\d{2})?(?:\.\d+)?"
+        r"\s*([AaPp][Mm])?"
+        r"\s*([Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?",
+        text)
+    if date_compact:
+        day = _legacy_date_value(date_compact.group(1))
+        if day is not None:
+            moment = build_wall(
+                day, int(date_compact.group(2)),
+                int(date_compact.group(3)),
+                int(date_compact.group(4) or 0),
+                date_compact.group(5))
+            if moment is None:
+                return None
+            offset = date_compact.group(6)
+            if not offset:
+                return finish_wall(moment)
+            if offset in ("Z", "z"):
+                aware = moment.replace(tzinfo=timezone.utc)
+            else:
+                sign = 1 if offset[0] == "+" else -1
+                parts = _split_offset_body(offset[1:])
+                if parts is None:
+                    return None
+                offset_hours, offset_minutes, offset_seconds = parts
+                aware = moment.replace(tzinfo=timezone(sign * timedelta(
+                    hours=offset_hours, minutes=offset_minutes,
+                    seconds=offset_seconds)))
+            converted = (
+                aware.astimezone() if local_wall
+                else aware.astimezone(timezone.utc))
+            return converted.strftime("%Y-%m-%d %H:%M:%S")
+
     match = re.fullmatch(
         r"(.+?)(?:(?:[ T]|,\s*)(\d{1,2}):(\d{1,2})"
-        r"(?::(\d{1,2})(?:\.\d+)?)?"
+        r"(?::(\d{1,2})(?:[.,]\d+)?)?"
         r"\s*([AaPp][Mm])?"
-        r"\s*([Zz]|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)?)?",
+        r"\s*([Zz]|[+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)?)?",
         text)
     if match and (match.group(2) is not None or ":" not in text):
         day = _legacy_date_value(match.group(1))
@@ -2192,14 +3073,11 @@ def _legacy_timestamp(raw: object, *, local_wall: bool) -> str | None:
                 if offset in ("Z", "z"):
                     aware = moment.replace(tzinfo=timezone.utc)
                 else:
-                    digits = offset[1:].replace(":", "")
                     sign = 1 if offset[0] == "+" else -1
-                    offset_hours = int(digits[:2])
-                    offset_minutes = int(digits[2:4] or 0)
-                    offset_seconds = int(digits[4:6] or 0)
-                    if (offset_hours > 23 or offset_minutes >= 60
-                            or offset_seconds >= 60):
+                    parts = _split_offset_body(offset[1:])
+                    if parts is None:
                         return None
+                    offset_hours, offset_minutes, offset_seconds = parts
                     delta = timedelta(
                         hours=offset_hours, minutes=offset_minutes,
                         seconds=offset_seconds)
@@ -2209,9 +3087,13 @@ def _legacy_timestamp(raw: object, *, local_wall: bool) -> str | None:
                     aware.astimezone() if local_wall
                     else aware.astimezone(timezone.utc))
                 return converted.strftime("%Y-%m-%d %H:%M:%S")
-            if iso_day and match.group(2) is not None and not ampm:
+            if (iso_day and match.group(2) is not None and not ampm
+                    and not month_wall and not vietnamese_wall
+                    and not h_wall and not weekday_wall
+                    and not comment_wall):
                 # ISO naive là UTC như CURRENT_TIMESTAMP; cột lịch
-                # giữ nguyên giờ tường.
+                # giữ nguyên giờ tường. Tên tháng/ngày Việt đã đổi
+                # về ISO ở trên vẫn là giờ tường địa phương.
                 moment = build_wall(day, hour, minute, second, None)
                 if moment is None:
                     return None
@@ -2221,12 +3103,15 @@ def _legacy_timestamp(raw: object, *, local_wall: bool) -> str | None:
         if match.group(2) is not None:
             return None
 
+    # Gio cham rac con lai sau chuan hoa (10.99/25.00): fromisoformat
+    # doc thanh gio le thap phan 10:00:00.99 roi cat cut thanh 10:00
+    # (vong 229). Gio cham hop le da thanh hai cham o tren.
+    if re.search(r"(?<=[\sT,])\d{1,2}\.\d+(?=$|\s|[+-])", text):
+        return None
     offset_match = re.search(
-        r"([+-]\d{2}(?::?\d{2})?(?::\d{2})?)$", text)
+        r"([+-]\d{1,2}(?::?\d{2})?(?::\d{2})?)$", text)
     if offset_match:
-        digits = offset_match.group(1)[1:].replace(":", "")
-        if (int(digits[:2]) > 23 or int(digits[2:4] or 0) >= 60
-                or int(digits[4:6] or 0) >= 60):
+        if _split_offset_body(offset_match.group(1)[1:]) is None:
             return None
     iso = re.sub(r"[Zz]$", "+00:00", text)
     iso = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", iso)
@@ -2451,7 +3336,17 @@ def _normalize_legacy_money(conn: sqlite3.Connection) -> None:
                 updates[amount_col] = amount
             if method_col and method_col in present:
                 method = _legacy_method_value(row[method_col])
-                if method != row[method_col]:
+                # Phương thức lạ ('momo', 'card') _legacy_method_value
+                # chỉ cắt khoảng trắng rồi trả nguyên văn: đưa vào
+                # UPDATE thì vỡ CHECK method IN ('cash','transfer')
+                # rồi nhánh except IntegrityError xóa luôn cả dòng dù
+                # số tiền thật (đơn bán/phiếu thu ' momo ' mất hẳn
+                # khi mở lại app, vòng 159). Chỉ chuẩn hóa khi về
+                # được một trong hai giá trị schema cho phép; phương
+                # thức lạ giữ nguyên văn như dòng 'card' vốn đã sống
+                # sót, runtime vẫn hiện đúng nhãn đó.
+                if method != row[method_col] and method in {
+                        "cash", "transfer"}:
                     updates[method_col] = method
             if time_col and time_col in present:
                 if moment is not None and moment != row[time_col]:
@@ -2495,8 +3390,22 @@ def _normalize_legacy_money(conn: sqlite3.Connection) -> None:
         paid = max(
             paid_by_invoice.get(row["id"], 0)
             - refund_by_invoice.get(row["id"], 0), 0)
-        raw_status = str(row["status"] or "").strip().lower()
-        if raw_status == "cancelled":
+        # Status toàn giác/vô hình/'canceled' là đã hủy như runtime:
+        # so nguyên văn thì mở lại DB ghi đè thành unpaid, hóa đơn
+        # đã hủy sống lại thu tiếp được.
+        # Status tiếng Việt như nhãn giao diện ('đã hủy') và chèn dấu
+        # tổ hợp ('cancel\u0301led') là đã hủy như runtime vòng 218:
+        # NFKC gộp dấu vào chữ nên tách NFD rồi bỏ Mn/Me trước khi so,
+        # không thì mở lại DB hóa đơn đã hủy sống lại thành unpaid.
+        raw_status = "".join(
+            ch for ch in unicodedata.normalize(
+                "NFD", unicodedata.normalize(
+                    "NFKC", str(row["status"] or "")))
+            if unicodedata.category(ch)
+            not in {"Cf", "Zl", "Zp", "Mn", "Me"}
+        ).strip().lower()
+        raw_status = " ".join(raw_status.split())
+        if raw_status in {"cancelled", "canceled", "đa huy", "da huy"}:
             status = "cancelled"
         elif paid >= total - discount:
             status = "paid"
@@ -2636,11 +3545,23 @@ def _normalize_legacy_subscription_refs(conn: sqlite3.Connection) -> None:
                 parsed = None
                 if isinstance(raw, float) and raw.is_integer():
                     parsed = int(raw)
-                elif isinstance(raw, str) and re.fullmatch(
-                        r"[+-]?[0-9]+",
-                        unicodedata.normalize("NFKC", raw).strip()):
-                    parsed = int(
-                        unicodedata.normalize("NFKC", raw).strip())
+                elif isinstance(raw, str):
+                    # Mã liên kết chèn dấu tổ hợp/chữ số Ả Rập là cùng
+                    # mã như runtime _safe_id_or_none: giữ nguyên thì
+                    # mở DB mã nullable về NULL, gói mất liên kết
+                    # (vòng 216).
+                    id_text = "".join(
+                        str(unicodedata.digit(ch))
+                        if unicodedata.category(ch) == "Nd" else ch
+                        for ch in unicodedata.normalize("NFKC", raw)
+                        if unicodedata.category(ch)
+                        not in {"Cf", "Zl", "Zp", "Mn", "Me"}
+                        and not ch.isspace())
+                    if re.fullmatch(r"[+-]?[0-9]+", id_text):
+                        parsed = int(id_text)
+                    elif re.fullmatch(r"[+-]?[0-9]+[.,]0+", id_text):
+                        parsed = int(re.split(
+                            r"[.,]", id_text, maxsplit=1)[0])
                 if parsed is not None and abs(parsed) <= 10**15:
                     # device_id máy lạ không có trong face_devices:
                     # giữ số mồ côi vỡ FK lúc migration (enrollments/
@@ -2852,28 +3773,43 @@ def _normalize_legacy_soft_delete_status_plan(
                         f"UPDATE {table} SET deleted_at = NULL"
                         " WHERE id = ?", (row_id,))
     status_columns = {
+        # 'canceled' một chữ l của đăng ký là đã hủy như runtime
+        # vòng 201/hóa đơn vòng 143: giữ nguyên thì mở lại DB gói đã
+        # hủy gia hạn/đổi tiếp được.
         "subscriptions": ("status", {"active", "expired", "changed",
-                                     "cancelled"}),
-        "checkins": ("result", {"accepted", "rejected"}),
+                                     "cancelled"},
+                          {"canceled": "cancelled",
+                           "đang tap": "active", "dang tap": "active",
+                           "đang hoat đong": "active",
+                           "dang hoat dong": "active",
+                           "đa huy": "cancelled", "da huy": "cancelled",
+                           "đa đoi": "changed", "da doi": "changed",
+                           "đa đoi goi": "changed",
+                           "da doi goi": "changed",
+                           "het han": "expired"}),
+        "checkins": ("result", {"accepted", "rejected"}, {}),
         "member_face_enrollments": ("status", {"pending", "enrolled",
-                                               "disabled"}),
+                                               "disabled"}, {}),
         "pt_sessions": ("status", {"scheduled", "completed", "cancelled",
-                                   "no_show"}),
+                                   "no_show"}, {}),
         "class_bookings": ("status", {"booked", "waitlist", "cancelled",
-                                      "attended", "no_show"}),
+                                      "attended", "no_show"}, {}),
         "face_events": ("result", {"accepted", "rejected", "duplicate",
-                                   "enrolled", "checkin", "checkout"}),
+                                   "enrolled", "checkin", "checkout"}, {}),
     }
-    for table, (column, allowed) in status_columns.items():
+    for table, (column, allowed, aliases) in status_columns.items():
         if column not in columns(table) or "id" not in columns(table):
             continue
         for row in conn.execute(
                 f"SELECT id, {column} AS value FROM {table}").fetchall():
             canonical = "".join(
                 ch for ch in unicodedata.normalize(
-                    "NFKC", str(row["value"] or ""))
-                if unicodedata.category(ch) not in {"Cf", "Zl", "Zp"}
+                    "NFD", unicodedata.normalize(
+                        "NFKC", str(row["value"] or "")))
+                if unicodedata.category(ch)
+                not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             ).strip().lower()
+            canonical = aliases.get(canonical, canonical)
             if canonical in allowed and canonical != row["value"]:
                 conn.execute(
                     f"UPDATE {table} SET {column} = ? WHERE id = ?",
@@ -2890,6 +3826,13 @@ def _normalize_legacy_soft_delete_status_plan(
                     "NFKC", str(raw_source or ""))
                 if unicodedata.category(ch) not in {"Cf", "Zl", "Zp"}
             ).strip().lower()
+            # Nguồn dấu phân cách face-scan/manual_entry là cùng
+            # nguồn face/manual như runtime vòng 145.
+            compact = re.sub(r"[\s_\-./]+", "", canonical)
+            if compact in {"face", "facescan", "scanface"}:
+                canonical = "face"
+            elif compact in {"manual", "manualentry"}:
+                canonical = "manual"
             if canonical in {"manual", "face"} and canonical != row["source"]:
                 conn.execute(
                     "UPDATE checkins SET source = ? WHERE id = ?",
@@ -2948,7 +3891,12 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
             and unicodedata.category(ch) not in {"Cf", "Zl", "Zp"}
             else " " for ch in text)
         text = " ".join(text.split())
-        return text if any(ch.isalnum() for ch in text) else ""
+        # Tên/snapshot chỉ ký hiệu (⭐) là nhãn thật như runtime
+        # vòng 217: đòi chữ/số thì mở lại DB tên thành
+        # "Khuyến mại không tên", snapshot về rỗng.
+        return text if any(
+            ch.isalnum() or unicodedata.category(ch).startswith("S")
+            for ch in text) else ""
 
     def recoverable_int(raw: object) -> int | None:
         if isinstance(raw, bool) or raw is None:
@@ -2961,11 +3909,27 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
             raw = bytes(raw).decode("utf-8", errors="ignore")
         if not isinstance(raw, str):
             return None
-        text = unicodedata.normalize("NFKC", raw).strip()
+        # Dạng bảng tính còn cứu được như runtime vòng 157: nhóm nghìn
+        # kèm thập phân toàn 0, thập phân toàn 0, nhóm số bằng khoảng
+        # trắng, chữ số thập phân Unicode — cùng một số nguyên, không
+        # phải rác; số lẻ thật vẫn không cứu được.
+        text = "".join(
+            str(unicodedata.digit(ch))
+            if unicodedata.category(ch) == "Nd" else ch
+            for ch in unicodedata.normalize("NFKC", raw)
+            if unicodedata.category(ch)
+            not in {"Cf", "Zl", "Zp", "Mn", "Me"}
+            and not ch.isspace())
         if re.fullmatch(r"[+-]?[0-9]+", text):
             value = int(text)
         elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
             value = int(re.sub(r"[.,]", "", text))
+        elif re.fullmatch(
+                r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+[.,]0+", text):
+            head = re.split(r"[.,]0+$", text)[0]
+            value = int(re.sub(r"[.,]", "", head))
+        elif re.fullmatch(r"[+-]?[0-9]+[.,]0+", text):
+            value = int(re.split(r"[.,]", text, maxsplit=1)[0])
         else:
             return None
         return value if abs(value) <= 10**15 else None
@@ -3001,7 +3965,57 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
                         ch for ch in canonical
                         if unicodedata.category(ch)
                         not in {"Cf", "Zl", "Zp"})
-                    canonical = canonical.strip().lower()
+                    canonical = canonical.strip()
+                    # Dấu phân cách/camelCase (discount-fixed,
+                    # newMember) là cùng enum với snake_case chuẩn
+                    # như runtime vòng 142. Dấu tổ hợp/nhãn tiếng
+                    # Việt ('giảm phần trăm', 'gia hạn') cũng vậy
+                    # như runtime vòng 217: bỏ dấu thanh rồi tra
+                    # bảng nhãn, không thì mở lại DB vẫn inactive.
+                    canonical = re.sub(
+                        r"(?<=[a-z0-9])(?=[A-Z])", "_", canonical)
+                    canonical = "".join(
+                        ch for ch in unicodedata.normalize(
+                            "NFD", canonical)
+                        if unicodedata.category(ch)
+                        not in {"Mn", "Me"})
+                    canonical = canonical.replace(
+                        "đ", "d").replace("Đ", "D")
+                    canonical = re.sub(
+                        r"[^A-Za-z0-9]+", "_", canonical)
+                    canonical = canonical.strip("_").lower()
+                    canonical = {
+                        "giam_phan_tram": "discount_percent",
+                        "giam_theo_phan_tram": "discount_percent",
+                        "giam_theo": "discount_percent",
+                        "phan_tram": "discount_percent",
+                        "giam_tien_co_dinh": "discount_fixed",
+                        "giam_tien": "discount_fixed",
+                        "giam_co_dinh": "discount_fixed",
+                        "tang_ngay": "bonus_days",
+                        "tang_them_ngay": "bonus_days",
+                        "tang_ngay_tap": "bonus_days",
+                        "tang_them_ngay_tap": "bonus_days",
+                        "cong_ngay": "bonus_days",
+                        "tat_ca": "all", "moi_dang_ky": "all",
+                        "tat_ca_dang_ky": "all",
+                        "moi_thanh_vien": "all",
+                        "tat_ca_thanh_vien": "all",
+                        "hoi_vien_moi": "new_member",
+                        "thanh_vien_moi": "new_member",
+                        "nguoi_moi": "new_member",
+                        "khach_moi": "new_member",
+                        "chi_thanh_vien_moi": "new_member",
+                        "thanh_vien_moi_dang_ky_lan_dau": "new_member",
+                        "chi_thanh_vien_moi_dang_ky_lan_dau":
+                            "new_member",
+                        "dang_ky_lan_dau": "new_member",
+                        "gia_han": "renewal", "chi_gia_han": "renewal",
+                        "thanh_vien_gia_han": "renewal",
+                        "chi_thanh_vien_gia_han": "renewal",
+                        "hoi_vien_gia_han": "renewal",
+                        "dang_ky_gia_han": "renewal",
+                    }.get(canonical, canonical)
                     if canonical in allowed and canonical != row[column]:
                         updates[column] = canonical
                 for column in ("discount_value", "bonus_days",
@@ -3017,11 +4031,25 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
                         updates[column] = parsed
                 if "plan_id" in wanted:
                     raw = row["plan_id"]
-                    if raw not in (None, ""):
+                    if raw == "":
+                        # plan_id rỗng là "mọi gói" như runtime, nhưng
+                        # để nguyên chuỗi rỗng thì vỡ khóa ngoại tới
+                        # plans(id): bản sao lưu chứa nó không được
+                        # _backup_file_ok tin, health báo 0 bản khôi
+                        # phục (vòng 208). Hạ về NULL, giữ is_active.
+                        updates["plan_id"] = None
+                    elif raw is not None:
                         parsed = recoverable_int(raw)
                         if parsed is not None and parsed > 0:
                             if not isinstance(raw, int):
                                 updates["plan_id"] = parsed
+                        elif parsed == 0:
+                            # plan_id = 0 đời cũ là "mọi gói" như
+                            # payload vòng 172 và luật vòng 187: hạ về
+                            # NULL như guard sửa từng phần, KHÔNG tắt
+                            # chương trình (chỉ rác/âm mới tắt).
+                            if not (isinstance(raw, int) and raw == 0):
+                                updates["plan_id"] = None
                         else:
                             # Gói áp dụng rác ghi lại nguyên văn vỡ FK,
                             # hạ NULL kèm tắt như sửa từng phần vòng 82
@@ -3078,6 +4106,13 @@ def _rename_schema_collisions(conn: sqlite3.Connection) -> None:
             suffix = "__legacy_view"
         elif kind in ("table", "view") and name.lower() in index_names:
             suffix = "__legacy_table" if kind == "table" else "__legacy_view"
+        elif kind == "index" and name.lower() in _TABLE_COLUMNS:
+            # Chỉ mục trùng tên bảng nghiệp vụ (index 'members' trên
+            # bảng khác) làm CREATE TABLE vỡ "there is already an
+            # index named ..." và app không mở được (vòng 178): đổi
+            # tên chỉ mục lạ, bảng thật được tạo sau đó. Trigger cùng
+            # tên thì CREATE TABLE vẫn mở được nên không đụng tới.
+            suffix = "__legacy_index"
         elif kind in ("view", "index", "trigger") \
                 and name.lower() in reserved_tmp:
             # View/index/trigger trùng tên bảng tạm rebuild:
@@ -3115,39 +4150,137 @@ def _rename_schema_collisions(conn: sqlite3.Connection) -> None:
 def migrate(conn: sqlite3.Connection, added_columns: set[tuple[str, str]] | None = None) -> None:
     _rename_schema_collisions(conn)
     _rebuild_broken_shape_tables(conn)
+    _recovered_needs_rebuild = False
     # Rebuild promotions tắt giữa chừng sau khi DROP bảng cũ: dữ liệu
     # nằm ở promotions_new còn promotions vừa được SCHEMA tạo trống.
     # Khôi phục bảng tạm thay vì để dữ liệu khuyến mại mồ côi.
-    if conn.execute(
+    _promo_tmp = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'"
-        " AND name = 'promotions_new'"
-    ).fetchone():
+        " AND lower(name) = 'promotions_new'"
+    ).fetchone()
+    if _promo_tmp:
+        _promo_tmp_name = _promo_tmp[0]
         new_columns = {
-            row[1] for row in conn.execute("PRAGMA table_info(promotions_new)")
+            row[1].lower() for row in conn.execute(
+                f"PRAGMA table_info({_quote_ident(_promo_tmp_name)})")
         }
-        main_exists = conn.execute(
+        _promo_main = conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
-            " AND name = 'promotions'"
+            " AND lower(name) = 'promotions'"
         ).fetchone()
+        main_exists = _promo_main is not None
         main_empty = (
-            main_exists is None
-            or conn.execute("SELECT COUNT(*) FROM promotions").fetchone()[0] == 0
+            not main_exists
+            or conn.execute(
+                f"SELECT COUNT(*) FROM {_quote_ident(_promo_main[0])}"
+            ).fetchone()[0] == 0
         )
         if (
             main_empty
-            and {"id", "name", "benefit_type"} <= new_columns
-            and conn.execute("SELECT COUNT(*) FROM promotions_new").fetchone()[0] > 0
+            and {"name", "benefit_type"} <= new_columns
+            and conn.execute(
+                f"SELECT COUNT(*) FROM {_quote_ident(_promo_tmp_name)}"
+            ).fetchone()[0] > 0
         ):
             conn.commit()
             conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 if main_exists:
-                    conn.execute("DROP TABLE promotions")
-                conn.execute("ALTER TABLE promotions_new RENAME TO promotions")
+                    conn.execute(f"DROP TABLE {_quote_ident(_promo_main[0])}")
+                conn.execute(
+                    f"ALTER TABLE {_quote_ident(_promo_tmp_name)}"
+                    " RENAME TO promotions")
                 conn.commit()
+                # Bảng tạm đời cũ thiếu cột id: rowid là danh tính cũ,
+                # rebuild sau vòng khôi phục đánh id theo rowid thay
+                # vì để bảng chính thiếu id làm mọi truy vấn vỡ.
+                if "id" not in new_columns:
+                    _recovered_needs_rebuild = True
             finally:
                 conn.commit()
                 conn.execute("PRAGMA foreign_keys = ON")
+    # Bảng tạm rebuild sót của mọi bảng còn lại: rebuild tắt giữa chừng
+    # sau khi DROP bảng cũ mà chưa kịp RENAME thì dữ liệu nằm ở
+    # <bảng>__qlgym_new còn bảng chính vừa được SCHEMA tạo trống.
+    # Chỉ promotions_new/app_settings_new từng có đường khôi phục
+    # riêng; các bảng khác thì dữ liệu mồ côi trong bảng tạm, mở lại
+    # app là mất hẳn (vòng 178). Chỉ khôi phục khi bảng chính trống
+    # (tắt sau DROP) và bảng tạm có dòng: tắt trước DROP thì bảng
+    # chính vẫn giữ dữ liệu thật, bảng tạm chỉ là bản sao.
+    # app_settings cũng rebuild qua app_settings__qlgym_new như mọi
+    # bảng (app_settings_new là bảng tạm của _ensure_app_settings,
+    # không phải của rebuild): bỏ qua nó là cài đặt VietQR/DAHAHI
+    # mồ côi trong bảng tạm (vòng 208). Bảng tạm thiếu cột id nhưng
+    # còn cột nghiệp vụ vẫn khôi phục rồi rebuild theo rowid.
+    for _table in _TABLE_COLUMNS:
+      for _tmp_name in [
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")
+            if re.fullmatch(
+                rf"{re.escape(_table)}__qlgym_(?:new|rebuild[0-9]*)",
+                row[0], re.IGNORECASE)
+      ]:
+        _tmp_columns = {
+            row[1].lower() for row in conn.execute(
+                f"PRAGMA table_info({_quote_ident(_tmp_name)})")
+        }
+        _main_row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND lower(name) = ?", (_table,)
+        ).fetchone()
+        _main_exists = _main_row is not None
+        _main_empty = (
+            not _main_exists
+            or conn.execute(
+                f"SELECT COUNT(*) FROM {_quote_ident(_main_row[0])}"
+            ).fetchone()[0] == 0
+        )
+        if not _main_empty and _table == "users" and _main_exists:
+            # Bản app cũ mở trước đã seed admin mặc định vào bảng
+            # chính trống sau crash: bảng chính chỉ còn đúng tài
+            # khoản seed đó thì dữ liệu thật vẫn nằm ở bảng tạm,
+            # không khôi phục là mất mọi tài khoản thật (vòng 208).
+            _main_columns = {
+                row[1].lower()
+                for row in conn.execute("PRAGMA table_info(users)")}
+            if {"username", "password_hash", "role",
+                    "is_active"} <= _main_columns:
+                _seed_rows = conn.execute(
+                    "SELECT username, password_hash, role, is_active"
+                    " FROM users").fetchall()
+                if len(_seed_rows) == 1:
+                    _seed = _seed_rows[0]
+                    _main_empty = (
+                        _seed[0] == "admin" and _seed[2] == "admin"
+                        and _seed[3] == 1
+                        and verify_password("admin123", _seed[1]))
+        _identity = "key" if _table == "app_settings" else "id"
+        _tmp_usable = _identity in _tmp_columns or (
+            _table != "app_settings"
+            and bool(_tmp_columns & set(_TABLE_COLUMNS[_table])))
+        if (
+            _main_empty
+            and _tmp_usable
+            and conn.execute(
+                f"SELECT COUNT(*) FROM {_quote_ident(_tmp_name)}"
+            ).fetchone()[0] > 0
+        ):
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                if _main_exists:
+                    conn.execute(f"DROP TABLE {_quote_ident(_main_row[0])}")
+                conn.execute(
+                    f"ALTER TABLE {_quote_ident(_tmp_name)}"
+                    f" RENAME TO {_quote_ident(_table)}")
+                conn.commit()
+                if _identity not in _tmp_columns:
+                    _recovered_needs_rebuild = True
+            finally:
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = ON")
+    if _recovered_needs_rebuild:
+        _rebuild_broken_shape_tables(conn)
     # Thêm mọi cột còn thiếu trước, backfill sau: câu UPDATE backfill dùng
     # cả promotions.bonus_days lẫn subscriptions.promotion_id, DB cũ thiếu
     # cột nào cũng sập ngay lúc nâng cấp nếu chạy backfill trước.
@@ -3463,6 +4596,68 @@ def _file_lock(lock_path: Path):
 
 
 @contextlib.contextmanager
+def cross_process_lock(lock_path: Path, timeout: float = 0.0):
+    """Giữ khóa file xuyên tiến trình tối đa `timeout` giây.
+
+    flock/msvcrt không có thời hạn chờ: thử khóa không chặn rồi ngủ
+    ngắn tới hết hạn, yield True nếu giữ được, False nếu hết giờ.
+    Không tạo được file khóa thì yield True để app vẫn chạy như cũ
+    (khóa là lớp bảo vệ thêm, như _file_lock)."""
+    import time as _time
+
+    try:
+        import fcntl as _fcntl
+    except ImportError:  # Windows
+        _fcntl = None
+    handle = None
+    locked = False
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, "a+b")
+    except OSError:
+        yield True
+        return
+    deadline = _time.monotonic() + max(float(timeout or 0.0), 0.0)
+    try:
+        while True:
+            if _fcntl is not None:
+                try:
+                    _fcntl.flock(
+                        handle.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    pass
+            else:
+                import msvcrt
+
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    pass
+            if _time.monotonic() >= deadline:
+                break
+            _time.sleep(0.05)
+        yield locked
+    finally:
+        if locked:
+            try:
+                if _fcntl is not None:
+                    _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)
+                else:
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        handle.close()
+
+
+@contextlib.contextmanager
 def _init_file_lock(path: Path):
     """Khóa file xuyên tiến trình quanh mở/nâng cấp DB.
 
@@ -3475,7 +4670,7 @@ def _init_file_lock(path: Path):
 
 
 def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
-    path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    path = _resolve_db_path(db_path).resolve()
     # Khóa toàn bộ quá trình mở/nâng cấp: nhiều luồng cùng mở DB lần đầu
     # (máy quét + trình duyệt dồn lúc khởi động) trước đây cùng ALTER TABLE
     # một cột và sập "duplicate column name". Khóa file lo phần hai tiến
@@ -3509,6 +4704,12 @@ def init_db(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection
                 if isinstance(value, (bytes, bytearray)):
                     value = bytes(value).decode("utf-8", errors="ignore")
                 text = unicodedata.normalize("NFKC", str(value or ""))
+                # Tên/vai trò dấu tổ hợp (ad\u0301min) là cùng
+                # admin như services đã canonical: không bỏ dấu thì
+                # seed thêm admin/admin123 thừa (vòng 207).
+                text = "".join(
+                    ch for ch in unicodedata.normalize("NFD", text)
+                    if unicodedata.category(ch) not in {"Mn", "Me"})
                 return "".join(
                     ch for ch in text
                     if unicodedata.category(ch) not in {"Cf", "Zl", "Zp"}
@@ -3542,7 +4743,7 @@ def db_session(db_path: str | os.PathLike[str] | None = None):
     Khắc phục lỗi `with init_db() as conn:` trong sqlite3 không gọi `conn.close()`
     gây rò rỉ file handle trên Windows và chạy lại migrate() ở mọi request HTTP.
     """
-    path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    path = _resolve_db_path(db_path).resolve()
     sig = _db_signature(path)
     with _INIT_LOCK:
         needs_init = sig is None or _INITIALIZED_DBS.get(path) != sig
@@ -3580,6 +4781,13 @@ def _backup_file_ok(path: Path) -> bool:
     try:
         if not path.is_file() or path.stat().st_size == 0:
             return False
+        # File phụ -wal/-journal còn dữ liệu thì bản sao lưu một file
+        # không tự khôi phục được (immutable bỏ qua WAL): tin nó là
+        # health báo có đường khôi phục giả.
+        for suffix in ("-wal", "-journal"):
+            sidecar = Path(f"{path}{suffix}")
+            if sidecar.is_file() and sidecar.stat().st_size > 0:
+                return False
         check = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=5.0)
         try:
             if str(check.execute("PRAGMA quick_check").fetchone()[0]) != "ok":
@@ -3593,11 +4801,14 @@ def _backup_file_ok(path: Path) -> bool:
                 row[0].lower() for row in check.execute(
                     "SELECT name FROM sqlite_master WHERE type = 'table'")
             }
-            # Thiếu bảng lõi gói/hóa đơn/thanh toán/ra vào thì khôi
-            # phục vào là mất lịch sử tiền/tập: bản nông chỉ có
-            # users+members không được tin là bản sao lưu hôm nay.
-            if not {"users", "members", "plans", "subscriptions",
-                    "invoices", "payments", "checkins"} <= tables:
+            # Thiếu bất kỳ bảng nghiệp vụ nào thì khôi phục vào là
+            # mất hẳn miền dữ liệu đó: bản nông đủ bảng lõi nhưng
+            # thiếu expenses/products/sales/refunds/promotions/
+            # app_settings... vẫn được tin là bản hôm nay nên
+            # auto_backup không tạo lại bản đầy đủ, chi phí/bán
+            # hàng/cài đặt không có đường khôi phục (vòng 208).
+            # Thiếu cột đời cũ vẫn tin: migration tự bổ sung cột.
+            if not set(_TABLE_COLUMNS) <= tables:
                 return False
             for table, core in (
                     ("users", {"username", "password_hash"}),
@@ -3607,7 +4818,37 @@ def _backup_file_ok(path: Path) -> bool:
                                        "start_date", "end_date"}),
                     ("invoices", {"member_id", "total_vnd"}),
                     ("payments", {"invoice_id", "amount_vnd"}),
-                    ("checkins", {"member_id", "checkin_at"})):
+                    ("checkins", {"member_id", "checkin_at"}),
+                    # Bảng phụ chỉ còn cột id (schema nông) cũng là
+                    # bản sao lưu mất miền dữ liệu đó: đủ tên bảng
+                    # (vòng 208) nhưng chi phí/cài đặt/khuyến mại/
+                    # sản phẩm/bán hàng/hoàn tiền không khôi phục
+                    # được mà vẫn được tin là bản hôm nay (vòng 223).
+                    ("promotions", {"name", "benefit_type"}),
+                    ("subscription_freezes",
+                     {"subscription_id", "member_id",
+                      "frozen_from", "frozen_until"}),
+                    ("expenses", {"spent_on", "amount_vnd"}),
+                    ("face_devices", {"name"}),
+                    ("member_face_enrollments",
+                     {"member_id", "external_member_id"}),
+                    ("face_events",
+                     {"external_member_id", "result", "occurred_at"}),
+                    ("app_settings", {"key", "value"}),
+                    ("refunds", {"invoice_id", "amount_vnd"}),
+                    ("trainers", {"full_name"}),
+                    ("pt_sessions",
+                     {"trainer_id", "member_id", "scheduled_at",
+                      "price_vnd"}),
+                    ("audit_logs", {"action", "created_at"}),
+                    ("class_sessions", {"title", "starts_at"}),
+                    ("class_bookings", {"session_id", "member_id"}),
+                    ("products", {"name", "price_vnd", "stock"}),
+                    ("sales", {"product_id", "total_vnd"}),
+                    ("day_tickets",
+                     {"member_id", "valid_date", "price_vnd"}),
+                    ("member_measurements",
+                     {"member_id", "measured_on"})):
                 cols = {
                     row[1].lower()
                     for row in check.execute(
@@ -3626,6 +4867,12 @@ def _backup_file_ok(path: Path) -> bool:
 def _backup_has_data(path: Path) -> bool:
     """Bản sao lưu có dữ liệu nghiệp vụ thật không (hội viên/hóa đơn/...)."""
     try:
+        # Dữ liệu còn nằm trong WAL cạnh bản sao lưu cũng là dữ liệu
+        # thật: coi rỗng thì prune/sao lưu force đè mất.
+        for suffix in ("-wal", "-journal"):
+            sidecar = Path(f"{path}{suffix}")
+            if sidecar.is_file() and sidecar.stat().st_size > 0:
+                return True
         check = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=5.0)
         try:
             tables = {
@@ -3634,8 +4881,13 @@ def _backup_has_data(path: Path) -> bool:
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
             }
-            for table in ("members", "subscriptions", "invoices", "payments",
-                          "checkins", "sales", "expenses"):
+            # Gói/khuyến mại/sản phẩm/cài đặt VietQR-DAHAHI cũng là dữ
+            # liệu thật: bản sao lưu chỉ có chúng mà coi rỗng thì sao
+            # lưu force từ DB trống đè mất. Chỉ loại users (admin seed
+            # mặc định ở DB trống cũng có) khỏi phép xét.
+            for table in _TABLE_COLUMNS:
+                if table == "users":
+                    continue
                 actual = tables.get(table)
                 if actual is not None and check.execute(
                     f"SELECT EXISTS(SELECT 1 FROM {_quote_ident(actual)})"
@@ -3657,7 +4909,7 @@ def auto_backup_db(
     """Sao lưu dưới khóa file xuyên tiến trình: bản snapshot cũ bắt đầu
     trước nhưng ghi đè sau không được đè mất bản mới hơn của bản app
     kia; xoay vòng prune cũng không chạy xen nhau."""
-    src_path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    src_path = _resolve_db_path(db_path).resolve()
     if not src_path.is_file():
         return None
     backups_dir = src_path.parent / "backups"
@@ -3688,7 +4940,7 @@ def _auto_backup_db_once(
         keep = max(int(keep_days), 1)
     except (TypeError, ValueError, OverflowError):
         keep = 10
-    src_path = Path(db_path or os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve()
+    src_path = _resolve_db_path(db_path).resolve()
     if not src_path.is_file():
         return None
     backups_dir = src_path.parent / "backups"
@@ -3706,6 +4958,20 @@ def _auto_backup_db_once(
         # Chỉ xoay vòng file sao lưu theo ngày do app tạo: file tên lạ trong
         # thư mục (bản chép tay qlgym-manual.db...) không bị xóa oan, và
         # cũng không chiếm suất keep_days đẩy bản hôm nay ra bị xóa.
+        def _remove_backup_file(path: Path) -> None:
+            # Xóa cả file phụ -wal/-shm/-journal cạnh bản sao lưu: chỉ
+            # xóa file .db thì file phụ ở lại, tích rác trong thư mục
+            # backups và bản cùng tên sau này có thể bị áp WAL cũ.
+            for candidate in (
+                    path,
+                    Path(f"{path}-wal"),
+                    Path(f"{path}-shm"),
+                    Path(f"{path}-journal")):
+                try:
+                    candidate.unlink()
+                except OSError:
+                    pass
+
         try:
             existing = sorted(
                 (p for p in backups_dir.glob("qlgym-*.db") if _is_real_backup_file(p)),
@@ -3722,24 +4988,27 @@ def _auto_backup_db_once(
         newest_names = {p.name for p in existing[:keep]}
         valid = []
         for candidate in existing:
-            if _backup_file_ok(candidate) or _backup_has_data(candidate):
+            if _backup_file_ok(candidate):
                 valid.append(candidate)
+            elif _backup_has_data(candidate):
+                # Có dữ liệu nhưng không khôi phục được (thiếu bảng
+                # lõi, lỗi khóa ngoại...): giữ như file rác trong cửa
+                # sổ mới nhất (có thể đang được chép tay vào), nhưng
+                # KHÔNG chiếm suất keep_days của bản khôi phục được —
+                # trước đây nó đẩy bản tốt cũ ra khỏi vòng giữ.
+                if candidate.name not in newest_names:
+                    _remove_backup_file(candidate)
             elif candidate.name not in newest_names:
-                try:
-                    candidate.unlink()
-                except OSError:
-                    pass
+                _remove_backup_file(candidate)
         for old_file in valid[keep:]:
-            try:
-                old_file.unlink()
-            except OSError:
-                pass
+            _remove_backup_file(old_file)
         # File tạm sao lưu ghi dở (app tắt giữa chừng) quá 1 giờ thì dọn;
         # file tạm mới có thể đang được tiến trình khác ghi, giữ nguyên.
         import time as _time
 
         try:
-            tmp_files = list(backups_dir.glob(".qlgym-*.tmp"))
+            tmp_files = list(backups_dir.glob(".qlgym-*.tmp")) + list(
+                backups_dir.glob("qlgym-*.tmp"))
         except OSError:
             tmp_files = []
         for tmp_file in tmp_files:
@@ -3748,14 +5017,46 @@ def _auto_backup_db_once(
                     tmp_file.unlink()
             except OSError:
                 pass
+        # File phụ mồ côi (file .db đã bị xóa tay/mất, chỉ còn
+        # -wal/-shm/-journal) không thuộc bản sao lưu nào nên prune
+        # theo bản .db không bao giờ dọn, tích rác mãi trong backups
+        # (vòng 208). Chỉ dọn bản cũ hơn 1 giờ: file phụ mới có thể
+        # đang được chép tay vào trước file .db.
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                sidecars = list(backups_dir.glob(f"qlgym-*.db{suffix}"))
+            except OSError:
+                sidecars = []
+            for sidecar in sidecars:
+                base_name = sidecar.name[:-len(suffix)]
+                if not re.fullmatch(
+                        r"qlgym-\d{4}-\d{2}-\d{2}\.db", base_name):
+                    continue
+                # Ngày không thật (qlgym-2020-13-01.db-wal) cũng là
+                # file phụ mồ côi của không gian tên app: bỏ qua thì
+                # nằm mãi trong backups (vòng 223). File .db cùng
+                # tên còn đó thì vẫn giữ ở kiểm tra exists dưới.
+                if (backups_dir / base_name).exists():
+                    continue
+                try:
+                    if sidecar.is_file() and sidecar.stat().st_mtime \
+                            < _time.time() - 3600:
+                        sidecar.unlink()
+                except OSError:
+                    pass
 
     if dest.is_file() and not force and _backup_file_ok(dest):
         # Vẫn xoay vòng: bản hôm nay đã có mà không dọn thì file cũ nằm mãi
         # tới ngày mai mới được xóa (keep_days giảm cũng không có tác dụng).
         # Bản hôm nay rỗng/hỏng thì không tin: tạo lại ở dưới, tránh prune
         # xóa bản cũ tốt trong khi bản hôm nay không khôi phục được.
-        prune()
-        return dest
+        # Bản hôm nay hợp lệ nhưng rỗng trong khi DB đã có dữ liệu thật
+        # (sao lưu lúc khởi động khi DB còn trống, rồi thêm hội viên
+        # trong ngày) cũng không tin là đã có đường khôi phục: tạo lại
+        # ở dưới thay vì trả bản rỗng. Bản tốt có dữ liệu thì giữ.
+        if _backup_has_data(dest) or not _backup_has_data(src_path):
+            prune()
+            return dest
     tmp_dest = backups_dir / f".{dest.name}.{secrets.token_hex(4)}.tmp"
     try:
         src_conn = sqlite3.connect(src_path, timeout=10.0)
@@ -3848,6 +5149,19 @@ def _unknown_face_event_ids(conn: sqlite3.Connection) -> list:
 
 
 def database_health(conn: sqlite3.Connection) -> dict:
+    # Đếm nhiều bảng + mặt lạ + toàn vẹn phải cùng một snapshot WAL:
+    # bản app kia commit chen giữa làm các số đếm thuộc hai thời điểm.
+    if conn.in_transaction:
+        return _database_health_body(conn)
+    conn.execute("BEGIN")
+    try:
+        return _database_health_body(conn)
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+
+
+def _database_health_body(conn: sqlite3.Connection) -> dict:
     db_file = db_file_for_conn(conn)
     db_size = db_file.stat().st_size if db_file and db_file.is_file() else 0
     wal_file = Path(f"{db_file}-wal") if db_file else None
@@ -3881,10 +5195,31 @@ def database_health(conn: sqlite3.Connection) -> dict:
     # Chỉ đếm bản sao lưu khôi phục được: file hỏng/rỗng đúng tên ngày
     # mà vẫn báo "có N bản, mới nhất hôm nay" thì quản trị viên tưởng
     # đã có đường khôi phục trong khi không có.
-    backups = [p for p in backups if _backup_file_ok(p)]
+    # Bản sao lưu rỗng chỉ là ảnh đúng của DB khi DB cũng trống: DB đã
+    # có dữ liệu thật (hội viên/hóa đơn/lượt vào...) mà bản sao lưu
+    # không có gì thì đó là đường khôi phục giả (cùng gốc KG1: bản
+    # rỗng tạo lúc khởi động khi DB còn trống).
     counts = {}
-    for table in ("members", "subscriptions", "invoices", "payments", "checkins", "face_events"):
+    for table in ("members", "subscriptions", "invoices", "payments", "checkins", "face_events", "day_tickets"):
         counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    # Dữ liệu nghiệp vụ không chỉ ở 6 bảng đếm hiển thị: DB chỉ có
+    # chi phí/sản phẩm/bán hàng/cài đặt VietQR mà bản sao lưu rỗng
+    # vẫn được đếm là có đường khôi phục, trái _backup_has_data đã
+    # xét mọi bảng trừ users seed (vòng 208).
+    existing_tables = {
+        row[0].lower() for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    has_business = any(counts.values()) or any(
+        table in existing_tables
+        and conn.execute(
+            f"SELECT EXISTS(SELECT 1 FROM {_quote_ident(table)})"
+        ).fetchone()[0]
+        for table in _TABLE_COLUMNS if table != "users")
+    backups = [
+        p for p in backups
+        if _backup_file_ok(p)
+        and (not has_business or _backup_has_data(p))
+    ]
     unknown_faces = len(_unknown_face_event_ids(conn))
     integrity = str(conn.execute("PRAGMA quick_check").fetchone()[0])
     return {
@@ -3919,6 +5254,10 @@ def optimize_database(conn: sqlite3.Connection, still_authorized=None) -> dict:
         conn.execute("BEGIN IMMEDIATE")
         began_first = True
     try:
+        if began_first:
+            # Đóng cửa/hạ quyền có thể đã commit trong lúc chờ khóa ghi
+            # SQLite: xét lại ngay trong khóa trước khi dọn dữ liệu.
+            _assert_still_authorized()
         converted = _migrate_inline_face_images(conn)
         # Mặt lạ biến thể/giờ dd-mm-yyyy: SQL nguyên văn đếm/xóa lệch
         # (lượt mới hôm qua bị coi cũ >7 ngày mà xóa mất).
@@ -3945,8 +5284,8 @@ def optimize_database(conn: sqlite3.Connection, still_authorized=None) -> dict:
         trimmed_payloads = 0
         for (event_id,) in conn.execute(
                 "SELECT id FROM face_events"
-                " WHERE id < COALESCE("
-                "   (SELECT MAX(id) - 200 FROM face_events), 0)"
+                " WHERE id NOT IN ("
+                "   SELECT id FROM face_events ORDER BY id DESC LIMIT 200)"
                 " AND raw_payload != '{}' AND raw_payload != ''").fetchall():
             if event_id in protected_ids:
                 continue
@@ -3971,24 +5310,72 @@ def optimize_database(conn: sqlite3.Connection, still_authorized=None) -> dict:
             conn.execute("BEGIN IMMEDIATE")
             began = True
         try:
+            if began:
+                _assert_still_authorized()
             # Ảnh còn được tham chiếu ở avatar_path hoặc bất cứ đâu trong
             # raw_payload (kể cả payload cắt cụt không phải JSON chuẩn): bắt
             # tên file bằng regex, cách tách chuỗi cũ xóa nhầm ảnh đang dùng
             # khi payload dạng {"avatar":(/faces/x.jpg)}.
             referenced: set[str] = set()
-            face_ref = re.compile(r"/faces/([^\s/\\\"'<>`]+)")
-            def _add_refs(text):
-                for name in face_ref.findall(text):
-                    referenced.add(name)
-                    # Payload cắt cụt {"avatar":(/faces/keep.jpg)}:
-                    # dấu đóng ngoặc dính vào tên file không phải
-                    # một phần tên thật.
-                    referenced.add(name.rstrip(".)}];,"))
+            face_ref = re.compile(r"(?i)faces/([^\"'<>`]+)")
 
-            for (ap,) in conn.execute("SELECT avatar_path FROM members WHERE avatar_path LIKE '%/faces/%'").fetchall():
-                _add_refs(str(ap or ""))
-            for (rp,) in conn.execute("SELECT raw_payload FROM face_events WHERE raw_payload LIKE '%/faces/%'").fetchall():
-                _add_refs(str(rp or ""))
+            def _ref_key(name: str) -> str:
+                # Tên file trên đĩa dạng NFD (chép từ macOS) và tham
+                # chiếu NFC là cùng một file; hoa/thường cũng vậy
+                # trên Windows: so nguyên văn thì optimize xóa mất
+                # ảnh đang được tham chiếu (vòng 208).
+                return unicodedata.normalize(
+                    "NFC", urllib.parse.unquote(name)).casefold()
+
+            def _add_refs(text):
+                # Tham chiếu đời cũ dạng URL-encoded, kèm query/fragment
+                # hoặc gạch chéo escape trong JSON vẫn là file đang
+                # dùng: bắt nguyên văn thì optimize xóa mất ảnh.
+                # Biến thể /FACES/, faces\..., faces/... tương đối,
+                # \u002ffaces\u002f... và tên file có khoảng trắng
+                # cũng là tham chiếu thật trong payload lịch sử
+                # (vòng 208).
+                if isinstance(text, (bytes, bytearray)):
+                    text = bytes(text).decode("utf-8", errors="ignore")
+                # Mã hóa dấu gạch/entity/slash Unicode/\\uXXXX và
+                # mã hóa kep %252F đều là tham chiếu thật (vòng 223).
+                decoded = _face_ref_candidate(text)
+                variants = {decoded, urllib.parse.unquote(decoded)}
+                variants.add(urllib.parse.unquote(
+                    urllib.parse.unquote(decoded)))
+                for variant in variants | {
+                        v.replace("\\/", "/").replace("\\", "/")
+                        for v in variants}:
+                    for name in face_ref.findall(variant):
+                        clean = name.lstrip("/").split("?", 1)[0] \
+                            .split("#", 1)[0].strip()
+                        # Payload cắt cụt {"avatar":(/faces/keep.jpg)}:
+                        # dấu đóng ngoặc dính vào tên file không phải
+                        # một phần tên thật.
+                        candidates = {
+                            clean.rstrip(".)}];,"),
+                            re.split(r"[\s,;}\]\)]", clean)[0]
+                            .rstrip(".)}];,"),
+                        }
+                        for candidate in candidates:
+                            if candidate:
+                                referenced.add(_ref_key(candidate))
+
+            # LIKE trên BLOB không khớp chuỗi: payload/avatar dạng
+            # BLOB chứa /faces/keep.jpg bị coi không ai tham chiếu
+            # rồi file bị xóa (vòng 223).
+            for (ap,) in conn.execute(
+                    "SELECT avatar_path FROM members"
+                    " WHERE avatar_path LIKE '%fac%'"
+                    " OR avatar_path LIKE '%ces%'"
+                    " OR typeof(avatar_path) = 'blob'").fetchall():
+                _add_refs(ap or "")
+            for (rp,) in conn.execute(
+                    "SELECT raw_payload FROM face_events"
+                    " WHERE raw_payload LIKE '%fac%'"
+                    " OR raw_payload LIKE '%ces%'"
+                    " OR typeof(raw_payload) = 'blob'").fetchall():
+                _add_refs(rp or "")
             import time as _time
 
             try:
@@ -3998,17 +5385,21 @@ def optimize_database(conn: sqlite3.Connection, still_authorized=None) -> dict:
             for f in entries:
                 if not f.is_file():
                     continue
+                # File tạm ghi dở đã cũ (>1 giờ, chắc chắn không còn luồng
+                # nào đang ghi) thì dọn dù tên có bắt đầu bằng dấu chấm
+                # hay không; file tạm mới giữ nguyên (vòng 178: "stale.tmp"
+                # cũ nằm lại mãi vì chỉ xét file dot-prefixed).
+                try:
+                    stale_tmp = f.name.endswith(".tmp") and f.stat().st_mtime < _time.time() - 3600
+                except OSError:
+                    stale_tmp = False
                 if f.name.startswith("."):
-                    # File tạm ghi dở đã cũ (>1 giờ, chắc chắn không còn luồng
-                    # nào đang ghi) thì dọn; file tạm mới giữ nguyên.
-                    try:
-                        stale_tmp = f.name.endswith(".tmp") and f.stat().st_mtime < _time.time() - 3600
-                    except OSError:
-                        stale_tmp = False
                     if not stale_tmp:
                         continue
-                elif f.name in referenced:
+                elif _ref_key(f.name) in referenced:
                     continue
+                elif stale_tmp:
+                    pass
                 elif f.suffix.lower() not in {
                     "", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"
                 }:
@@ -4031,7 +5422,9 @@ def optimize_database(conn: sqlite3.Connection, still_authorized=None) -> dict:
     except sqlite3.OperationalError:
         pass
     db_file = db_file_for_conn(conn)
+    _assert_still_authorized()
     backup_path = auto_backup_db(db_file, force=True) if db_file else None
+    _assert_still_authorized()
     health = database_health(conn)
     return {
         "converted_images": converted,

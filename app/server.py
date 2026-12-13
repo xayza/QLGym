@@ -12,6 +12,7 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -73,20 +74,98 @@ _DENIED_AUDIT_AT: dict[tuple[int, str, str], float] = {}
 _DENIED_AUDIT_LOCK = threading.Lock()
 
 
+def _normalized_api_path(path: str) -> str:
+    """Đường API biến thể (mã hóa %, gạch đôi, hoa thường, toàn giác,
+    dấu tổ hợp, ;params, đoạn . / ..) về dạng chuẩn để xét trái quyền:
+    so nguyên văn thì /api/invoices/ hay /api/%75sers trả 404 không
+    dấu vết, trong khi đường chuẩn bị chặn và ghi nhật ký (vòng 207).
+    Chỉ dùng để xét quyền/nhật ký, định tuyến vẫn theo đường gốc."""
+    text = str(path or "")
+    for _ in range(3):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    segments: list[str] = []
+    for segment in text.replace("\\", "/").split("/"):
+        segment = segment.split(";")[0].strip().lower()
+        segment = "".join(
+            ch for ch in unicodedata.normalize("NFD", segment)
+            if unicodedata.category(ch) not in {"Mn", "Me", "Cf"})
+        segment = unicodedata.normalize("NFKC", segment)
+        if segment in {"", "."}:
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return "/" + "/".join(segments)
+
+
+def _path_is(normalized: str, prefix: str) -> bool:
+    return normalized == prefix or normalized.startswith(prefix + "/")
+
+
+_KNOWN_API_RESOURCES = {
+    "dashboard", "members", "plans", "promotions", "subscriptions",
+    "invoices", "payments", "checkins", "face-events", "expenses",
+    "trainers", "pt-sessions", "classes", "class-bookings", "products",
+    "sales", "users", "audit-logs", "reports", "backup", "vietqr",
+    "day-tickets",
+    "settings", "data", "device-info", "dahahi", "shutdown",
+    "notifications", "login", "logout", "webhooks",
+}
+
+
 def _denied_audit_bucket(path: str) -> str:
     """Gom đường trái quyền về nhóm cố định để đổi hậu tố tùy ý không
-    lách được giới hạn một dòng/phút và không ghi URL khổng lồ vào DB."""
-    for prefix in ("/api/users", "/api/expenses", "/api/settings",
-                   "/api/payments", "/api/sales"):
-        if path.startswith(prefix):
-            return prefix
-    if path in {
-            "/api/invoices", "/api/reports", "/api/reports/export",
-            "/api/products", "/api/backup", "/api/vietqr",
-            "/api/vietqr/status", "/api/audit-logs", "/api/data/health",
-            "/api/data/optimize", "/api/device-info"}:
-        return path
+    lách được giới hạn một dòng/phút và không ghi URL khổng lồ vào DB.
+    Mỗi tài nguyên đã biết một nhóm riêng: gộp mọi đường lạ vào
+    /api/other thì PT thử members/plans/shutdown trong một phút chỉ
+    còn một dòng, admin không thấy lần thử đóng cửa (vòng 207)."""
+    normalized = _normalized_api_path(path)
+    parts = normalized.split("/")
+    if len(parts) >= 3 and parts[1] == "api":
+        resource = parts[2]
+        sub = parts[3] if len(parts) > 3 else ""
+        if resource == "settings":
+            return (f"/api/settings/{sub}" if sub in {"vietqr", "dahahi"}
+                    else "/api/settings")
+        if resource == "data":
+            return (f"/api/data/{sub}" if sub in {"health", "optimize"}
+                    else "/api/data")
+        if resource == "reports":
+            return "/api/reports/export" if sub == "export" else "/api/reports"
+        if resource == "vietqr":
+            return "/api/vietqr/status" if sub == "status" else "/api/vietqr"
+        if resource == "dahahi":
+            return (f"/api/dahahi/{sub}" if sub in {"sync", "import"}
+                    else "/api/dahahi")
+        if resource in _KNOWN_API_RESOURCES:
+            return f"/api/{resource}"
     return "/api/other"
+
+
+def _sensitive_denied(user: dict, normalized: str) -> bool:
+    """Đường nhạy cảm với vai trò này (dù biến thể/404/405) phải có
+    dấu vết như đường chuẩn bị chặn (vòng 207)."""
+    role = user.get("role")
+    if role == "trainer" and (
+            any(_path_is(normalized, prefix) for prefix in (
+                "/api/invoices", "/api/payments", "/api/reports",
+                "/api/expenses", "/api/sales", "/api/products",
+                "/api/backup", "/api/vietqr", "/api/device-info",
+                "/api/day-tickets",
+                "/api/data/health", "/api/data/optimize"))
+            or _path_is(normalized, "/api/users")
+            or _path_is(normalized, "/api/audit-logs")):
+        return True
+    if role != "admin" and any(_path_is(normalized, prefix) for prefix in (
+            "/api/users", "/api/audit-logs", "/api/expenses",
+            "/api/backup", "/api/data/health", "/api/data/optimize")):
+        return True
+    return False
 
 
 def _audit_access_denied(
@@ -94,48 +173,101 @@ def _audit_access_denied(
         action: str = "access_denied") -> None:
     """Truy cập trái quyền vào đường nhạy cảm phải có dấu vết cho admin,
     nhưng bấm lặp lại không được spam nhật ký: mỗi tài khoản + nhóm
-    đường chỉ ghi một dòng mỗi phút."""
+    đường chỉ ghi một dòng mỗi phút.
+
+    Xét/ghi dưới khóa ghi như mọi đường ghi, trước khóa chống spam:
+    lượt GET giữ khóa chống spam trong lúc ghi DB chờ khóa SQLite của
+    route ghi, route ghi lại chờ khóa chống spam là kẹt tới
+    busy_timeout và mất dòng audit GET. Đang đóng cửa/đã đóng cửa thì
+    bỏ ghi phụ sau sao lưu đóng cửa và không tiêu dấu chống spam."""
     user_id = user.get("id")
     if user_id is None:
         return
     now = time.time()
     bucket = _denied_audit_bucket(path)
     key = (int(user_id), action, bucket)
-    with _DENIED_AUDIT_LOCK:
-        last = _DENIED_AUDIT_AT.get(key, 0)
-        if isinstance(last, (int, float)) and 0 <= now - last < 60:
-            return
-        if len(_DENIED_AUDIT_AT) > 1000:
-            for stale in [k for k, stamp in _DENIED_AUDIT_AT.items()
-                          if not isinstance(stamp, (int, float))
-                          or not 0 <= now - stamp < 60]:
-                _DENIED_AUDIT_AT.pop(stale, None)
-        _DENIED_AUDIT_AT[key] = now
-    username = services._variant_text(
-        services._audit_text(user.get("username"), 128))
-    role = services._canonical_role(user.get("role")) or services._audit_text(
-        user.get("role"), 32)
-    if action == "settings_change_denied":
-        detail = f"Tài khoản {username} thử đổi cài đặt {bucket}"
-    else:
-        detail = (
-            f"Tài khoản {username} ({role}) bị chặn truy cập {bucket}")
-    try:
-        if conn is not None:
-            services.audit(conn, int(user_id), action, detail)
-            conn.commit()
-        else:
-            with db_session() as audit_conn:
+
+    def write_denied(audit_conn) -> None:
+        # Giữ khóa chống spam suốt lúc ghi: lượt song song chỉ bị chống
+        # spam sau khi lượt đầu ghi thành công; lượt đầu lỗi thì lượt
+        # sau ghi lại được, không bị nuốt khi chưa biết kết quả.
+        with _DENIED_AUDIT_LOCK:
+            last = _DENIED_AUDIT_AT.get(key, 0)
+            if isinstance(last, (int, float)) and 0 <= now - last < 60:
+                return
+            if len(_DENIED_AUDIT_AT) > 1000:
+                for stale in [k for k, stamp in _DENIED_AUDIT_AT.items()
+                              if not isinstance(stamp, (int, float))
+                              or not 0 <= now - stamp < 60]:
+                    _DENIED_AUDIT_AT.pop(stale, None)
+            username = services._variant_text(
+                services._audit_text(user.get("username"), 128))
+            role = services._canonical_role(
+                user.get("role")) or services._audit_text(
+                user.get("role"), 32)
+            if action == "settings_change_denied":
+                detail = f"Tài khoản {username} thử đổi cài đặt {bucket}"
+            else:
+                detail = (
+                    f"Tài khoản {username} ({role}) bị chặn truy cập {bucket}")
+            # Chống spam trong bộ nhớ chỉ đỡ một tiến trình: bản app
+            # kia vừa ghi cùng dòng trong một phút thì nhật ký DB là
+            # sổ chung, không ghi trùng (vòng 228).
+            try:
+                row = audit_conn.execute(
+                    "SELECT created_at FROM audit_logs"
+                    " WHERE user_id = ? AND action = ? AND detail = ?"
+                    " ORDER BY id DESC LIMIT 1",
+                    (int(user_id), action, detail)).fetchone()
+            except Exception:
+                row = None
+            if row is not None:
+                moment = services._stored_moment(row[0])
+                if moment is not None:
+                    age = now - moment.timestamp()
+                    if 0 <= age < 60:
+                        _DENIED_AUDIT_AT[key] = now - age
+                        return
+            _DENIED_AUDIT_AT[key] = now
+            try:
                 services.audit(audit_conn, int(user_id), action, detail)
                 audit_conn.commit()
-    except Exception:
-        # Ghi nhật ký lỗi (DB bận) mà giữ dấu chống spam thì dấu vết
-        # trái quyền mất hẳn và 60 giây sau vẫn bị nuốt: bỏ dấu để
-        # lần trái quyền kế tiếp ghi lại được.
-        with _DENIED_AUDIT_LOCK:
-            if _DENIED_AUDIT_AT.get(key) == now:
-                _DENIED_AUDIT_AT.pop(key, None)
+            except Exception:
+                # Ghi nhật ký lỗi (DB bận) mà giữ dấu chống spam thì dấu
+                # vết trái quyền mất hẳn và 60 giây sau vẫn bị nuốt: bỏ
+                # dấu để lần trái quyền kế tiếp ghi lại được.
+                if _DENIED_AUDIT_AT.get(key) == now:
+                    _DENIED_AUDIT_AT.pop(key, None)
 
+    def write_under_lock(audit_conn) -> None:
+        # Xét đóng cửa + ghi audit nguyên tử dưới khóa ghi SQLite:
+        # chỉ xét rồi ghi rời nhau thì bản app khác đóng cửa + sao
+        # lưu chen giữa hai bước, audit vẫn ghi sau sao lưu (vòng
+        # 228). Connection đã trong giao dịch của route ghi thì giao
+        # dịch đó đã giữ khóa từ lúc xét quyền.
+        began = False
+        if not audit_conn.in_transaction:
+            try:
+                audit_conn.execute("BEGIN IMMEDIATE")
+                began = True
+            except Exception:
+                return
+        try:
+            if services._shop_closed(audit_conn):
+                return
+            write_denied(audit_conn)
+        finally:
+            if began and audit_conn.in_transaction:
+                audit_conn.rollback()
+
+    with services.write_lock():
+        if _CLOSING.is_set():
+            return
+        if conn is not None:
+            write_under_lock(conn)
+        else:
+            with db_session() as audit_conn:
+                write_under_lock(audit_conn)
 
 def get_token_user(token: str, conn=None) -> dict | None:
     """Trả về user của token còn hạn; token hết hạn thì xóa và trả None.
@@ -221,9 +353,23 @@ def local_ips() -> list[str]:
 
 
 def _bearer_token(header: str) -> str:
-    """Scheme Authorization không phân biệt hoa thường theo HTTP."""
-    scheme, _, token = str(header or "").partition(" ")
-    return token.strip() if scheme.lower() == "bearer" else ""
+    """Scheme Authorization không phân biệt hoa thường theo HTTP;
+    dấu ngăn scheme/token có thể là tab như khoảng trắng."""
+    parts = str(header or "").strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return ""
+    return parts[1].strip()
+
+
+def _cookie_tokens(header: str) -> list[str]:
+    """Mọi cookie qlgym_token trình duyệt gửi (trùng tên do khác
+    path): lấy cái cuối thì cookie hỏng che mất phiên còn tốt."""
+    tokens = []
+    for part in str(header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == "qlgym_token" and value.strip():
+            tokens.append(value.strip())
+    return tokens
 
 
 def _host_allowed(host_header: str) -> bool:
@@ -288,15 +434,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
         # ở đường /faces tự loại, cookie này không tự cấp quyền gì thêm.
         token = _bearer_token(self.headers.get("Authorization", ""))
         if not (headers or {}).get("Set-Cookie") and token:
-            cookie_token = ""
-            for part in self.headers.get("Cookie", "").split(";"):
-                name, _, value = part.strip().partition("=")
-                if name == "qlgym_token":
-                    cookie_token = value.strip()
+            cookie_tokens = _cookie_tokens(self.headers.get("Cookie", ""))
             # Cookie cũ hỏng/khác phiên (máy dùng chung, phiên trước đã đăng
             # xuất) không được chặn gắn cookie của phiên hiện tại; ngược lại
             # Bearer hỏng cũng không được ghi đè cookie đang tốt.
-            if token and token != cookie_token and get_token_user(token) is not None:
+            if token and token not in cookie_tokens and get_token_user(token) is not None:
                 self.send_header(
                     "Set-Cookie",
                     f"qlgym_token={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={TOKEN_TTL_SECONDS}",
@@ -313,8 +455,6 @@ class QLGymHandler(BaseHTTPRequestHandler):
         # thì Excel mở ra trống trơn, không biết file xuất loại gì.
         columns = fieldnames or (list(rows[0].keys()) if rows else [])
         if columns:
-            writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
-            writer.writeheader()
             # Ô bắt đầu bằng =,+,-,@ mở bằng Excel sẽ chạy như công thức
             # (tên hội viên/ghi chú do người nhập): chèn dấu ' phía trước
             # để Excel hiểu là chữ. Số âm thật là kiểu số, không bị đụng.
@@ -350,15 +490,77 @@ class QLGymHandler(BaseHTTPRequestHandler):
                         return ""
                     if value.is_integer():
                         return int(value)
+                if isinstance(value, (dict, list, tuple, set, frozenset)):
+                    # Container đời cũ xuất repr Python ({'a': 1}) Excel
+                    # đọc sai: xuất JSON như dữ liệu có cấu trúc thật.
+                    # Khóa hỗn hợp số/chữ/tuple làm json sort_keys vỡ
+                    # TypeError cả file xuất: khóa về chữ trước.
+                    import json as _json
+
+                    def _jsonable(item: object,
+                                  _active: frozenset = frozenset()
+                                  ) -> object:
+                        # Container tự tham chiếu làm đệ quy vô hạn
+                        # vỡ cả file xuất: vòng lặp về chuỗi rỗng.
+                        if isinstance(item, (dict, list, tuple, set, frozenset)):
+                            if id(item) in _active:
+                                return ""
+                            _active = _active | {id(item)}
+                        if isinstance(item, dict):
+                            return {str(k): _jsonable(v, _active)
+                                    for k, v in item.items()}
+                        if isinstance(item, (list, tuple)):
+                            return [_jsonable(v, _active) for v in item]
+                        if isinstance(item, (set, frozenset)):
+                            return [_jsonable(v, _active) for v in
+                                    sorted(item, key=repr)]
+                        if isinstance(item, float):
+                            import math as _math
+
+                            if not _math.isfinite(item):
+                                return ""
+                            return int(item) if item.is_integer() else item
+                        if isinstance(item, _Decimal):
+                            # Decimal lồng nhau xuất chuỗi
+                            # "300000.00" trong JSON như ô cấp trên
+                            # đã về số nguyên: cùng một số tiền.
+                            if not item.is_finite():
+                                return ""
+                            return (int(item)
+                                    if item == item.to_integral_value()
+                                    else float(item))
+                        if isinstance(item, _datetime):
+                            return item.strftime("%Y-%m-%d %H:%M:%S")
+                        if isinstance(item, _date):
+                            return item.isoformat()
+                        if isinstance(item, memoryview):
+                            item = item.tobytes()
+                        if isinstance(item, (bytes, bytearray)):
+                            return bytes(item).decode(
+                                "utf-8", errors="ignore")
+                        return item
+
+                    value = _json.dumps(
+                        _jsonable(value), ensure_ascii=False,
+                        sort_keys=True, default=str)
                 if isinstance(value, (bytes, bytearray)):
                     value = bytes(value).decode("utf-8", errors="ignore")
                 if isinstance(value, str):
                     # NUL/surrogate lẻ trong dữ liệu cũ làm Excel cắt ô
-                    # hoặc vỡ UnicodeEncodeError cả file xuất.
+                    # hoặc vỡ UnicodeEncodeError cả file xuất. Ký tự
+                    # điều khiển/DEL và bidi đảo chữ giữa ô cũng phải
+                    # bỏ (giữ tab/xuống dòng của ghi chú và ký tự định
+                    # dạng vô hình khác như vòng 76 đã trung hòa).
+                    import unicodedata as _ud
+
                     value = "".join(
-                        ch for ch in value
-                        if ch != "\x00"
-                        and not 0xD800 <= ord(ch) <= 0xDFFF)
+                        ch for index, ch in enumerate(value)
+                        if not 0xD800 <= ord(ch) <= 0xDFFF
+                        and (ch in "\t\n\r"
+                             or (_ud.category(ch) != "Cc"
+                                 and (index == 0
+                                      or (not "\u202a" <= ch <= "\u202e"
+                                          and not "\u2066" <= ch <= "\u2069")))))
                     # Kể cả ký tự định dạng vô hình (zero-width, soft
                     # hyphen, word joiner, bidi, dấu kết hợp...) trước
                     # dấu công thức: Excel vẫn có thể hiểu ô là công thức.
@@ -374,17 +576,55 @@ class QLGymHandler(BaseHTTPRequestHandler):
                         # Ký tự filler/braille blank nhìn như khoảng
                         # trắng nhưng category Lo/So: Excel bỏ qua
                         # rồi vẫn hiểu phần sau là công thức.
-                        or stripped[0] in "\u115f\u2800\u3164\uffa0"
+                        or stripped[0] in "\u115f\u1160\u11a7\u2800\u3164\uffa0\ufffc"
                         or unicodedata.category(stripped[0])
-                        in ("Cf", "Mn", "Me", "Zs", "Zl", "Zp")
+                        in ("Cf", "Mn", "Me", "Zs", "Zl", "Zp", "Cn",
+                            # Ký tự private-use không có glyph chuẩn,
+                            # font thiếu hiện như khoảng trắng.
+                            "Co")
                     ):
                         stripped = stripped[1:]
                     first = unicodedata.normalize("NFKC", stripped[:1])
                     if first in ("=", "+", "-", "@", "|", "%", "−"):
                         return "'" + value
+                    # Excel locale dấu chấm phẩy/tab tách ô theo ;/tab:
+                    # ghi chú "x;=cmd" thành ô thứ hai bắt đầu bằng
+                    # công thức dù ô gốc không bắt đầu bằng dấu công
+                    # thức (vòng 211).
+                    # Xuống dòng/|/chấm phẩy toàn giác/phân đoạn
+                    # Unicode trong ghi chú cũng tách đoạn như ;/tab
+                    # ở công cụ đọc CSV khác (vòng 226).
+                    for segment in re.split(
+                            r"[;\t\r\n|\uff1b\u2028\u2029]", value)[1:]:
+                        seg = segment
+                        while seg and (
+                            seg[0].isspace() or ord(seg[0]) < 32
+                            or ord(seg[0]) == 127
+                            or seg[0] in "\u115f\u1160\u11a7\u2800\u3164\uffa0\ufffc"
+                            or unicodedata.category(seg[0])
+                            in ("Cf", "Mn", "Me", "Zs", "Zl", "Zp",
+                                "Cn", "Co")
+                        ):
+                            seg = seg[1:]
+                        seg_first = unicodedata.normalize(
+                            "NFKC", seg[:1])
+                        if seg_first in ("=", "+", "-", "@", "|", "%",
+                                         "−"):
+                            return "'" + value
                 return value
 
-            writer.writerows({k: _safe(v) for k, v in row.items()} for row in rows)
+            # Tiêu đề cột cũng là ô Excel đọc: cột đời cũ tên "=cmd"
+            # chạy như công thức như ô dữ liệu; dữ liệu vẫn theo cột
+            # gốc, chỉ tên hiện trong file được trung hòa (vòng 211).
+            safe_columns = [str(_safe(column)) for column in columns]
+            # Hai cột trùng tên sau trung hòa ("=a" và "'=a") qua
+            # DictWriter làm mất dữ liệu cột đầu (vòng 226): ghi
+            # theo vị trí cột thay vì theo tên.
+            writer = csv.writer(output)
+            writer.writerow(safe_columns)
+            writer.writerows(
+                [_safe(row.get(column, "")) for column in columns]
+                for row in rows)
         body = ("\ufeff" + output.getvalue()).encode(
             "utf-8", errors="ignore")
         self.send_response(200)
@@ -492,6 +732,32 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
     def _method_not_allowed(self) -> None:
         if self._request_allowed():
+            # PATCH/HEAD vào đường nhạy cảm trái quyền cũng phải có
+            # dấu vết như GET/POST bị chặn, không chỉ trả 405 lặng lẽ.
+            # PATCH là ý định ghi: PT ghi mọi đường (trừ điểm danh vẫn
+            # chỉ POST), nhân viên ghi cài đặt/xóa phiếu thu/đơn bán
+            # đều trái quyền như PUT/DELETE chuẩn (vòng 222). HEAD/
+            # OPTIONS chỉ xét đường nhạy cảm như cũ.
+            user = self.current_user()
+            path = urlparse(self.path).path
+            normalized = _normalized_api_path(path)
+            if user is not None:
+                role = user.get("role")
+                patch_denied = self.command == "PATCH" and (
+                    (role == "trainer" and _path_is(normalized, "/api")
+                     and not _path_is(normalized, "/api/login")
+                     and not _path_is(normalized, "/api/logout"))
+                    or (role != "admin" and (
+                        _path_is(normalized, "/api/settings")
+                        or re.fullmatch(
+                            r"/api/(?:payments|sales)/\d+", normalized))))
+                if patch_denied or _sensitive_denied(user, normalized):
+                    _audit_access_denied(
+                        user, path,
+                        action=("settings_change_denied"
+                                if _path_is(normalized, "/api/settings")
+                                and role != "admin"
+                                else "access_denied"))
             self.send_json({"error": "Phương thức không được hỗ trợ"}, 405)
 
     do_HEAD = _method_not_allowed
@@ -512,14 +778,25 @@ class QLGymHandler(BaseHTTPRequestHandler):
             payload = self.read_json(allow_list=(path == "/api/webhooks/sepay")) if method in {"POST", "PUT"} else {}
             if path == "/api/webhooks/sepay" and method == "POST":
                 # SePay cấu hình xác thực webhook theo nhiều kiểu header:
-                # X-Webhook-Token, X-Api-Key, Authorization Apikey/Bearer.
+                # X-Webhook-Token, X-Webhook-Secret, X-Secret-Token,
+                # X-Api-Key, Authorization Apikey/Bearer/Token; mã cũng
+                # có thể nằm trên query của URL webhook (?token=...).
                 webhook_token = (self.headers.get("X-Webhook-Token")
+                                 or self.headers.get("X-Webhook-Secret")
+                                 or self.headers.get("X-Secret-Token")
                                  or self.headers.get("X-Api-Key") or "")
                 if not webhook_token:
                     auth = self.headers.get("Authorization", "").strip()
                     scheme, _, credential = auth.partition(" ")
-                    if scheme.lower() in {"apikey", "bearer"} and credential.strip():
+                    if scheme.lower() in {"apikey", "bearer", "token"} and credential.strip():
                         webhook_token = credential.strip()
+                if not webhook_token:
+                    query = parse_qs(parsed.query)
+                    for key in ("token", "api_key", "apiKey"):
+                        values = query.get(key) or []
+                        if values and values[0].strip():
+                            webhook_token = values[0].strip()
+                            break
                 with db_session() as conn:
                     result = services.apply_sepay_webhook(conn, payload, webhook_token)
                 self.send_json(result)
@@ -534,19 +811,32 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 with services.write_lock():
                     logout_user = get_token_user(bearer) if bearer else None
                     _pop_token(bearer)
-                    for part in self.headers.get("Cookie", "").split(";"):
-                        name, _, value = part.strip().partition("=")
-                        if name == "qlgym_token" and value.strip():
-                            if logout_user is None:
-                                logout_user = get_token_user(value.strip())
-                            _pop_token(value.strip())
-                    if logout_user is not None:
+                    for cookie_token in _cookie_tokens(
+                            self.headers.get("Cookie", "")):
+                        if logout_user is None:
+                            logout_user = get_token_user(cookie_token)
+                        _pop_token(cookie_token)
+                    if logout_user is not None and not _CLOSING.is_set():
                         try:
                             with db_session() as conn:
-                                services.audit(
-                                    conn, int(logout_user["id"]), "logout",
-                                    f"Đăng xuất: {logout_user.get('username')}")
-                                conn.commit()
+                                # Bản app khác đã đóng cửa/sao lưu:
+                                # đăng xuất vẫn hủy phiên, không ghi
+                                # audit sau sao lưu đóng cửa. Xét+ghi
+                                # dưới BEGIN IMMEDIATE để đóng cửa
+                                # không chen giữa hai bước (vòng 228).
+                                conn.execute("BEGIN IMMEDIATE")
+                                try:
+                                    if not services._shop_closed(conn):
+                                        services.audit(
+                                            conn, int(logout_user["id"]), "logout",
+                                            f"Đăng xuất: {logout_user.get('username')}")
+                                        conn.commit()
+                                    elif conn.in_transaction:
+                                        conn.rollback()
+                                except BaseException:
+                                    if conn.in_transaction:
+                                        conn.rollback()
+                                    raise
                         except Exception:
                             pass
                 self.send_json(
@@ -557,6 +847,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             if path == "/api/login" and method == "POST":
                 if _CLOSING.is_set():
                     raise services.GymError("Đang đóng cửa, không nhận thao tác mới")
+                payload = services._canonical_payload(
+                    payload, ("username", "password"))
                 with db_session() as conn:
                     user = services.authenticate(conn, payload.get("username", ""), payload.get("password", ""))
                 # Version tại thời điểm xác thực: đọc lại sau có thể vớ
@@ -729,13 +1021,26 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     if conn.in_transaction:
                         conn.rollback()
                     raise
-        finance_paths = {"/api/invoices", "/api/payments", "/api/reports", "/api/expenses", "/api/reports/export", "/api/sales", "/api/products", "/api/backup", "/api/vietqr", "/api/vietqr/status"}
-        if user.get("role") == "trainer" and path in finance_paths:
+        normalized = _normalized_api_path(path)
+        if user.get("role") == "trainer" and any(
+                _path_is(normalized, prefix) for prefix in (
+                    "/api/invoices", "/api/payments", "/api/reports",
+                    "/api/expenses", "/api/sales", "/api/products",
+                    "/api/backup", "/api/vietqr", "/api/day-tickets")):
             _audit_access_denied(user, path)
             raise PermissionError("PT không có quyền xem tài chính")
-        if path in {"/api/users", "/api/audit-logs", "/api/expenses"} and user.get("role") != "admin":
+        if user.get("role") != "admin" and any(
+                _path_is(normalized, prefix) for prefix in (
+                    "/api/users", "/api/audit-logs", "/api/expenses",
+                    "/api/backup", "/api/data/health",
+                    "/api/data/optimize")):
             _audit_access_denied(user, path)
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
+        if user.get("role") == "trainer" and _path_is(
+                normalized, "/api/device-info"):
+            _audit_access_denied(user, path)
+            raise PermissionError(
+                "PT không có quyền xem thông tin kết nối máy quét")
         with db_session() as conn:
             if path == "/api/dashboard":
                 result = services.strip_dashboard_financials(services.dashboard(conn), user.get("role", ""))
@@ -757,6 +1062,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = services.list_invoices(conn, member_id)
             elif path == "/api/payments":
                 result = services.list_payments(conn)
+            elif path == "/api/day-tickets":
+                result = services.list_day_tickets(conn, query.get("q", ""))
             elif path == "/api/checkins":
                 result = services.list_checkins(conn, query.get("q", ""), query.get("date", ""))
             elif path == "/api/face-events":
@@ -824,7 +1131,22 @@ class QLGymHandler(BaseHTTPRequestHandler):
             elif path == "/api/audit-logs":
                 result = services.list_audit_logs(conn, query.get("limit", 100))
             elif path == "/api/reports/export":
-                kind = query.get("kind", "members")
+                # Loại xuất toàn giác/viết hoa/thừa khoảng trắng/chèn
+                # ký tự vô hình/dấu ngăn (check-ins/check_ins) là cùng
+                # loại với dạng thường như giao diện đã chuẩn hóa: gửi
+                # thẳng API không bị từ chối oan, tên file theo loại chuẩn.
+                import unicodedata as _ud_kind
+
+                # Dấu tổ hợp (che\u0301ckins) cũng là cùng loại với
+                # dạng thường: NFD tách dấu rồi bỏ mới nhận ra, vì
+                # NFKC gộp dấu vào chữ đứng trước thành é rồi
+                # [^a-z0-9] xóa luôn chữ đó thành "chckins".
+                _kind_raw = "".join(
+                    ch for ch in _ud_kind.normalize(
+                        "NFD", str(query.get("kind", "members") or ""))
+                    if _ud_kind.category(ch) not in ("Cf", "Cc", "Mn", "Me"))
+                kind = re.sub(r"[^a-z0-9]", "", _ud_kind.normalize(
+                    "NFKC", _kind_raw).strip().lower())
                 # Cột xuất cố định từng loại (kể cả khi chưa có dòng nào):
                 # không để cột nội bộ mới thêm vào DB lọt ra file, và file
                 # rỗng vẫn có tiêu đề.
@@ -900,6 +1222,14 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     "token_required": bool(os.environ.get("QLGYM_FACE_TOKEN", "")),
                 }
             else:
+                # PT gọi GET vào đường ghi cấm (đóng cửa/đồng bộ/nhập
+                # DAHAHI) cũng là thử trái quyền: 404 lặng lẽ thì admin
+                # không thấy dấu vết như POST bị chặn (vòng 222).
+                if user.get("role") == "trainer" and any(
+                        _path_is(normalized, prefix) for prefix in (
+                            "/api/shutdown", "/api/dahahi/sync",
+                            "/api/dahahi/import")):
+                    _audit_access_denied(user, path, conn)
                 self.send_json({"error": "Không tìm thấy API"}, 404)
                 return
         assert_still_authorized()
@@ -930,19 +1260,35 @@ class QLGymHandler(BaseHTTPRequestHandler):
         class_book_match = re.fullmatch(r"/api/classes/(\d+)/book", path)
         class_booking_match = re.fullmatch(r"/api/class-bookings/(\d+)/cancel", path)
         product_match = re.fullmatch(r"/api/products/(\d+)", path)
+        lead_status_match = re.fullmatch(
+            r"/api/day-tickets/leads/(\d+)/status", path)
+        day_ticket_cancel_match = re.fullmatch(
+            r"/api/day-tickets/(\d+)/cancel", path)
 
         # PT chỉ được ghi điểm danh. Lịch PT/lớp học chỉ đọc với PT: tài khoản PT
         # không gắn với hồ sơ PT nào (form Thêm PT không có ô chọn tài khoản),
         # nên không biết "lịch của ai" để chặn PT tạo lịch cho PT khác với giá
         # tùy ý rồi tự chấm hoàn thành để ghi hoa hồng. Admin/nhân viên vẫn tạo
         # và chấm lịch PT bình thường.
-        if user.get("role") == "trainer" and not path.startswith("/api/checkins"):
-            _audit_access_denied(user, path, conn)
+        normalized = _normalized_api_path(path)
+        if user.get("role") == "trainer" and not (
+                path == "/api/checkins"
+                or (checkout_match and method == "POST")):
+            # Thử đổi cài đặt ghi cùng action như nhân viên để admin
+            # lọc settings_change_denied thấy đủ mọi vai trò (vòng 222).
+            _audit_access_denied(
+                user, path, conn,
+                action=("settings_change_denied"
+                        if _path_is(normalized, "/api/settings")
+                        else "access_denied"))
             raise PermissionError("PT chỉ thao tác được điểm danh")
-        if (path.startswith("/api/users") or path.startswith("/api/expenses")) and user.get("role") != "admin":
+        if (_path_is(normalized, "/api/users")
+                or _path_is(normalized, "/api/expenses")) \
+                and user.get("role") != "admin":
             _audit_access_denied(user, path, conn)
             raise PermissionError("Chỉ quản trị viên mới có quyền này")
-        if path.startswith("/api/settings/") and method == "PUT" and user.get("role") != "admin":
+        if _path_is(normalized, "/api/settings") \
+                and method == "PUT" and user.get("role") != "admin":
             # Ghi lại cả lần thử đổi bị chặn: đổi tài khoản nhận tiền là thao
             # tác nhạy cảm, admin cần biết ai đã thử. Vẫn giới hạn một
             # dòng/phút như access_denied để bấm lặp/đổi hậu tố đường
@@ -1028,7 +1374,11 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if user_match and method == "PUT":
             return services.update_user(conn, int(user_match.group(1)), payload, int(user["id"]))
         if member_trial_match and method == "POST":
-            return services.start_trial(conn, int(member_trial_match.group(1)), payload.get("days") if payload.get("days") is not None else 1, user_id=int(user["id"]) if user.get("id") is not None else None)
+            # Khóa `days` tường minh thắng alias: gửi trial_days/trialDays
+            # 7 ngày từng lặng lẽ thành 1 ngày vì chỉ đọc khóa `days`.
+            trial_payload = services._canonical_payload(
+                payload, ("days",), aliases={"trial_days": "days"})
+            return services.start_trial(conn, int(member_trial_match.group(1)), trial_payload.get("days") if trial_payload.get("days") is not None else 1, user_id=int(user["id"]) if user.get("id") is not None else None)
         if member_measurement_match and method == "POST":
             return services.add_measurement(conn, int(member_measurement_match.group(1)), payload, user_id=int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/classes" and method == "POST":
@@ -1045,10 +1395,43 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.delete_product(conn, int(product_match.group(1)), int(user["id"]))
         if path == "/api/sales" and method == "POST":
             return services.create_sale(conn, payload, int(user["id"]))
+        if path == "/api/day-tickets" and method == "POST":
+            return services.sell_day_ticket(
+                conn, payload,
+                int(user["id"]) if user.get("id") is not None else None)
+        if path == "/api/day-tickets/price" and method == "PUT":
+            return services.update_day_ticket_price(
+                conn, payload,
+                int(user["id"]) if user.get("id") is not None else None)
+        if day_ticket_cancel_match and method == "POST":
+            return services.cancel_day_ticket(
+                conn, int(day_ticket_cancel_match.group(1)),
+                int(user["id"]) if user.get("id") is not None else None)
+        if lead_status_match and method == "POST":
+            return services.update_lead_status(
+                conn, int(lead_status_match.group(1)), payload,
+                int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/payments" and method == "POST":
             return services.record_payment(conn, payload, int(user["id"]))
         if path == "/api/checkins" and method == "POST":
-            return services.check_in(conn, payload, int(user["id"]) if user.get("id") is not None else None)
+            # Điểm danh tay là đường ghi duy nhất PT được dùng: cảnh báo
+            # công nợ trong kết quả chỉ trả cho vai trò được xem tài
+            # chính, PT không được thấy số nợ (vòng 162). PT chỉ điểm
+            # danh thủ công ngay lúc này: occurred_at lùi ngày,
+            # source=face, device_id/match_score giả lập lượt quét mặt
+            # trong quá khứ là ghi giả lịch sử ra vào (vòng 207);
+            # nhân viên/admin vẫn ghi bù được như cũ.
+            if user.get("role") == "trainer":
+                clean = services._canonical_payload(
+                    payload, ("member_id", "note"))
+                payload = {
+                    key: clean[key]
+                    for key in ("member_id", "note") if key in clean}
+                payload["source"] = "manual"
+            return services.check_in(
+                conn, payload,
+                int(user["id"]) if user.get("id") is not None else None,
+                for_role=user.get("role", ""))
         if path == "/api/data/optimize" and method == "POST":
             if user.get("role") != "admin":
                 _audit_access_denied(user, path, conn)
@@ -1066,10 +1449,29 @@ class QLGymHandler(BaseHTTPRequestHandler):
 
             with services.write_lock():
                 res = optimize_database(conn, still_authorized=still_admin)
-                if not still_admin():
-                    raise PermissionError("Chưa đăng nhập")
-                services.audit(conn, int(user["id"]), "optimize_database", f"Dọn nhẹ dữ liệu & tạo bản sao lưu {res.get('backup_file', '')}")
-                conn.commit()
+                # Xét quyền/đóng cửa + ghi audit nguyên tử dưới khóa
+                # ghi SQLite: optimize đã commit từng đoạn nên xét
+                # rời rồi ghi thì bản app kia đóng cửa + sao lưu chen
+                # giữa, audit ghi sau sao lưu (vòng 228).
+                began = False
+                if not conn.in_transaction:
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as exc:
+                        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                            raise services.GymError(
+                                "Dữ liệu đang bận (có thể một bản QLGym khác đang ghi), thử lại sau") from exc
+                        raise
+                    began = True
+                try:
+                    if not still_admin():
+                        raise PermissionError("Chưa đăng nhập")
+                    services.audit(conn, int(user["id"]), "optimize_database", f"Dọn nhẹ dữ liệu & tạo bản sao lưu {res.get('backup_file', '')}")
+                    conn.commit()
+                except BaseException:
+                    if began and conn.in_transaction:
+                        conn.rollback()
+                    raise
             return res
         if path == "/api/shutdown" and method == "POST":
             if user.get("role") == "trainer":
@@ -1097,7 +1499,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
         if checkout_match and method == "POST":
             return services.check_out(conn, int(checkout_match.group(1)), user_id=int(user["id"]) if user.get("id") is not None else None)
         if path == "/api/face-events" and method == "POST":
-            result = services.face_scan(conn, payload)
+            result = services.face_scan(conn, payload, for_role=user.get("role", ""))
             if user.get("role") == "device" and isinstance(result.get("member"), dict):
                 # Máy quét không cần hồ sơ đầy đủ (SĐT/địa chỉ/công nợ):
                 # chỉ trả đủ để máy hiện tên người vừa quét.
@@ -1142,18 +1544,30 @@ class QLGymHandler(BaseHTTPRequestHandler):
             if junk:
                 result = {**result, "rejected": result["rejected"] + junk}
             return result
+        # Đường ghi nhạy cảm biến thể/không có route (xóa phiếu thu
+        # /api/payments/1/, tối ưu /api/data//optimize, POST
+        # /api/backup...) trái quyền phải có dấu vết như đường chuẩn,
+        # không trả 400 lặng lẽ (vòng 207).
+        if user.get("role") != "admin" and (
+                _sensitive_denied(user, normalized)
+                or _path_is(normalized, "/api/settings")
+                or (method == "DELETE" and re.fullmatch(
+                    r"/api/(?:payments|sales)/\d+", normalized))):
+            _audit_access_denied(
+                user, path, conn,
+                action=("settings_change_denied"
+                        if _path_is(normalized, "/api/settings")
+                        else "access_denied"))
+            raise PermissionError("Chỉ quản trị viên mới có quyền này")
         raise services.GymError("Không tìm thấy API")
 
     def serve_static(self, path: str) -> None:
         if path.startswith("/faces/"):
             # Ảnh mặt là dữ liệu cá nhân: phải đăng nhập mới xem được (Bearer
             # hoặc cookie qlgym_token gắn lúc đăng nhập cho thẻ <img>).
-            cookie_token = ""
-            for part in self.headers.get("Cookie", "").split(";"):
-                name, _, value = part.strip().partition("=")
-                if name == "qlgym_token":
-                    cookie_token = value.strip()
-            if self.current_user() is None and get_token_user(cookie_token) is None:
+            cookie_tokens = _cookie_tokens(self.headers.get("Cookie", ""))
+            if self.current_user() is None and not any(
+                    get_token_user(t) is not None for t in cookie_tokens):
                 self.send_json({"error": "Chưa đăng nhập"}, 401)
                 return
             db_root = Path(os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve().parent
@@ -1168,7 +1582,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             body = file_path.read_bytes()
             # Phiên bị khóa/hạ quyền/đăng xuất trong lúc đọc file thì
             # không gửi ảnh mặt theo quyền cũ.
-            if self.current_user() is None and get_token_user(cookie_token) is None:
+            if self.current_user() is None and not any(
+                    get_token_user(t) is not None for t in cookie_tokens):
                 self.send_json({"error": "Chưa đăng nhập"}, 401)
                 return
             content_type = mimetypes.guess_type(file_path.name)[0] or "image/jpeg"
@@ -1220,13 +1635,18 @@ def dahahi_poll_loop() -> None:
 
 
 def run(host: str = "127.0.0.1", port: int = 8765) -> None:
-    _CLOSING.clear()
+    # Bind cổng TRƯỚC khi init_db/mở cửa lại/sao lưu khởi động: bản
+    # app thứ hai bind hỏng (cổng đang có bản sắp đóng cửa) mà
+    # migration/seed admin/xóa cờ shop_closed trước thì ghi vào DB
+    # sau sao lưu đóng cửa và bản khác nhận ghi sau đóng cửa.
+    try:
+        server = ThreadingHTTPServer((host, port), QLGymHandler)
+    except OSError as exc:
+        print(f"Không mở được cổng {port}: đã có ứng dụng khác dùng rồi? ({exc})", file=sys.stderr)
+        print("Tắt ứng dụng kia rồi mở lại QLGym, hoặc chạy với cổng khác: python run.py --port 8766", file=sys.stderr)
+        raise SystemExit(1) from exc
     try:
         init_db().close()
-        # Mở lại app là mở cửa lại: xóa cờ đóng cửa trong DB để bản app
-        # này (và bản còn đang chạy) nhận thao tác như cũ.
-        with db_session() as conn:
-            services.clear_shop_closed(conn)
     except sqlite3.OperationalError as exc:
         # OperationalError là con của DatabaseError nên phải bắt trước.
         if "locked" in str(exc):
@@ -1234,26 +1654,33 @@ def run(host: str = "127.0.0.1", port: int = 8765) -> None:
             print("Tắt cửa sổ QLGym kia rồi mở lại app.", file=sys.stderr)
         else:
             print(f"Không mở được dữ liệu QLGym: {exc}", file=sys.stderr)
+        server.server_close()
         raise SystemExit(1) from None
     except sqlite3.DatabaseError:
         print("Không mở được dữ liệu QLGym: file dữ liệu bị hỏng (không phải file SQLite).", file=sys.stderr)
         print("Khôi phục từ file sao lưu qlgym-backup-*.db: chép đè lên data/qlgym.db rồi mở lại app.", file=sys.stderr)
+        server.server_close()
         raise SystemExit(1) from None
     except OSError as exc:
+        server.server_close()
         print(f"Không mở được thư mục dữ liệu QLGym: {exc}", file=sys.stderr)
         print("Kiểm tra quyền ghi thư mục data/ (hoặc đường dẫn QLGYM_DB) rồi mở lại app.", file=sys.stderr)
+        raise SystemExit(1) from None
+    _CLOSING.clear()
+    try:
+        # Mở lại app là mở cửa lại: xóa cờ đóng cửa trong DB để bản app
+        # này (và bản còn đang chạy) nhận thao tác như cũ.
+        with db_session() as conn:
+            services.clear_shop_closed(conn)
+    except Exception as exc:
+        server.server_close()
+        print(f"Không mở được dữ liệu QLGym: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
     try:
         if auto_backup_db() is None:
             print("Cảnh báo: không tạo được bản sao lưu tự động hôm nay (đĩa đầy/thiếu quyền thư mục backups). App vẫn chạy bình thường.", file=sys.stderr)
     except Exception as exc:  # sao lưu là việc phụ, không chặn khởi động
         print(f"Cảnh báo: sao lưu tự động lỗi ({exc}). App vẫn chạy bình thường.", file=sys.stderr)
-    try:
-        server = ThreadingHTTPServer((host, port), QLGymHandler)
-    except OSError as exc:
-        print(f"Không mở được cổng {port}: đã có ứng dụng khác dùng rồi? ({exc})", file=sys.stderr)
-        print("Tắt ứng dụng kia rồi mở lại QLGym, hoặc chạy với cổng khác: python run.py --port 8766", file=sys.stderr)
-        raise SystemExit(1) from exc
     threading.Thread(target=dahahi_poll_loop, daemon=True).start()
     print(f"QLGym đang chạy tại http://127.0.0.1:{port}")
     print(f"Máy quét mặt trong LAN gọi webhook tới http://<IP-may-tinh>:{port}/api/face-events")
