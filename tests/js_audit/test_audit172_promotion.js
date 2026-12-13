@@ -4,6 +4,9 @@
 // tự chọn tốt nhất khi selected là ''), còn form khuyến mại chỉ hiện ô
 // của loại đã chọn và normalizePromotion dọn ô của loại còn lại.
 const fs = require('fs');
+function subscriptionEndDate() { return ''; }
+function localDateText() { return ''; }
+function promotionValue() { return 0; }
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 const failures = [];
 function check(name, fn) {
@@ -61,7 +64,7 @@ check('không áp dụng dính + form khuyến mại theo loại', () => {
   if (none.includes('selected')) {
     throw new Error('sentinel none vẫn chọn một khuyến mại: ' + none);
   }
-  if (!none.startsWith('<option value="">Không áp dụng</option>')) {
+  if (!none.startsWith('<option value="">Không áp dụng khuyến mại</option>')) {
     throw new Error('sentinel none không hiện Không áp dụng đầu tiên: ' + none);
   }
   // Giữ lựa chọn tường minh khi đổi gói.

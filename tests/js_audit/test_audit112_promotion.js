@@ -2,7 +2,9 @@
 // hiện đúng tên/ngày/ưu đãi/đối tượng/trạng thái/nút, form sửa không
 // tắt chương trình đang bật, preview Thêm hội viên nhận tặng ngày.
 const fs = require('fs');
+function manualBonusDays() { return 0; }
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+function autofillPayAmount() {}
 const failures = [];
 function check(name, fn) {
   try { fn(); } catch (e) { failures.push(`${name}: ${e.message}`); }
@@ -90,6 +92,7 @@ check('khuyến mại biến thể đời cũ', () => {
     grab(/function promotionOptions\(selected = '', memberId = '', planId = '', keepPromotionId = ''\) \{[\s\S]*?\n\}/),
     grab(/function planOptionsWithAll\(selected = '', selectedLabel = ''\) \{[\s\S]*?\n\}/),
     grab(/function togglePaidAmount\(select\) \{[\s\S]*?\n\}/),
+    grab(/function updateMemberPromoPreview[\s\S]*?\n\}/),
     grab(/function promotionForm\(promotion = \{\}\) \{[\s\S]*?\n\}/),
     grab(/function togglePromotionFields[\s\S]*?\n\}/),
     grab(/function normalizePromotion\(data\) \{[^\n]+\}/),

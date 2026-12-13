@@ -12,6 +12,10 @@ for (const n of ['legacyNumber', 'nonnegativeInt', 'finiteNumber', 'money', 'asO
   if (m) global[n] = eval(m[0].replace('const ' + n + ' =', '').replace(/;$/, ''));
 }
 const fnSrc = src.match(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/)[0];
+const settleSrc = src.match(/async function settleInvoicePayment\(subscriptionId, data, amountName = 'paid_amount'\) \{[\s\S]*?\n\}/)[0];
+function scheduleAfterModal() {}
+function toast() {}
+eval(settleSrc);
 eval(fnSrc);
 
 // Stub: tạo hội viên + gói 1.500.000đ, khuyến mại giảm 20% -> công nợ 1.200.000đ.

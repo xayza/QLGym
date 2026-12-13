@@ -2146,3 +2146,69 @@ tbody tr:last-child td {
     padding: 26px 20px;
   }
 }
+
+/* ==========================================================================
+   Trau chuốt form/modal (2026-12-13, Sếp lệnh làm đẹp giao diện):
+   khoảng cách đều, nhãn rõ, bo góc nhất quán, trạng thái chọn
+   thanh toán/khuyến mại nổi bật dễ bấm, không tràn 1920/1366px.
+   Giữ nguyên bố cục full màn hình và vị trí chức năng đã chốt.
+   ========================================================================== */
+.modal-card {
+  width: min(680px, 100%);
+  max-width: 680px;
+  padding: 26px 28px;
+  border-radius: 20px;
+}
+.modal-head h3 { font-size: 20px; letter-spacing: -0.01em; }
+.modal .form-grid { gap: 16px 18px; }
+.modal label { gap: 7px; font-size: 13.5px; }
+.modal input, .modal select, .modal textarea {
+  min-height: 43px;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 14.5px;
+}
+.modal textarea { min-height: 80px; }
+.modal-actions { gap: 12px; padding-top: 14px; margin-top: 2px; }
+.modal-actions button { min-height: 44px; border-radius: 12px; padding: 11px 22px; }
+.avatar-field { padding: 14px 16px; border-radius: 16px; gap: 16px; }
+.avatar-field small { font-size: 12.8px; line-height: 1.45; }
+#discardFaceBtn {
+  border-color: #fecaca; color: var(--danger); background: #fff7f7;
+  min-height: 40px; padding: 8px 14px; border-radius: 11px; flex: none;
+}
+#discardFaceBtn:hover { background: #fee2e2; }
+.more-fields summary { padding: 6px 0; }
+#memberPromoPreview, #subscriptionPreview, #renewPreview {
+  background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46;
+  font-size: 13.5px; font-weight: 650; line-height: 1.5;
+  border-radius: 13px; padding: 12px 14px;
+}
+#paymentChoiceField {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px; padding: 14px; border: 1px solid var(--line);
+  border-radius: 16px; background: #f8fafc;
+}
+#paymentChoiceField > .checkbox {
+  justify-content: center; gap: 9px; min-height: 48px;
+  padding: 11px 14px; border: 1.5px solid var(--line-strong);
+  border-radius: 13px; background: #ffffff; font-size: 14.5px;
+  font-weight: 750; color: var(--ink-soft); text-align: center;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+#paymentChoiceField > .checkbox:hover { border-color: var(--primary); }
+#paymentChoiceField > .checkbox:has(input:checked) {
+  border-color: var(--primary); background: #eff6ff; color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.13);
+}
+#paymentChoiceField input[type="radio"] {
+  width: 18px; height: 18px; min-height: 0; accent-color: var(--primary); margin: 0; flex: none;
+}
+#memberPromotionField select, #subscriptionPromotionField select, #renewPromotionField select {
+  border-color: #f59e0b; background: #fffbeb; font-weight: 650;
+}
+@media (max-width: 1366px) {
+  .modal { padding: 14px; }
+  .modal-card { width: min(640px, 100%); max-width: 640px; padding: 22px; }
+  .modal .form-grid { gap: 13px 14px; }
+}

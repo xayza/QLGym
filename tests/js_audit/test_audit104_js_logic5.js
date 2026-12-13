@@ -189,7 +189,7 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
       grab(/function subscriptionStatus[\s\S]*?\n\}/),
       grab(/function planDisplayName[\s\S]*?\n\}/),
       grab(/function planOptions\(selected = ''\) \{[^\n]+/),
-      grab(/function memberForm\(member = \{\}\) \{[\s\S]*?\n\}/),
+      grab(/function memberForm\(member = \{\}, faceEvent = null\) \{[\s\S]*?\n\}/),
       grab(/function planForm\(plan = \{\}\) \{[\s\S]*?\n\}/),
       grab(/function renderKiosk\(\) \{[\s\S]*?\n\}/),
     ].join('\n'));

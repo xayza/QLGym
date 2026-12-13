@@ -2,6 +2,8 @@
 // hiện đúng tên/ngày/trạng thái/nút thao tác thay vì id 0/mất nút.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+function autofillPayAmount() {}
+function manualBonusDays() { return 0; }
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.
 for (const n of ['cleanLegacyText', 'cleanLegacyKey', 'moneyDigits', 'canonicalRole', 'legacyBool', 'legacyId', 'legacyDateText', 'legacyDateTimeText', 'faceResult', 'checkinSource', 'checkoutValue', 'subscriptionStatus', 'memberStatusValue', 'faceMemberExists', 'safeAvatarPath', 'fmtUtcToLocal', 'invoiceStatus', 'invoiceDebt', 'paymentMethod']) {

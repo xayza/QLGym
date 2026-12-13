@@ -1448,7 +1448,7 @@ function renderSubscriptions() {
       <td><strong>${esc(planName)}</strong></td>
       <td>${esc(startDate)} → ${esc(endDate)}${frozen ? `<br><small class="text-muted">${ICONS.pause} Bảo lưu đến ${esc(frozenUntil)}</small>` : ''}</td>
       <td>${nonnegativeInt(s.sessions_total) > 0 ? `${nonnegativeInt(s.sessions_used)}/${nonnegativeInt(s.sessions_total)}` : 'Không giới hạn'}</td>
-      <td>${promotionName ? `${ICONS.tag} ${esc(promotionName)}` : '<span class="text-muted">—</span>'}${nonnegativeInt(s.bonus_days_applied) ? `<br><small class="text-muted">+${nonnegativeInt(s.bonus_days_applied)} ngày KM</small>` : ''}</td>
+      <td>${promotionName ? `${ICONS.tag} ${esc(promotionName)}` : '<span class="text-muted">—</span>'}${nonnegativeInt(s.bonus_days_applied) ? `<br><small class="text-muted">+${nonnegativeInt(s.bonus_days_applied)} ngày KM</small>` : ''}${nonnegativeInt(s.manual_bonus_days) ? `<br><small class="text-muted">Tặng thêm ${nonnegativeInt(s.manual_bonus_days)} ngày</small>` : ''}</td>
       <td>${badge(queued ? 'pending' : expired ? 'expired' : frozen ? 'frozen' : status)}</td>
       <td><div class="actions"><button class="primary small-btn" onclick="openMemberDetail(${legacyId(s.member_id)})">Hồ sơ</button>${canonicalRole(state.user?.role) === 'trainer' ? '' : `<button class="secondary small-btn" onclick="quickPaySubscription(${legacyId(s.id)})">Thu tiền</button>`}<button class="secondary small-btn" onclick="quickCheckinMember(${legacyId(s.member_id)})">Check-in/out</button>${status === 'active' ? `<button class="secondary small-btn" onclick="renewSubscription(${legacyId(s.id)})">Gia hạn</button><button class="secondary small-btn" onclick="changeSubscription(${legacyId(s.id)})">Đổi gói</button>${frozen ? `<button class="secondary small-btn" onclick="resumeSubscription(${legacyId(s.id)})">Mở bảo lưu</button>` : queued || expired || exhausted ? '' : `<button class="secondary small-btn" onclick="freezeSubscription(${legacyId(s.id)})">Bảo lưu</button>`}${expired || exhausted ? '' : `<button class="secondary small-btn" onclick="transferSubscription(${legacyId(s.id)})">Chuyển nhượng</button>`}<button class="danger small-btn" onclick="cancelSubscription(${legacyId(s.id)})">Hủy gói</button>` : ''}</div></td>
     </tr>`;
@@ -1891,7 +1891,10 @@ async function pollFaceEventsOnce() {
       && state.pendingNewMemberFaceSeq === state.modalSeq
       && pendingUnknown && !attachedUnknownIds.has(legacyId(pendingUnknown.id))) {
     state.pendingNewMemberFaceSeq = null;
+    const changedPerson = Boolean(state.faceDiscarded);
+    state.faceDiscarded = false;
     newMemberFromFace(pendingUnknown.id);
+    if (changedPerson) toast('Đã nhận mặt khách mới, ảnh đã đổi sang người vừa quét');
     return;
   }
   // Lượt lạ vừa gắn thành công không hiện toast "chưa nhận diện" nữa.
@@ -2793,6 +2796,11 @@ function stopEnrollCamera() {
 }
 
 function closeModal() {
+  if (state.pendingFaceEventId != null) {
+    state.consumedFaceEvents = state.consumedFaceEvents || new Set();
+    state.consumedFaceEvents.add(legacyId(state.pendingFaceEventId));
+    state.pendingFaceEventId = null;
+  }
   modalSeq++;
   state.modalSeq = modalSeq;
   // Đóng modal đăng ký mặt là hủy chờ gắn mặt: lượt lạ quét sau đó
@@ -2868,7 +2876,29 @@ function bestPromotionId(memberId = '', planId = '', keepPromotionId = '') {
 }
 function promotionOptions(selected = '', memberId = '', planId = '', keepPromotionId = '') {
   const chosen = selected === '' ? bestPromotionId(memberId, planId, keepPromotionId) : selected;
-  return `<option value="">Không áp dụng</option>` + eligiblePromotions(memberId, planId, keepPromotionId).map((p) => `<option value="${legacyId(p.id)}" ${legacyId(p.id) === legacyId(chosen) && legacyId(chosen) > 0 ? 'selected' : ''}>${esc(promotionDisplayName(p))} - ${esc(promotionBenefit(p))} (${promotionAudienceLabel(p)})</option>`).join('');
+  const plan = state.plans.find((p) => legacyId(p.id) === legacyId(planId) && legacyId(planId) > 0);
+  const price = plan ? Math.max(promotionNumber(plan.price_vnd), 0) : 0;
+  return `<option value="">Không áp dụng khuyến mại</option>` + eligiblePromotions(memberId, planId, keepPromotionId).map((p) => {
+    const benefitType = promotionBenefitType(p);
+    const total = benefitType === 'bonus_days' ? price : price - promotionValue(p, plan);
+    const bonus = benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(p.bonus_days)) : 0;
+    const end = plan ? subscriptionEndDate(localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus) : '';
+    return `<option value="${legacyId(p.id)}" ${legacyId(p.id) === legacyId(chosen) && legacyId(chosen) > 0 ? 'selected' : ''}>${esc(promotionDisplayName(p))} - ${esc(promotionBenefit(p))} · Phải thu ${money(total)}${end ? ` · Hết hạn ${end}` : ''}</option>`;
+  }).join('');
+}
+function manualBonusField() {
+  return `<label>Tặng thêm ngày (tùy ý)<input name="manual_bonus_days" type="number" min="0" max="365" step="1" value="0" oninput="refreshManualBonusPreview(this.form)" /></label>`;
+}
+function manualBonusDays(form) {
+  const value = Number(form?.elements?.manual_bonus_days?.value || 0);
+  return Number.isInteger(value) && value > 0 ? Math.min(value, 365) : 0;
+}
+function refreshManualBonusPreview(form) {
+  // Gõ ngày tặng tay là ngày hết hạn trong form cập nhật ngay.
+  if (!form) return;
+  if (form.elements.plan_id && document.querySelector('#subscriptionPreview')) updateSubscriptionPreview();
+  else if (document.querySelector('#renewPreview')) updateRenewPreview('');
+  else if (form.elements.plan_id) updateMemberPromoPreview(form, select);
 }
 function planOptionsWithAll(selected = '', selectedLabel = '') {
   // Khuyến mại gắn gói đã xóa: gói không còn trong state.plans, thiếu
@@ -2878,15 +2908,16 @@ function planOptionsWithAll(selected = '', selectedLabel = '') {
   return `<option value="">Tất cả gói</option>` + missing + state.plans.map((p) => `<option value="${legacyId(p.id)}" ${legacyId(p.id) === legacyId(selected) && legacyId(selected) > 0 ? 'selected' : ''}>${esc(planDisplayName(p))}</option>`).join('');
 }
 
-function memberForm(member = {}) {
+function memberForm(member = {}, faceEvent = null) {
   return `
     <input type="hidden" name="expected_version" value="${member.version === null || member.version === undefined ? '' : nonnegativeInt(member.version)}" />
     <label>Họ tên<input name="full_name" value="${esc(cleanLegacyText(member.full_name))}" required /></label>
     <label>Số điện thoại<input name="phone" value="${esc(cleanLegacyText(member.phone))}" required /></label>
     <label>Ngày sinh<input name="birth_date" type="date" value="${esc(legacyDateText(member.birth_date))}" /></label>
     <div class="avatar-field full">
-      ${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}
-      <label>Ảnh mặt hội viên<small>${safeAvatarPath(member.avatar_path) ? 'Ảnh đã nhận từ máy quét. Chỉ cần hỏi tên và số điện thoại rồi lưu.' : 'Bảo khách đưa mặt vào máy quét trước, ảnh sẽ tự nhảy vào đây. Chưa quét thì lưu xong app sẽ chờ quét.'}</small></label>
+      <span id="memberAvatarPreview">${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}</span>
+      <label>Ảnh mặt hội viên<small id="memberAvatarHint">${safeAvatarPath(member.avatar_path) ? `Ảnh đã nhận từ máy quét${faceEvent ? ` · Ảnh quét lúc ${esc(legacyDateTimeText(faceEvent.occurred_at || faceEvent.created_at).slice(11, 16))}` : ''}. Chỉ cần hỏi tên và số điện thoại rồi lưu.` : 'Bảo khách đưa mặt vào máy quét trước, ảnh sẽ tự nhảy vào đây. Chưa quét thì lưu xong app sẽ chờ quét.'}</small></label>
+      ${faceEvent && !member.id ? `<button class="secondary small-btn" type="button" id="discardFaceBtn" onclick="discardPendingFace(${legacyId(faceEvent.id)})">Không phải người này — Xóa ảnh</button>` : ''}
       <input name="avatar_path" type="hidden" value="${esc(safeAvatarPath(member.avatar_path))}" />
     </div>
     <details class="full more-fields"><summary>Thông tin thêm (Email, Giới tính, Địa chỉ, Ghi chú)</summary><div class="form-grid">
@@ -2895,8 +2926,65 @@ function memberForm(member = {}) {
       <label class="full">Địa chỉ<input name="address" value="${esc(cleanLegacyText(member.address))}" /></label>
       <label class="full">Ghi chú<textarea name="note">${esc(cleanLegacyNote(member.note))}</textarea></label>
     </div></details>
-    ${member.id ? '' : `<label>Gói tập đăng ký ngay<select name="plan_id" onchange="togglePaidAmount(this)"><option value="">Chưa chọn gói</option>${planOptions()}</select></label><label id="paidAmountField" style="display:none">Thu tiền ngay<input name="paid_amount" data-money inputmode="numeric" placeholder="0" /></label><p id="memberPromoPreview" class="device-info full" style="display:none"></p><label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>`}
+    ${member.id ? '' : `<label>Gói tập đăng ký ngay<select name="plan_id" onchange="togglePaidAmount(this)"><option value="">Chưa chọn gói</option>${planOptions()}</select></label><div id="paidAmountField" class="full" style="display:none">${paymentChoiceFields('paid_amount')}</div><label id="memberPromotionField" style="display:none">Khuyến mại<select name="promotion_id" onchange="updateMemberPromoPreview(this.form)"></select></label>${manualBonusField()}<p id="memberPromoPreview" class="device-info full" style="display:none"></p><label>Cho tập thử (số ngày, 0 = không)<input name="trial_days" type="number" min="0" max="30" value="0" /></label>`}
     <label class="checkbox full"><input name="is_locked" type="checkbox" ${(typeof memberLockedBool === 'function' ? memberLockedBool(member.is_locked) : legacyBool(member.is_locked)) ? 'checked' : ''} /> Tạm khóa hội viên</label>`;
+}
+function paymentChoiceFields(amountName = 'paid_amount') {
+  // Thanh toán luôn/Ghi nợ ngay trong form: khách đóng luôn thì Lưu
+  // là xong, không vòng qua bước nợ; ghi nợ thì hóa đơn vào công nợ.
+  return `<div class="full" id="paymentChoiceField">
+    <label class="checkbox"><input type="radio" name="payment_mode" value="pay_now" checked onchange="togglePaymentChoice(this.form)" /> Thanh toán luôn</label>
+    <label class="checkbox"><input type="radio" name="payment_mode" value="debt" onchange="togglePaymentChoice(this.form)" /> Ghi nợ</label>
+    <label id="paymentMethodField">Phương thức<select name="payment_method"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản QR</option></select></label>
+    <label id="paymentAmountField">Số tiền thanh toán<input name="${amountName}" data-money inputmode="numeric" placeholder="0" /></label>
+  </div>`;
+}
+function togglePaymentChoice(form) {
+  if (!form) return;
+  const mode = form.querySelector('input[name="payment_mode"]:checked')?.value || 'pay_now';
+  const method = form.querySelector('#paymentMethodField');
+  const amount = form.querySelector('#paymentAmountField');
+  if (method) method.style.display = mode === 'debt' ? 'none' : '';
+  if (amount) amount.style.display = mode === 'debt' ? 'none' : '';
+}
+function autofillPayAmount(form, amountName, total) {
+  // Tự điền đủ số phải trả sau khuyến mại; lễ tân đã sửa tay số khác
+  // (thu một phần) thì không ghi đè khi preview tính lại.
+  const input = form?.elements?.[amountName];
+  if (!input) return;
+  const current = Number(moneyDigits(input.value || '')) || 0;
+  const previous = Number(input.dataset?.autofill || 0);
+  if (!current || current === previous) {
+    input.value = total ? Number(total).toLocaleString('vi-VN') : '';
+    if (input.dataset) input.dataset.autofill = String(total || 0);
+  }
+}
+async function settleInvoicePayment(subscriptionId, data, amountName = 'paid_amount') {
+  // Thanh toán luôn: tiền mặt ghi thu đủ ngay (hóa đơn hết nợ),
+  // chuyển khoản mở QR đúng số tiền sau khi lưu. Ghi nợ: không thu.
+  const mode = data.payment_mode || 'pay_now';
+  if (mode === 'debt') return 'debt';
+  await loadAll().catch(() => {});
+  let invoice = state.invoices.find((item) => legacyId(item.subscription_id) === legacyId(subscriptionId) && legacyId(subscriptionId) > 0);
+  if (!invoice) {
+    const invoices = await api('/api/invoices').catch(() => []);
+    invoice = asObjectList(invoices).find((item) => legacyId(item.subscription_id) === legacyId(subscriptionId) && legacyId(subscriptionId) > 0);
+  }
+  if (!invoice || invoiceDebt(invoice) <= 0) return 'paid';
+  const amount = Number(moneyDigits(data[amountName] || '0')) || invoiceDebt(invoice);
+  const payable = Math.min(amount, invoiceDebt(invoice));
+  if (data.payment_method === 'transfer') {
+    scheduleAfterModal(() => newPayment(legacyId(invoice.id), 'transfer'), 400);
+    return 'qr';
+  }
+  if (payable > 0) {
+    await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: legacyId(invoice.id), amount_vnd: payable, method: 'cash' }) });
+  }
+  if (payable < invoiceDebt(invoice)) {
+    scheduleAfterModal(() => newPayment(legacyId(invoice.id)), 400);
+    return 'partial';
+  }
+  return 'paid';
 }
 function togglePaidAmount(select) {
   const form = select.closest('form');
@@ -2909,17 +2997,41 @@ function togglePaidAmount(select) {
   if (!preview) return;
   const plan = state.plans.find((p) => legacyId(p.id) === legacyId(select.value) && legacyId(select.value) > 0);
   if (!plan) { preview.style.display = 'none'; preview.textContent = ''; return; }
-  const promotion = state.promotions.find((p) => legacyId(p.id) === legacyId(bestPromotionId('', plan.id)) && legacyId(p.id) > 0);
+  // Danh sách khuyến mại áp được cho lễ tân chọn, mặc định tốt
+  // nhất; không có chương trình nào thì không hiện danh sách thừa.
+  const promoField = form.querySelector('#memberPromotionField');
+  const promoSelect = form.elements?.promotion_id;
+  const eligible = eligiblePromotions('', plan.id);
+  if (promoField) promoField.style.display = eligible.length ? '' : 'none';
+  if (promoSelect) promoSelect.innerHTML = promotionOptions('', '', plan.id);
+  updateMemberPromoPreview(form, select);
+}
+function updateMemberPromoPreview(form, planSelectOverride = null) {
+  const preview = form?.querySelector('#memberPromoPreview');
+  const planSelect = planSelectOverride || form?.elements?.plan_id;
+  if (!preview || !planSelect) return;
+  const plan = state.plans.find((p) => legacyId(p.id) === legacyId(planSelect.value) && legacyId(planSelect.value) > 0);
+  if (!plan) { preview.style.display = 'none'; preview.textContent = ''; return; }
+  const chosenId = form.elements?.promotion_id
+    ? form.elements.promotion_id.value
+    : bestPromotionId('', plan.id);
+  const promotion = chosenId === '' || chosenId === undefined
+    ? null
+    : state.promotions.find((p) => legacyId(p.id) === legacyId(chosenId) && legacyId(chosenId) > 0);
   const benefitType = promotion ? promotionBenefitType(promotion) : '';
   const bonus = benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(promotion.bonus_days)) : 0;
   const price = Math.max(promotionNumber(plan.price_vnd), 0);
   const total = promotion && benefitType !== 'bonus_days'
     ? price - promotionValue(promotion, plan) : price;
-  const end = subscriptionEndDate(localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus);
+  const manualBonus = manualBonusDays(form);
+  const end = subscriptionEndDate(localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus + manualBonus);
   preview.textContent = promotion
-    ? `Khuyến mại tự áp dụng: ${promotionDisplayName(promotion)} · ${promotionBenefit(promotion)} · Phải thu ${money(total)} · Hết hạn ${end}`
-    : `Không có khuyến mại đang chạy cho gói này · Phải thu ${money(total)} · Hết hạn ${end}`;
+    ? `Khuyến mại: ${promotionDisplayName(promotion)} · ${promotionBenefit(promotion)}${manualBonus ? ` · Tặng thêm ${manualBonus} ngày` : ''} · Phải thu ${money(total)} · Hết hạn ${end}`
+    : `Không áp dụng khuyến mại${manualBonus ? ` · Tặng thêm ${manualBonus} ngày` : ''} · Phải thu ${money(total)} · Hết hạn ${end}`;
   preview.style.display = '';
+  // Thanh toán luôn tự điền đủ số phải trả sau khuyến mại: trước
+  // đây ô Thu tiền ngay trống, điền thiếu là còn bước nợ rườm rà.
+  autofillPayAmount(form, 'paid_amount', total);
 }
 
 let detailMember = null;
@@ -2960,9 +3072,15 @@ function latestUnknownFace() {
 async function createMemberWithPlan(data) {
   const createToken = state.token;
   const planId = data.plan_id;
-  const paidAmount = Number(moneyDigits(data.paid_amount || '0')) || 0;
+  const paymentData = { payment_mode: data.payment_mode, payment_method: data.payment_method, paid_amount: data.paid_amount };
+  const promotionId = data.promotion_id;
+  const manualBonus = Number(data.manual_bonus_days || 0);
+  delete data.promotion_id;
+  delete data.manual_bonus_days;
   delete data.plan_id;
   delete data.paid_amount;
+  delete data.payment_mode;
+  delete data.payment_method;
   // Chọn gói đăng ký ngay thì gói thay thế tập thử: gửi kèm trial_days
   // chỉ đốt lượt tập thử duy nhất vào trial_until không dùng được.
   if (planId) delete data.trial_days;
@@ -2977,38 +3095,41 @@ async function createMemberWithPlan(data) {
   if (planId) {
     let subscription;
     try {
-      subscription = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: member.id, plan_id: Number(planId) }) });
+      subscription = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: member.id, plan_id: Number(planId), promotion_id: promotionId === '' || promotionId === undefined ? null : Number(promotionId), manual_bonus_days: manualBonus }) });
     } catch (error) {
       await api(`/api/members/${member.id}`, { method: 'DELETE' }).catch(() => {});
       throw error;
     }
     // Hội viên + gói đã tạo xong: tải lại lỗi không được báo như tạo
     // thất bại (lễ tân tạo lại sẽ trùng số điện thoại).
-    await loadAll().catch(() => {});
-    let invoice = state.invoices.find((item) => legacyId(item.subscription_id) === legacyId(subscription.id) && legacyId(subscription.id) > 0);
-    if (!invoice) {
-      // loadAll lượt này bị lượt tải mới hơn chen ngang nên state chưa có
-      // hóa đơn vừa tạo: tra thẳng để còn thu tiền ngay/mở QR đúng.
-      const invoices = await api('/api/invoices').catch(() => []);
-      invoice = asObjectList(invoices).find((item) => legacyId(item.subscription_id) === legacyId(subscription.id) && legacyId(subscription.id) > 0);
-    }
-    const payable = invoice ? Math.min(paidAmount, invoiceDebt(invoice)) : 0;
-    // Đổi phiên trong lúc tải lại/tra hóa đơn: gói đã tạo đúng phiên
-    // cũ thì giữ, chỉ dừng thu tiền ngay để không ghi dưới token mới.
     if (state.token !== createToken) throw new Error('Phiên đăng nhập đã đổi, đã hủy thao tác đang làm dở');
-    if (invoice && payable > 0) {
-      try {
-        await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: legacyId(invoice.id), amount_vnd: payable }) });
-      } catch (error) {
-        // Gói đã đăng ký, chỉ thu tiền ngay hỏng: cảnh báo riêng sau khi
-        // modal đóng, không báo tạo hội viên thất bại.
-        scheduleAfterModal(() => toast(`Đã tạo hội viên và gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450);
-      }
-    } else if (invoice && invoiceDebt(invoice) > 0) {
-      scheduleAfterModal(() => newPayment(legacyId(invoice.id)), 400);
+    try {
+      await settleInvoicePayment(subscription.id, paymentData, 'paid_amount');
+    } catch (error) {
+      // Gói đã đăng ký, chỉ thu tiền ngay hỏng: cảnh báo riêng sau khi
+      // modal đóng, không báo tạo hội viên thất bại.
+      if (state.token === createToken) scheduleAfterModal(() => toast(`Đã tạo hội viên và gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450);
     }
   }
   return member;
+}
+function discardPendingFace(eventId) {
+  // Khách trước quét nhầm: bỏ ảnh/mã mặt chờ ngay, form về trạng
+  // thái chờ khách thật quét lại trên máy quét; ảnh đã xóa không
+  // hiện lại khi mở form lần sau (đánh dấu lượt đã dùng).
+  state.consumedFaceEvents = state.consumedFaceEvents || new Set();
+  state.consumedFaceEvents.add(legacyId(eventId));
+  state.pendingFaceEventId = null;
+  state.faceDiscarded = true;
+  const form = $('#modalForm');
+  if (form?.elements?.avatar_path) form.elements.avatar_path.value = '';
+  const preview = $('#memberAvatarPreview');
+  if (preview) preview.innerHTML = avatarHtml('?', '', 'member-avatar large');
+  const hint = $('#memberAvatarHint');
+  if (hint) hint.textContent = 'Đã xóa ảnh người trước. Bảo khách thật đưa mặt vào máy quét, ảnh mới sẽ tự nhảy vào đây.';
+  $('#discardFaceBtn')?.remove();
+  state.pendingNewMemberFaceSeq = state.modalSeq;
+  toast('Đã xóa ảnh cũ, đang chờ khách thật quét lại');
 }
 function newMemberFromFace(eventId) {
   // Lượt quét đã cũ không còn trong danh sách: lấy lượt lạ mới nhất
@@ -3020,7 +3141,7 @@ function newMemberFromFace(eventId) {
     toast('Lượt quét không còn trong danh sách, bấm Làm mới rồi thử lại', true); return;
   }
   const image = event ? faceEventImage(event) : '';
-  openModal('Thêm hội viên', memberForm({ avatar_path: image }), async (data) => {
+  openModal('Thêm hội viên', memberForm({ avatar_path: image }, event), async (data) => {
     const token = state.token;
     const hadPlanOrTrial = Boolean(data.plan_id || Number(data.trial_days || 0) > 0);
     const member = await createMemberWithPlan(data);
@@ -3048,6 +3169,7 @@ function newMemberFromFace(eventId) {
     }
     return member;
   });
+  state.pendingFaceEventId = event ? legacyId(event.id) : null;
 }
 function frameQuality(video) {
   if (!video.videoWidth || video.readyState < 2) return { ok: false, message: 'Camera chưa bật, kiểm tra quyền camera trên trình duyệt' };
@@ -3298,7 +3420,9 @@ function updateSubscriptionPreview(refreshPromotions = false, keepPromotionId = 
   // dùng promotionBenefitType đã canonical như togglePaidAmount.
   const benefitType = promotionBenefitType(promotion);
   const discount = promotion ? promotionValue(promotion, plan) : 0;
-  const bonus = benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(promotion.bonus_days)) : 0;
+  const bonus = (benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(promotion.bonus_days)) : 0) + manualBonusDays(form);
+  const promoField = form.querySelector?.('#subscriptionPromotionField');
+  if (promoField) promoField.style.display = eligiblePromotions(memberId, planId).length ? '' : 'none';
   const planPrice = Math.max(finiteNumber(plan.price_vnd), 0);
   const total = benefitType === 'bonus_days' ? planPrice : planPrice - discount;
   // Mua thêm khi gói cũ còn hạn thì server xếp hàng sau chuỗi chồng
@@ -3317,6 +3441,7 @@ function updateSubscriptionPreview(refreshPromotions = false, keepPromotionId = 
     endText = subscriptionEndDate(startText, nonnegativeInt(plan.duration_months), bonus);
   }
   preview.innerHTML = `Giá gói ${money(planPrice)}${promotion ? ` · ${esc(cleanLegacyText(promotion.name) || 'Khuyến mại không tên')}: ${esc(promotionBenefit(promotion))}` : ''} · <strong>Phải thu ${money(total)}</strong>${startText !== chosenStart ? ` · Bắt đầu ${startText} (xếp hàng sau gói cũ)` : ''} · Hết hạn ${endText}${memberIsNew(memberId) ? ' · Thành viên mới' : ' · Đã từng đăng ký'}`;
+  autofillPayAmount(form, 'paid_amount', total);
 }
 
 function newSubscription(memberId = '', planId = '', promotionId = '') {
@@ -3337,9 +3462,10 @@ function newSubscription(memberId = '', planId = '', promotionId = '') {
   }
   if (!state.members.length) { toast('Chưa có hội viên nào, hãy thêm hội viên trước'); newMember(); return; }
   if (!state.plans.filter((p) => planIsActive(p)).length) { toast('Chưa có gói tập đang mở bán, hãy tạo gói tập trước'); showPage('plans'); newPlan(); return; }
-  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${localDateText(new Date())}" onchange="updateSubscriptionPreview()" /></label><label>Khuyến mại (tự chọn ưu đãi tốt nhất)<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label><p id="subscriptionPreview" class="device-info full"></p>`, async (data) => {
-    const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) });
-    scheduleAfterModal(() => openMemberDetail(created.member_id));
+  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${localDateText(new Date())}" onchange="updateSubscriptionPreview()" /></label><label id="subscriptionPromotionField">Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label>${manualBonusField()}<p id="subscriptionPreview" class="device-info full"></p>${paymentChoiceFields('paid_amount')}`, async (data) => {
+    const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id), manual_bonus_days: Number(data.manual_bonus_days || 0) }) });
+    const settled = await settleInvoicePayment(created.id, data, 'paid_amount').catch((error) => { scheduleAfterModal(() => toast(`Đã đăng ký gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450); return 'error'; });
+    if (settled !== 'qr' && settled !== 'partial') scheduleAfterModal(() => openMemberDetail(created.member_id));
     return created;
   });
   // Đăng ký từ thẻ khuyến mại: giữ chương trình đã bấm khi đổi hội
@@ -3349,7 +3475,25 @@ function newSubscription(memberId = '', planId = '', promotionId = '') {
   if (form) form.dataset.promotionId = promotionId ? String(promotionId) : '';
   updateSubscriptionPreview(true, promotionId);
 }
-function renewSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = state.plans.some((p) => planIsActive(p) && legacyId(p.id) === legacyId(s.plan_id)) ? legacyId(s.plan_id) : (state.plans.find((p) => planIsActive(p)) ? legacyId(state.plans.find((p) => planIsActive(p))?.id) : ''); if (!selectedPlanId) { toast('Chưa có gói tập đang mở bán để gia hạn', true); return; } openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value)">${planOptions(selectedPlanId)}</select></label><label>Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value">${promotionOptions('', legacyId(s.member_id), selectedPlanId)}</select></label>`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); }
+function updateRenewPreview(memberId) {
+  const form = $('#modalForm');
+  if (!form?.elements.plan_id) return;
+  const plan = state.plans.find((p) => legacyId(p.id) === legacyId(form.elements.plan_id.value) && legacyId(form.elements.plan_id.value) > 0);
+  if (!plan) return;
+  const promotion = state.promotions.find((p) => legacyId(p.id) === legacyId(form.elements.promotion_id.value) && legacyId(form.elements.promotion_id.value) > 0);
+  const benefitType = promotionBenefitType(promotion);
+  const discount = promotion ? promotionValue(promotion, plan) : 0;
+  const total = benefitType === 'bonus_days' ? Math.max(finiteNumber(plan.price_vnd), 0) : Math.max(finiteNumber(plan.price_vnd), 0) - discount;
+  const manualBonus = manualBonusDays(form);
+  const bonus = (benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(promotion.bonus_days)) : 0) + manualBonus;
+  const end = subscriptionEndDate(localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus);
+  const promoField = form.querySelector?.('#renewPromotionField');
+  if (promoField) promoField.style.display = eligiblePromotions(memberId, plan.id).length ? '' : 'none';
+  const preview = $('#renewPreview');
+  if (preview) preview.textContent = `Phải thu ${money(total)}${promotion ? ` · ${cleanLegacyText(promotion.name) || 'Khuyến mại'}: ${promotionBenefit(promotion)}` : ''}${manualBonus ? ` · Tặng thêm ${manualBonus} ngày` : ''}${end ? ` · Hết hạn ${end}` : ''}`;
+  autofillPayAmount(form, 'paid_amount', total);
+}
+function renewSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = state.plans.some((p) => planIsActive(p) && legacyId(p.id) === legacyId(s.plan_id)) ? legacyId(s.plan_id) : (state.plans.find((p) => planIsActive(p)) ? legacyId(state.plans.find((p) => planIsActive(p))?.id) : ''); if (!selectedPlanId) { toast('Chưa có gói tập đang mở bán để gia hạn', true); return; } openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value); updateRenewPreview(${legacyId(s.member_id)})">${planOptions(selectedPlanId)}</select></label><label id="renewPromotionField">Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateRenewPreview(${legacyId(s.member_id)})">${promotionOptions('', legacyId(s.member_id), selectedPlanId)}</select></label>${manualBonusField()}<p id="renewPreview" class="device-info full"></p>${paymentChoiceFields('paid_amount')}`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id), manual_bonus_days: Number(data.manual_bonus_days || 0) }) }); const settled = await settleInvoicePayment(created.id, data, 'paid_amount').catch((error) => { scheduleAfterModal(() => toast(`Đã gia hạn gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450); return 'error'; }); if (settled !== 'qr' && settled !== 'partial') scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); updateRenewPreview(legacyId(s.member_id)); }
 function changeSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = legacyId(state.plans.find((p) => planIsActive(p) && legacyId(p.id) !== legacyId(s.plan_id))?.id) || ''; if (!selectedPlanId) { toast('Chưa có gói khác đang mở bán để đổi', true); return; } openModal('Đổi gói', `<label>Gói mới<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value, ${legacyId(s.promotion_id) || "''"})">${planOptions(selectedPlanId)}</select></label><label>Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value">${promotionOptions('', legacyId(s.member_id), selectedPlanId, legacyId(s.promotion_id) || '')}</select></label><p class="device-info full">Giá trị phần chưa dùng của gói cũ sẽ được trừ vào hóa đơn gói mới.</p>`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); }
 
 function syncPaymentAmount(select) {
@@ -3359,7 +3503,7 @@ function syncPaymentAmount(select) {
   const amount = select.form?.amount_vnd;
   if (invoice && amount) amount.value = invoiceDebt(invoice).toLocaleString('vi-VN');
 }
-function newPayment(invoiceId = '') {
+function newPayment(invoiceId = '', presetMethod = '') {
   if (invoiceId !== '' && invoiceId !== null && invoiceId !== undefined && !legacyId(invoiceId)) { toast('Chưa có dữ liệu hóa đơn, bấm Làm mới rồi thử lại', true); return; }
   const unpaid = state.invoices.filter((i) => invoiceDebt(i) > 0);
   if (!unpaid.length) { toast('Hiện không có hóa đơn nào còn công nợ'); return; }
@@ -3370,10 +3514,11 @@ function newPayment(invoiceId = '') {
     ? unpaid.find((item) => legacyId(item.id) === legacyId(invoiceId))
     : unpaid[0];
   if (!invoice) { toast('Chưa có dữ liệu hóa đơn, bấm Làm mới rồi thử lại', true); return; }
-  openModal('Thu tiền', `<label class="full">Hóa đơn<select name="invoice_id" onchange="syncPaymentAmount(this); refreshVietqr()">${invoiceOptions(invoice?.id || invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money oninput="refreshVietqr()" onchange="refreshVietqr()" value="${esc(invoiceDebt(invoice) || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản (quét QR)</option></select></label><p class="device-info full">Có thể thu một phần, phần còn nợ vẫn hiện lại ở bảng công nợ.</p><div id="vietqrBox" class="full"></div><label class="full">Ghi chú<input name="note" /></label>`, async (data) => {
+  openModal('Thu tiền', `<label class="full">Hóa đơn<select name="invoice_id" onchange="syncPaymentAmount(this); refreshVietqr()">${invoiceOptions(invoice?.id || invoiceId)}</select></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money oninput="refreshVietqr()" onchange="refreshVietqr()" value="${esc(invoiceDebt(invoice) || '')}" required /></label><label>Phương thức<select name="method" onchange="toggleVietqr(this)"><option value="cash" ${presetMethod === 'transfer' ? '' : 'selected'}>Tiền mặt</option><option value="transfer" ${presetMethod === 'transfer' ? 'selected' : ''}>Chuyển khoản (quét QR)</option></select></label><p class="device-info full">Có thể thu một phần, phần còn nợ vẫn hiện lại ở bảng công nợ.</p><div id="vietqrBox" class="full"></div><label class="full">Ghi chú<input name="note" /></label>`, async (data) => {
     const payment = await api('/api/payments', { method: 'POST', body: JSON.stringify({ invoice_id: Number(data.invoice_id), amount_vnd: Number(data.amount_vnd), method: data.method, note: data.note }) });
     return payment;
   });
+  if (presetMethod === 'transfer') refreshVietqr();
 }
 function refreshVietqr() {
   // Gõ sửa số tiền/hóa đơn: chờ gõ xong mới tạo lại QR, tránh gọi API
@@ -3788,7 +3933,7 @@ async function openMemberDetail(memberId) {
     const statusLabel = status !== 'active' ? (statusText[status] || status)
       : startDate > localDateText(new Date()) ? 'xếp hàng'
       : endDate < localDateText(new Date()) ? 'Hết hạn' : (statusText[status] || status);
-    return `<div class="list-item"><div><strong>${esc(cleanLegacyText(s.plan_name) || 'Không rõ gói')}</strong><br><small class="text-muted">${esc(startDate)} → ${esc(endDate)} · ${esc(statusLabel)}</small><br><span class="promo-chip${promotionName ? '' : (missed.length ? ' missed' : '')}">${promotionName ? `${ICONS.tag} Ngày khuyến mại: ${esc(promotionName)}${nonnegativeInt(s.bonus_days_applied) ? ` · +${nonnegativeInt(s.bonus_days_applied)} ngày tập` : ''}` : (missed.length ? `${ICONS.alert} Ngày có khuyến mại nhưng chưa áp dụng: ${esc(missed.join(', '))}` : 'Ngày thường · không có khuyến mại')}</span></div>${status === 'active' ? `<div class="actions"><button class="secondary small-btn" type="button" onclick="closeModal(); renewSubscription(${legacyId(s.id)})">Gia hạn</button><button class="secondary small-btn" type="button" onclick="closeModal(); changeSubscription(${legacyId(s.id)})">Đổi gói</button></div>` : ''}</div>`;
+    return `<div class="list-item"><div><strong>${esc(cleanLegacyText(s.plan_name) || 'Không rõ gói')}</strong><br><small class="text-muted">${esc(startDate)} → ${esc(endDate)} · ${esc(statusLabel)}</small><br><span class="promo-chip${promotionName ? '' : (missed.length ? ' missed' : '')}">${promotionName ? `${ICONS.tag} Ngày khuyến mại: ${esc(promotionName)}${nonnegativeInt(s.bonus_days_applied) ? ` · +${nonnegativeInt(s.bonus_days_applied)} ngày tập` : ''}` : (missed.length ? `${ICONS.alert} Ngày có khuyến mại nhưng chưa áp dụng: ${esc(missed.join(', '))}` : 'Ngày thường · không có khuyến mại')}</span>${nonnegativeInt(s.manual_bonus_days) ? `<br><span class="promo-chip">Tặng thêm ${nonnegativeInt(s.manual_bonus_days)} ngày · hết hạn ${esc(endDate)}</span>` : ''}</div>${status === 'active' ? `<div class="actions"><button class="secondary small-btn" type="button" onclick="closeModal(); renewSubscription(${legacyId(s.id)})">Gia hạn</button><button class="secondary small-btn" type="button" onclick="closeModal(); changeSubscription(${legacyId(s.id)})">Đổi gói</button></div>` : ''}</div>`;
   }).join('') || '<p class="empty-state">Chưa đăng ký gói.</p>';
   const invoiceList = asObjectList(detail.invoices).map((invoice) => {
     const cancelled = invoiceStatus(invoice.status) === 'cancelled';

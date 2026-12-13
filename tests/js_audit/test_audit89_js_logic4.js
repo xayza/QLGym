@@ -3,6 +3,9 @@
 // modal, lưu modal/tải sao lưu xong sau đăng xuất, token mồ côi không
 // user, camera reset mốc poll nuốt toast, poll trả sai dạng.
 const fs = require('fs');
+function subscriptionEndDate() { return ''; }
+function localDateText() { return ''; }
+function promotionValue() { return 0; }
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 // Helper vòng 119: hàm trích từ app.js dùng helper canonical mới.

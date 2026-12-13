@@ -23,7 +23,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '
 check('form hội viên giữ ghi chú nhiều dòng', () => {
   function avatarHtml() { return ''; }
   function planOptions() { return ''; }
-  eval([helpers(), grab(/function memberForm\(member = \{\}\) \{[\s\S]*?\n\}/)].join('\n'));
+  eval([helpers(), grab(/function memberForm\(member = \{\}, faceEvent = null\) \{[\s\S]*?\n\}/)].join('\n'));
   const html = memberForm({
     id: 2, version: 3, full_name: 'Nam', phone: '0901234567',
     note: 'Dòng một\nDòng hai\u200b\nDòng ba',

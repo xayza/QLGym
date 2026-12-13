@@ -81,7 +81,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const amount = { value: '300.000' };
     syncPaymentAmount({ value: '2', form: { amount_vnd: amount } });
     if (amount.value.replace(/\D/g, '') !== '100000') throw new Error('amount=' + amount.value);
-    const fn = grab(/function newPayment\(invoiceId = ''\) \{[\s\S]*?\n\}/);
+    const fn = grab(/function newPayment\(invoiceId = '', presetMethod = ''\) \{[\s\S]*?\n\}/);
     if (!fn.includes('syncPaymentAmount(this)')) throw new Error('select hóa đơn không gọi syncPaymentAmount');
   });
 

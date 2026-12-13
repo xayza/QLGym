@@ -7,6 +7,8 @@
 // option gói cũ, không lặng lẽ thành mọi gói.
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+function autofillPayAmount() {}
+function manualBonusDays() { return 0; }
 
 const nonnegativeInt = (value) => { const n = Number(value || 0); return Number.isFinite(n) ? Math.max(Math.trunc(n), 0) : 0; };
 const finiteNumber = (value) => { const n = Number(value || 0); return Number.isFinite(n) ? n : 0; };
@@ -93,9 +95,10 @@ check('đăng ký từ thẻ khuyến mại giữ chương trình khi đổi h�
 });
 
 check('form thêm hội viên xem trước khuyến mại tự áp dụng và phải thu', () => {
-  const form = grab(/function memberForm\(member = \{\}\) \{[\s\S]*?\n\}/);
+  const form = grab(/function memberForm\(member = \{\}, faceEvent = null\) \{[\s\S]*?\n\}/);
   if (!form.includes('memberPromoPreview')) throw new Error('thiếu dòng xem trước khuyến mại');
-  const toggle = grab(/function togglePaidAmount\(select\) \{[\s\S]*?\n\}/);
+  const toggle = grab(/function togglePaidAmount\(select\) \{[\s\S]*?\n\}/)
+    + grab(/function updateMemberPromoPreview[\s\S]*?\n\}/);
   if (!toggle.includes('bestPromotionId')) throw new Error('chọn gói không tính khuyến mại tốt nhất');
   if (!toggle.includes('Phải thu')) throw new Error('không hiện số tiền phải thu');
 });

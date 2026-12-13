@@ -170,7 +170,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const scheduled = [];
     function scheduleAfterModal(fn) { scheduled.push(fn); }
     function newPayment() {}
-    eval(grab(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/));
+    eval([grab(/async function settleInvoicePayment\(subscriptionId, data, amountName = 'paid_amount'\) \{[\s\S]*?\n\}/), grab(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/)].join('\n'));
     const member = await createMemberWithPlan({ full_name: 'Nam', plan_id: '1', paid_amount: '300000' });
     if (member.id !== 7) throw new Error('tải lại lỗi làm mất hội viên vừa tạo');
     if (!calls.includes('/api/payments')) throw new Error('tải lại lỗi thì không thu tiền ngay nữa');

@@ -2,6 +2,9 @@
 // hạn suất của chính gói cũ, form có ô giới hạn suất, tặng ngày mặc định
 // cho thành viên mới khi người làm tự đổi loại ưu đãi.
 const fs = require('fs');
+function subscriptionEndDate() { return ''; }
+function localDateText() { return ''; }
+function promotionValue() { return 0; }
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
 
 const nonnegativeInt = (value) => { const n = Number(value || 0); return Number.isFinite(n) ? Math.max(Math.trunc(n), 0) : 0; };

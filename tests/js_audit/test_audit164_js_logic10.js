@@ -5,6 +5,8 @@
 // tặng vào hết hạn (preview đọc thô 'bonusdays' nên mất 7 ngày).
 const fs = require('fs');
 const src = fs.readFileSync(require('path').resolve(__dirname, '../../app/static/app.js'), 'utf8');
+function autofillPayAmount() {}
+function manualBonusDays() { return 0; }
 const failures = [];
 function check(name, fn) {
   try { fn(); } catch (e) { failures.push(`${name}: ${e.message}`); }

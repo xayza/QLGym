@@ -110,7 +110,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       if (vietqrTimer) throw new Error('timer QR cũ vẫn chạy');
     });
     check('đổi hóa đơn/số tiền phải tạo lại QR', () => {
-      const fn = grab(/function newPayment\(invoiceId = ''\) \{[\s\S]*?\n\}/);
+      const fn = grab(/function newPayment\(invoiceId = '', presetMethod = ''\) \{[\s\S]*?\n\}/);
       if (!/name="invoice_id" onchange="syncPaymentAmount\(this\); refreshVietqr\(\)"/.test(fn)) throw new Error('select hóa đơn không refresh QR');
       if (!/name="amount_vnd"[^>]*onchange="refreshVietqr\(\)"/.test(fn)) throw new Error('ô số tiền không refresh QR');
     });

@@ -3459,6 +3459,9 @@ def _normalize_subscription_data(
                 else _stored_date_text(data.get(key)))
     data["bonus_days_applied"] = min(
         _legacy_stored_int(data.get("bonus_days_applied")), 36500)
+    # Ngày tặng tay lưu riêng khỏi ngày tặng khuyến mại.
+    data["manual_bonus_days"] = min(
+        _legacy_stored_int(data.get("manual_bonus_days")), 36500)
     data["queue_shift_days"] = _safe_queue_shift(
         data.get("queue_shift_days"))
     plan_data = _normalize_plan_data(dict(plan)) if plan else None
@@ -3504,7 +3507,7 @@ def _normalize_subscription_data(
         "promotion_name_snapshot", "plan_name_snapshot",
         "missed_promotions_snapshot", "bonus_from_subscription_id",
         "start_date", "end_date", "sessions_total", "sessions_used",
-        "bonus_days_applied", "queue_shift_days", "frozen_from",
+        "bonus_days_applied", "manual_bonus_days", "queue_shift_days", "frozen_from",
         "frozen_until", "status", "renewed_from_id", "created_at",
         "updated_at", "plan_name", "plan_price_vnd", "promotion_name",
         "member_code", "member_name", "member_avatar",
@@ -6429,7 +6432,7 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
 def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None, created_by: int | None = None, queue_after_existing: bool = True, exclude_promotion_subscription_id: int | None = None, commit: bool = True) -> dict:
     payload = _canonical_payload(payload, (
         "member_id", "plan_id", "promotion_id", "start_date",
-        "face_external_id"))
+        "face_external_id", "manual_bonus_days"))
     member_id = _parse_int(payload.get("member_id", 0), "Hội viên không hợp lệ")
     plan_id = _parse_int(payload.get("plan_id", 0), "Gói tập không hợp lệ")
     member = get_member(conn, member_id)
@@ -6499,7 +6502,17 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
         raise GymError("Ngày bắt đầu gói tập không hợp lệ")
     bonus_days = (min(_safe_nonnegative_int(promotion.get("bonus_days")), 3650)
                   if promotion and promotion["benefit_type"] == "bonus_days" else 0)
-    end = _subscription_end_or_error(start, plan_months, bonus_days)
+    # Lễ tân tặng thêm ngày tùy ý: cộng dồn với ngày tặng khuyến
+    # mại, lưu riêng manual_bonus_days. Trần 365 ngày chống gõ nhầm.
+    manual_bonus_days = _parse_int(
+        payload.get("manual_bonus_days", 0) or 0,
+        "Số ngày tặng thêm không hợp lệ")
+    if manual_bonus_days < 0:
+        raise GymError("Số ngày tặng thêm không được âm")
+    if manual_bonus_days > 365:
+        raise GymError("Số ngày tặng thêm tối đa 365 ngày")
+    end = _subscription_end_or_error(
+        start, plan_months, bonus_days + manual_bonus_days)
     # Mua thêm khi gói cũ còn hạn: gói mới xếp hàng bắt đầu sau khi mọi gói chồng chéo kết thúc.
     # Đổi gói thì gói mới thay gói hiện tại chạy từ hôm nay, chuỗi xếp hàng
     # phía sau dời ra sau gói mới (change_subscription lo phần dời).
@@ -6518,7 +6531,8 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
             start = max(overlap_ends) + timedelta(days=1)
         except OverflowError as exc:
             raise GymError("Thời hạn gói tập không hợp lệ") from exc
-        end = _subscription_end_or_error(start, plan_months, bonus_days)
+        end = _subscription_end_or_error(
+            start, plan_months, bonus_days + manual_bonus_days)
     price = plan_price
     extra_discount = _parse_int(payload.get("extra_discount_vnd", 0) or 0, "Số tiền trừ không hợp lệ")
     if extra_discount < 0:
@@ -6536,13 +6550,15 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
         notes.append(f"Khuyến mại: {promotion['name']}")
     if extra_discount:
         notes.append(f"Trừ giá trị gói cũ còn lại: {extra_discount:,}đ".replace(",", "."))
+    if manual_bonus_days:
+        notes.append(f"Tặng thêm {manual_bonus_days} ngày")
     try:
         cur = conn.execute(
             """
-            INSERT INTO subscriptions(member_id, plan_id, promotion_id, promotion_name_snapshot, plan_name_snapshot, missed_promotions_snapshot, start_date, end_date, sessions_total, renewed_from_id, bonus_days_applied)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO subscriptions(member_id, plan_id, promotion_id, promotion_name_snapshot, plan_name_snapshot, missed_promotions_snapshot, start_date, end_date, sessions_total, renewed_from_id, bonus_days_applied, manual_bonus_days)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (member_id, plan_id, promotion["id"] if promotion else None, promotion["name"] if promotion else "", plan["name"], missed_snapshot, start.isoformat(), end.isoformat(), plan_sessions, renewed_from_id, bonus_days),
+            (member_id, plan_id, promotion["id"] if promotion else None, promotion["name"] if promotion else "", plan["name"], missed_snapshot, start.isoformat(), end.isoformat(), plan_sessions, renewed_from_id, bonus_days, manual_bonus_days),
         )
         subscription_id = int(cur.lastrowid)
         inv_cur = conn.execute(
@@ -6560,8 +6576,11 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
             _convert_lead_to_member(
                 conn, member_id,
                 _text_value(payload.get("face_external_id", ""), "Mã mặt"))
-        if created_by is not None:
-            audit(conn, created_by, "create_subscription", f"Đăng ký gói {plan['name']} cho hội viên #{member_id}")
+        if created_by is not None or manual_bonus_days:
+            audit(conn, created_by, "create_subscription",
+                  f"Đăng ký gói {plan['name']} cho hội viên #{member_id}"
+                  + (f", tặng thêm {manual_bonus_days} ngày"
+                     if manual_bonus_days else ""))
         result = get_subscription(conn, subscription_id)
         if commit:
             conn.commit()
@@ -6636,7 +6655,8 @@ def _has_active_renewal(
 
 @_serialized
 def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
-    payload = _canonical_payload(payload, ("plan_id", "promotion_id"))
+    payload = _canonical_payload(
+        payload, ("plan_id", "promotion_id", "manual_bonus_days"))
     subscription_id = _parse_int(subscription_id, "Không tìm thấy đăng ký gói")
     old = get_subscription(conn, subscription_id)
     if old["status"] in {"cancelled", "changed"}:
@@ -6661,7 +6681,8 @@ def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: 
             raise GymError("Gói tập không hợp lệ")
     # Không gửi promotion_id thì để create_subscription tự áp dụng ưu đãi
     # tốt nhất như đăng ký mới; gửi null rõ ràng mới là "Không áp dụng".
-    renew_payload = {"member_id": old["member_id"], "plan_id": renew_plan_id, "start_date": start.isoformat()}
+    renew_payload = {"member_id": old["member_id"], "plan_id": renew_plan_id, "start_date": start.isoformat(),
+                     "manual_bonus_days": payload.get("manual_bonus_days", 0)}
     if "promotion_id" in payload:
         renew_payload["promotion_id"] = payload.get("promotion_id")
     return create_subscription(
@@ -6674,7 +6695,8 @@ def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: 
 
 @_serialized
 def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
-    payload = _canonical_payload(payload, ("plan_id", "promotion_id"))
+    payload = _canonical_payload(
+        payload, ("plan_id", "promotion_id", "manual_bonus_days"))
     subscription_id = _parse_int(subscription_id, "Không tìm thấy đăng ký gói")
     old = get_subscription(conn, subscription_id)
     if old["status"] in {"cancelled", "changed"}:
@@ -6737,6 +6759,7 @@ def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
             "plan_id": new_plan_id,
             "start_date": (today() if replaces_started else old_start).isoformat(),
             "extra_discount_vnd": credit,
+            "manual_bonus_days": payload.get("manual_bonus_days", 0),
         }
         if "promotion_id" in payload:
             change_payload["promotion_id"] = payload.get("promotion_id")
@@ -15301,8 +15324,10 @@ def _frozen_chain_pullback_days(
         months = _parse_int(
             plan.get("duration_months"), "Thời hạn gói tập không hợp lệ")
         bonus = min(
-            _safe_nonnegative_int(subscription.get("bonus_days_applied")),
-            3650)
+            _safe_nonnegative_int(subscription.get("bonus_days_applied"))
+            + _safe_nonnegative_int(
+                subscription.get("manual_bonus_days")),
+            3650 + 365)
         natural_end = _subscription_end_or_error(
             parse_date(subscription["start_date"]), months, bonus)
         extension = max(
@@ -17127,6 +17152,10 @@ def get_notifications(conn: sqlite3.Connection, role: str = "") -> list[dict]:
         detail = f"{item['plan_name']} · hết hạn {item['end_date']}"
         if bonus:
             detail += f" · gồm +{bonus} ngày khuyến mại"
+        manual_bonus = _safe_nonnegative_int(
+            item.get("manual_bonus_days"))
+        if manual_bonus:
+            detail += f" · tặng thêm {manual_bonus} ngày"
         items.append({"kind": "expiring", "title": f"{item['member_name']} sắp hết hạn",
                       "detail": detail, "member_id": item["member_id"], "page": "members"})
     for member in members:

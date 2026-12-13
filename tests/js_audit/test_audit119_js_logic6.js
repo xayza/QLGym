@@ -252,7 +252,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '
     function planOptions() { return ''; }
     eval([
       helpers(),
-      grab(/function memberForm\(member = \{\}\) \{[\s\S]*?\n\}/),
+      grab(/function memberForm\(member = \{\}, faceEvent = null\) \{[\s\S]*?\n\}/),
       grab(/function fillVietqrForm\(\) \{[\s\S]*?\n\}/),
       grab(/function renderBell\(\) \{[\s\S]*?\n\}/),
       grab(/function syncPaymentAmount\(select\) \{[\s\S]*?\n\}/),
@@ -322,7 +322,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '
     function scheduleAfterModal() {}
     function toast() {}
     function newPayment() { throw new Error('còn tiền thu ngay mà mở QR thay vì thu'); }
-    eval([helpers(), grab(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/)].join('\n'));
+    eval([helpers(), grab(/async function settleInvoicePayment\(subscriptionId, data, amountName = 'paid_amount'\) \{[\s\S]*?\n\}/), grab(/async function createMemberWithPlan\(data\) \{[\s\S]*?\n\}/)].join('\n'));
     await createMemberWithPlan({ full_name: 'Nam', plan_id: '3', paid_amount: '100.000' });
     const payment = calls.find(([path]) => path === '/api/payments');
     if (!payment || payment[1].invoice_id !== 4 || payment[1].amount_vnd !== 100000) {

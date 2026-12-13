@@ -42,7 +42,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await toggleVietqr(select);
   await sleep(250);
   if (maxInFlight > 1) throw new Error('hỏi SePay chồng ' + maxInFlight + ' lượt cùng lúc');
-  const fn = grab(/function newPayment\(invoiceId = ''\) \{[\s\S]*?\n\}/);
+  const fn = grab(/function newPayment\(invoiceId = '', presetMethod = ''\) \{[\s\S]*?\n\}/);
   if (!/name="amount_vnd"[^>]*oninput="refreshVietqr\(\)"/.test(fn)) {
     throw new Error('ô số tiền không refresh QR khi đang gõ (oninput)');
   }
