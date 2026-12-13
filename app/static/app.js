@@ -3921,6 +3921,7 @@ $('#closeShopBtn').addEventListener('click', () => runActionOnce('close-shop', a
 }));
 $('#quickMemberBtn').addEventListener('click', () => { showPage('members'); newMember(); });
 $('#quickSubscriptionBtn').addEventListener('click', () => { newSubscription(); });
+$('#quickDayTicketBtn').addEventListener('click', () => { showPage('daytickets'); sellDayTicket(); });
 $('#quickCheckinBtn').addEventListener('click', () => { showPage('checkins'); newCheckin(); });
 $('#quickPaymentBtn').addEventListener('click', () => { showPage('payments'); newPayment(); });
 $('#logoutBtn').addEventListener('click', logout);
