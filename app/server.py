@@ -463,7 +463,9 @@ class QLGymHandler(BaseHTTPRequestHandler):
         """Một khung hình trực tiếp từ máy quét: không cache, chỉ
         phiên đăng nhập (Bearer hoặc cookie cho thẻ <img>) xem được."""
         self.send_response(200)
-        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Type",
+                         "image/png" if body.startswith(b"\x89PNG")
+                         else "image/jpeg")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -1263,6 +1265,10 @@ class QLGymHandler(BaseHTTPRequestHandler):
                                       "plan_name", "promotion_name", "start_date", "end_date",
                                       "sessions_total", "sessions_used", "bonus_days_applied",
                                       "status", "created_at"],
+                    "sales": ["id", "product_id", "product_name", "member_id",
+                              "member_name", "member_code", "quantity",
+                              "total_vnd", "method",
+                              "created_at", "created_by"],
                 }
                 if kind not in export_columns:
                     raise services.GymError("Loại xuất dữ liệu không hợp lệ")
@@ -1273,6 +1279,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 elif kind == "checkins":
                     # Xuất đủ lịch sử, không dùng giới hạn hiển thị 300 dòng.
                     source_rows = services.list_checkins(conn, limit=None)
+                elif kind == "sales":
+                    source_rows = services.list_sales(conn, limit=None)
                 else:
                     source_rows = services.list_subscriptions(conn)
                 columns = export_columns[kind]
@@ -1283,6 +1291,7 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 export_time_keys = {
                     "payments": ("paid_at",),
                     "subscriptions": ("created_at",),
+                    "sales": ("created_at",),
                 }.get(kind, ())
                 for row in rows:
                     services._localize_times(row, export_time_keys)
@@ -1481,6 +1490,8 @@ class QLGymHandler(BaseHTTPRequestHandler):
             return services.transfer_subscription(conn, int(transfer_match.group(1)), payload, int(user["id"]))
         if path == "/api/expenses" and method == "POST":
             return services.create_expense(conn, payload, int(user["id"]))
+        if expense_match and method == "PUT":
+            return services.update_expense(conn, int(expense_match.group(1)), payload, int(user["id"]))
         if expense_match and method == "DELETE":
             return services.delete_expense(conn, int(expense_match.group(1)), int(user["id"]))
         if face_event_match and method == "DELETE":

@@ -23,6 +23,7 @@ import sqlite3
 import ssl
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 
 PROBE_PORTS = (80, 443, 8080, 8000, 5000, 4370, 37777, 554, 8554)
@@ -34,9 +35,24 @@ _PRIVATE_NETS = tuple(ipaddress.ip_network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"))
 
 
+def normalize_ip_text(value: object) -> str:
+    """IP tay dán từ trình duyệt/tài liệu: bỏ scheme/cổng/đường dẫn,
+    chữ số và dấu chấm toàn giác về ASCII. Chỉ trích đúng một IPv4;
+    chuỗi lạ giữ nguyên để is_private_ip từ chối như cũ."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    text = re.sub(r"^[a-z][a-z0-9+.-]*://", "", text, flags=re.IGNORECASE)
+    text = text.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    text = text.rsplit("@", 1)[-1].strip().strip("[]")
+    if ":" in text:
+        host, _, port = text.rpartition(":")
+        if host and port.isdigit():
+            text = host
+    return text.strip()
+
+
 def is_private_ip(value: object) -> bool:
     try:
-        ip = ipaddress.ip_address(str(value or "").strip())
+        ip = ipaddress.ip_address(normalize_ip_text(value))
     except ValueError:
         return False
     return any(ip in net for net in _PRIVATE_NETS)
@@ -101,7 +117,7 @@ def _signature(banner: str) -> bool:
 
 def probe_ip(ip: str, *, ports=PROBE_PORTS, timeout: float = 0.35,
              connector=None) -> dict:
-    ip = str(ip or "").strip()
+    ip = normalize_ip_text(ip)
     if not is_private_ip(ip):
         raise ValueError("Chỉ kiểm tra IP trong mạng nội bộ")
     connect = connector or _tcp_banner
@@ -228,14 +244,70 @@ _LIVE_PROBE_LOCK = threading.Lock()
 
 
 def _extract_jpeg(data: bytes) -> bytes | None:
-    """Khung JPEG đầu tiên trọn vẹn (SOI..EOI) trong dữ liệu."""
+    """Khung JPEG đầu tiên trọn vẹn trong dữ liệu, duyệt theo
+    segment: ảnh thu nhỏ EXIF nhúng trong APP1 có SOI/EOI riêng,
+    tìm EOI đầu tiên là cắt cụt khung thật (hình vỡ trong modal).
+    Dữ liệu nén sau SOS: FF00 là byte FF thật, FFD0-D7 là restart,
+    marker khác (quét progressive nhiều lượt) quay lại duyệt segment."""
     start = data.find(b"\xff\xd8")
     if start < 0:
         return None
-    end = data.find(b"\xff\xd9", start + 2)
+    pos = start + 2
+    size = len(data)
+    while pos + 1 < size:
+        if data[pos] != 0xFF:
+            return None
+        marker = data[pos + 1]
+        while marker == 0xFF:  # byte đệm trước marker
+            pos += 1
+            if pos + 1 >= size:
+                return None
+            marker = data[pos + 1]
+        if marker == 0xD9:  # EOI
+            return data[start:pos + 2]
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+            pos += 2
+            continue
+        if pos + 3 >= size:
+            return None
+        seg_len = (data[pos + 2] << 8) | data[pos + 3]
+        if seg_len < 2 or pos + 2 + seg_len > size:
+            return None
+        pos += 2 + seg_len
+        if marker != 0xDA:  # không phải SOS: segment thường
+            continue
+        # Sau SOS là dữ liệu nén tới marker thật tiếp theo.
+        while pos + 1 < size:
+            if data[pos] != 0xFF:
+                pos += 1
+                continue
+            nxt = data[pos + 1]
+            if nxt == 0x00 or 0xD0 <= nxt <= 0xD7:
+                pos += 2
+                continue
+            break
+        else:
+            return None
+    return None
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def _extract_image(data: bytes) -> bytes | None:
+    """Một khung hình trọn vẹn JPEG hoặc PNG (máy cấp snapshot PNG
+    vẫn hiện được trong modal, không báo chưa cấp hình oan)."""
+    frame = _extract_jpeg(data)
+    if frame is not None:
+        return frame
+    start = data.find(_PNG_MAGIC)
+    if start < 0:
+        return None
+    end = data.find(_PNG_IEND, start)
     if end < 0:
         return None
-    return data[start:end + 2]
+    return data[start:end + len(_PNG_IEND)]
 
 
 class _BufferedSocket:
@@ -408,28 +480,31 @@ def _http_fetch_frame(ip: str, scheme: str, port: int, path: str,
                     whole = bytes(body[:declared])
                     frame = whole if whole.startswith(b"\xff\xd8") \
                         and whole.rstrip().endswith(b"\xff\xd9") \
-                        else _extract_jpeg(whole)
+                        else _extract_image(whole)
                     if frame is not None:
                         result["frame"] = frame
                         result["kind"] = "snapshot"
                     return result
                 elif not declared and len(body) > 4096 \
-                        and body.startswith(b"\xff\xd8") \
-                        and bytes(body).rstrip().endswith(b"\xff\xd9"):
+                        and ((body.startswith(b"\xff\xd8") \
+                              and bytes(body).rstrip().endswith(b"\xff\xd9")) \
+                             or _extract_image(bytes(body)) is not None):
                     # Không Content-Length mà máy giữ kết nối mở:
                     # thân đã trọn một JPEG thì lấy luôn, không chờ
                     # tới timeout.
-                    result["frame"] = bytes(body)
+                    result["frame"] = _extract_image(bytes(body)) or bytes(body)
                     result["kind"] = "snapshot"
                     return result
                 if len(body) > cap:
                     result["error"] = "khung hình quá lớn"
                     return result
                 if not is_mjpeg and len(body) > 8192 \
-                        and b"\xff\xd8" not in body:
+                        and b"\xff\xd8" not in body \
+                        and _PNG_MAGIC not in body:
                     # Trang HTML/JSON không phải hình: bỏ sớm.
                     return result
-            frame = _extract_jpeg(bytes(body))
+            frame = (_extract_jpeg(bytes(body)) if is_mjpeg
+                     else _extract_image(bytes(body)))
             if frame is not None:
                 result["frame"] = frame
                 result["kind"] = "mjpeg" if is_mjpeg else "snapshot"
@@ -549,7 +624,7 @@ def probe_live_image(ip: str, *, open_ports=(), connector=None,
                     "multipart" in entry["content_type"]
                     or entry["content_type"].startswith("image/")
                     or body.startswith(b"\xff\xd8")):
-                frame = _extract_jpeg(body) or body
+                frame = _extract_image(body) or body
                 entry["kind"] = ("mjpeg" if "multipart"
                                  in entry["content_type"]
                                  else "snapshot")
@@ -1244,6 +1319,37 @@ def _zk_device(ip: str):
     return zkteco.ZKDevice(ip, timeout=3.0)
 
 
+def _uid_collision_code(conn: sqlite3.Connection, code: str) -> str:
+    """Mã của hội viên khác trùng UID 2 byte suy từ SĐT (hai SĐT
+    lệch bội 60000): gửi hồ sơ/xóa theo UID sẽ ghi đè hoặc xóa
+    mẫu mặt của người kia trên máy, nên phải chặn và báo rõ."""
+    from . import zkteco
+    uid = zkteco.ZKDevice.uid_for_code(code)
+    if not uid:
+        return ""
+    own = "".join(ch for ch in str(code) if ch.isdigit())
+    if len(own) == 11 and own.startswith("84"):
+        own = "0" + own[2:]
+    try:
+        rows = conn.execute(
+            "SELECT phone, '' FROM members WHERE deleted_at IS NULL "
+            "UNION ALL SELECT '', external_member_id "
+            "FROM member_face_enrollments "
+            "WHERE status != 'disabled'").fetchall()
+    except Exception:
+        return ""
+    for row in rows:
+        for value in (row[0], row[1]):
+            other = "".join(ch for ch in str(value or "")
+                            if ch.isdigit())
+            if len(other) == 11 and other.startswith("84"):
+                other = "0" + other[2:]
+            if other and other != own and \
+                    zkteco.ZKDevice.uid_for_code(other) == uid:
+                return str(value)
+    return ""
+
+
 def enroll_profile(conn: sqlite3.Connection, code: str,
                    name: str) -> dict:
     """Gửi hồ sơ xuống máy quét + kích hoạt đăng ký mặt cho đúng mã
@@ -1252,6 +1358,13 @@ def enroll_profile(conn: sqlite3.Connection, code: str,
     theo mã, luồng lễ tân vẫn tiếp tục chờ kết quả quét. Chưa test
     máy DAH-1017 thật."""
     code = str(code or "").strip()
+    collision = _uid_collision_code(conn, code)
+    if collision:
+        return {"ok": False, "sent": False, "enroll_started": False,
+                "message": f"Mã {code} trùng vị trí trên máy quét "
+                           f"với hội viên {collision}: đăng ký mặt "
+                           f"trên máy theo mã riêng khác, không gửi "
+                           f"đè hồ sơ người kia."}
     ip = _get_setting(conn, "lan_device_ip")
     if not ip or not is_private_ip(ip):
         return {"ok": False, "sent": False, "enroll_started": False,
@@ -1291,6 +1404,13 @@ def delete_profile(conn: sqlite3.Connection, code: str) -> dict:
     viên. Best-effort; máy không nhận thì báo rõ để lễ tân xóa tay
     trên máy, không để người rác âm thầm."""
     code = str(code or "").strip()
+    collision = _uid_collision_code(conn, code)
+    if collision:
+        return {"ok": False, "deleted": False,
+                "message": f"Mã {code} trùng vị trí trên máy quét "
+                           f"với hội viên {collision}: xóa tay đúng "
+                           f"mẫu của mã {code} trên máy, app không "
+                           f"xóa nhầm mẫu người kia."}
     ip = _get_setting(conn, "lan_device_ip")
     if not ip or not is_private_ip(ip):
         return {"ok": False, "deleted": False,
