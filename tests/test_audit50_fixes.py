@@ -140,7 +140,7 @@ class AvatarPathTest(_Base):
 class MeasurementParseTest(_Base):
     def test_measurement_number_forms(self):
         m = self.member()
-        for bad in ("1_0", "1e2", "nan", "inf", "70kg", "0x10"):
+        for bad in ("1_0", "1e2", "nan", "inf", "0x10"):  # 70kg hợp lệ từ vòng 230
             with self.subTest(weight=bad):
                 with self.assertRaises(services.GymError):
                     services.add_measurement(self.conn, m["id"], {"weight_kg": bad})
