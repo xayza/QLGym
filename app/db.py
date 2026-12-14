@@ -57,6 +57,41 @@ def default_db_path() -> Path:
     return target
 
 
+def app_data_dir() -> Path:
+    """Thư mục dữ liệu người dùng: bản đóng gói để DB ở
+    %APPDATA%/QLGym tách khỏi thư mục cài (cập nhật không mất dữ
+    liệu); chạy dev python run.py vẫn data/ như cũ. QLGYM_DATA_DIR
+    ghi đè được khi cần."""
+    override = os.environ.get("QLGYM_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    if getattr(sys, "frozen", False):
+        appdata = os.environ.get("APPDATA", "").strip()
+        return (Path(appdata) / "QLGym") if appdata else Path.home() / ".qlgym"
+    return BASE_DIR / "data"
+
+
+def default_db_path() -> Path:
+    if not getattr(sys, "frozen", False) and not os.environ.get(
+            "QLGYM_DATA_DIR", "").strip():
+        return DEFAULT_DB_PATH
+    target = app_data_dir() / "qlgym.db"
+    if getattr(sys, "frozen", False) and not target.exists():
+        # Tự chuyển DB cũ data/qlgym.db cạnh file exe/thư mục cài sang
+        # thư mục dữ liệu người dùng một lần, không ghi đè bản mới.
+        for legacy in (Path(sys.executable).resolve().parent / "data" / "qlgym.db",
+                       DEFAULT_DB_PATH):
+            if legacy.exists() and legacy.resolve() != target.resolve():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(legacy, target)
+                for suffix in ("-wal", "-shm"):
+                    side = Path(str(legacy) + suffix)
+                    if side.exists():
+                        shutil.copy2(side, Path(str(target) + suffix))
+                break
+    return target
+
+
 def normalize_phone(phone: str) -> str:
     """Chuẩn hóa SĐT về dạng 0xxxxxxxxx: bỏ khoảng trắng/dấu chấm/gạch, +84 thành 0."""
     # Chữ số toàn giác (０９０...) gõ từ bàn phím lạ cũng là cùng số.
@@ -1852,6 +1887,8 @@ def _normalize_legacy_member_identity(conn: sqlite3.Connection) -> None:
         text = "".join(
             ch for ch in text
             if unicodedata.category(ch) != "Cf"
+            and ch not in {"\u115f", "\u1160", "\u3164", "\uffa0",
+                           "\u2800"}
             and (ord(ch) >= 32 or (newline and ch in "\n\t"))
             and ord(ch) != 127)
         return " ".join(text.split()) if collapse else text.strip()
@@ -1875,13 +1912,25 @@ def _normalize_legacy_member_identity(conn: sqlite3.Connection) -> None:
                         updates["code"] = code
                 if "full_name" in wanted:
                     name = clean(row["full_name"])
-                    if not any(ch.isalnum() for ch in name):
+                    # Tên chỉ ký hiệu (⭐) là tên thật như runtime 230.
+                    if not any(
+                            ch.isalnum()
+                            or unicodedata.category(ch).startswith("S")
+                            for ch in name):
                         name = f"Hội viên {code or int(row['id'])}"
                     if name != row["full_name"]:
                         updates["full_name"] = name
                 for name in ("email", "gender", "address"):
                     if name in wanted:
                         value = clean(row[name])
+                        if name == "email":
+                            # Email dán mailto:/khoảng trắng/filler là
+                            # cùng địa chỉ như runtime vòng 230.
+                            value = "".join(value.split())
+                            if value.lower().startswith("mailto:"):
+                                value = value[len("mailto:"):]
+                            value = value.strip("<>[]()\"'").rstrip(
+                                ".,;:")
                         if value != row[name]:
                             updates[name] = value
                 if "note" in wanted:
@@ -1999,7 +2048,15 @@ def _normalize_legacy_active_flags(conn: sqlite3.Connection) -> None:
                     "dang ap dung", "đang dien ra", "dang dien ra",
                     "đang hoat đong", "dang hoat dong",
                     "con ban", "đang kinh doanh",
-                    "dang kinh doanh"} or (
+                    "dang kinh doanh",
+                    # Nhãn mở bán mới như runtime vòng 231.
+                    "đang mo", "dang mo", "con mo ban",
+                    "hoat đong", "hoat dong",
+                    # Khuyến mại còn hiệu lực/đang mở chương trình
+                    # là đang chạy như runtime vòng 232.
+                    "con hieu luc", "đang con hieu luc",
+                    "dang con hieu luc", "đang mo chuong trinh",
+                    "dang mo chuong trinh"} or (
                     re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", active_text)
                     and float(active_text) >= 1) else 0
             updates: dict[str, object] = {}
@@ -2712,17 +2769,37 @@ def _legacy_money_value(raw: object) -> int:
             if unicodedata.category(ch)
             not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
+        # Số đời cũ lưu kèm đơn vị (300k/3thang/12buoi) là cùng giá
+        # trị như runtime vòng 231: về 0 khi mở DB là mất giá gói.
+        folded = text.replace("đ", "d").replace("Đ", "D").lower()
+        folded = "".join(
+            ch for ch in unicodedata.normalize("NFD", folded)
+            if unicodedata.category(ch) not in {"Mn", "Me"})
+        factor = 1
+        for unit, unit_factor in (
+                ("trieu", 1000000), ("nghin", 1000), ("ngan", 1000),
+                ("thang", 1), ("buoi", 1), ("ngay", 1), ("dong", 1),
+                ("vnd", 1), ("tr", 1000000), ("k", 1000), ("₫", 1),
+                ("d", 1)):
+            if folded.endswith(unit):
+                factor = unit_factor
+                folded = folded[: -len(unit)]
+                break
+        text = folded
         if re.fullmatch(r"[+-]?[0-9]+", text):
-            value = int(text)
+            value = int(text) * factor
         elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
-            value = int(re.sub(r"[.,]", "", text))
+            value = int(re.sub(r"[.,]", "", text)) * factor
         elif re.fullmatch(
                 r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+[.,]0+", text):
             value = int(re.sub(r"[.,]", "", text.rsplit(
                 "." if text.rfind(".") > text.rfind(",") else ",",
-                1)[0]))
-        elif re.fullmatch(r"[+-]?[0-9]+[.,]0+", text):
-            value = int(re.split(r"[.,]", text, maxsplit=1)[0])
+                1)[0])) * factor
+        elif re.fullmatch(r"[+-]?[0-9]+[.,][0-9]+", text):
+            scaled = float(text.replace(",", ".")) * factor
+            if not scaled.is_integer():
+                return 0
+            value = int(scaled)
         else:
             return 0
     else:
@@ -2751,6 +2828,10 @@ def _legacy_version_value(raw: object) -> int:
             if unicodedata.category(ch)
             not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
+        # Version v3/#3/version 3 là cùng version 3 như runtime
+        # vòng 231: ghi số ngẫu nhiên lớn là khóa lạc quan nhảy số.
+        text = re.sub(r"^(?:version|ver|v|#)", "", text,
+                      flags=re.IGNORECASE)
         if re.fullmatch(r"[+-]?[0-9]+", text):
             value = int(text)
         elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
@@ -2794,7 +2875,9 @@ def _legacy_method_value(raw: object) -> str:
     key = re.sub(r"[^a-z0-9]", "", folded)
     if key in {"cash", "tienmat", "cashpayment", "cod",
                "cashondelivery", "thanhtoantienmat",
-               "tienmattaiquay", "tratienmat"}:
+               "tienmattaiquay", "tratienmat",
+               "noptienmat", "thutienmat", "tienmattaiphong",
+               "trabangtienmat", "thanhtoanbangtienmat"}:
         return "cash"
     if key in {"transfer", "chuyenkhoan", "banktransfer",
                "vietqr", "qr", "qrcode", "sepay",
@@ -2803,7 +2886,10 @@ def _legacy_method_value(raw: object) -> str:
                "ck", "thanhtoanchuyenkhoan",
                "chuyenkhoanquanganhang", "quetmaqr", "maqr",
                "chuyenkhoanqr", "thanhtoanqr", "internetbanking",
-               "mobilebanking"}:
+               "mobilebanking", "chuyentien", "trachuyenkhoan",
+               "thanhtoanbangchuyenkhoan", "chuyenkhoanvietqr",
+               "quetvietqr", "banking", "ebanking",
+               "chuyenkhoanquaappnganhang"}:
         return "transfer"
     return text
 
@@ -3444,7 +3530,9 @@ def _normalize_legacy_money(conn: sqlite3.Connection) -> None:
             not in {"Cf", "Zl", "Zp", "Mn", "Me"}
         ).strip().lower()
         raw_status = " ".join(raw_status.split())
-        if raw_status in {"cancelled", "canceled", "đa huy", "da huy"}:
+        if raw_status in {"cancelled", "canceled", "đa huy", "da huy",
+                          "void", "voided", "đa huy hoa đon",
+                          "da huy hoa don", "huy roi"}:
             status = "cancelled"
         elif paid >= total - discount:
             status = "paid"
@@ -3825,7 +3913,27 @@ def _normalize_legacy_soft_delete_status_plan(
                            "đa đoi": "changed", "da doi": "changed",
                            "đa đoi goi": "changed",
                            "da doi goi": "changed",
-                           "het han": "expired"}),
+                           "het han": "expired",
+                           # Nhãn mới như runtime vòng 231.
+                           "con han": "active",
+                           "chua het han": "active",
+                           "đang con han": "active",
+                           "dang con han": "active",
+                           "con hieu luc": "active",
+                           "đang hieu luc": "active",
+                           "dang hieu luc": "active",
+                           "đa het han": "expired",
+                           "da het han": "expired",
+                           "qua han": "expired",
+                           "đa qua han": "expired",
+                           "da qua han": "expired",
+                           "đa huy goi": "cancelled",
+                           "da huy goi": "cancelled",
+                           "huy roi": "cancelled",
+                           "đa huy roi": "cancelled",
+                           "da huy roi": "cancelled",
+                           "đa đoi roi": "changed",
+                           "da doi roi": "changed"}),
         "checkins": ("result", {"accepted", "rejected"}, {}),
         "member_face_enrollments": ("status", {"pending", "enrolled",
                                                "disabled"}, {}),
@@ -3937,7 +4045,9 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
             ch.isalnum() or unicodedata.category(ch).startswith("S")
             for ch in text) else ""
 
-    def recoverable_int(raw: object) -> int | None:
+    def recoverable_int(
+            raw: object,
+            units: tuple[tuple[str, int], ...] = ()) -> int | None:
         if isinstance(raw, bool) or raw is None:
             return None
         if isinstance(raw, int):
@@ -3959,16 +4069,31 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
             if unicodedata.category(ch)
             not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
+        # Số đời cũ lưu kèm đơn vị đúng cột (giảm 100k/10%, tặng
+        # 2 tuần, 50 suất) là cùng giá trị như runtime vòng 232:
+        # giữ nguyên thì mở DB chương trình vẫn inactive.
+        factor = 1
+        lowered = text.lower()
+        for suffix, unit_factor in units:
+            if lowered.endswith(suffix) and len(text) > len(suffix):
+                factor = unit_factor
+                text = text[: -len(suffix)]
+                break
         if re.fullmatch(r"[+-]?[0-9]+", text):
-            value = int(text)
+            value = int(text) * factor
         elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
-            value = int(re.sub(r"[.,]", "", text))
+            value = int(re.sub(r"[.,]", "", text)) * factor
         elif re.fullmatch(
                 r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+[.,]0+", text):
             head = re.split(r"[.,]0+$", text)[0]
-            value = int(re.sub(r"[.,]", "", head))
+            value = int(re.sub(r"[.,]", "", head)) * factor
         elif re.fullmatch(r"[+-]?[0-9]+[.,]0+", text):
-            value = int(re.split(r"[.,]", text, maxsplit=1)[0])
+            value = int(re.split(r"[.,]", text, maxsplit=1)[0]) * factor
+        elif re.fullmatch(r"[+-]?[0-9]+[.,][0-9]+", text):
+            scaled = float(text.replace(",", ".")) * factor
+            if not scaled.is_integer():
+                return None
+            value = int(scaled)
         else:
             return None
         return value if abs(value) <= 10**15 else None
@@ -4054,9 +4179,39 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
                         "chi_thanh_vien_gia_han": "renewal",
                         "hoi_vien_gia_han": "renewal",
                         "dang_ky_gia_han": "renewal",
+                        # Nhãn mới vòng 232 như runtime.
+                        "giam_gia_phan_tram": "discount_percent",
+                        "phan_tram_giam": "discount_percent",
+                        "giam_truc_tiep": "discount_fixed",
+                        "giam_tien_truc_tiep": "discount_fixed",
+                        "so_tien_giam": "discount_fixed",
+                        "cong_them_ngay": "bonus_days",
+                        "them_ngay_tap": "bonus_days",
+                        "khach_hang_moi": "new_member",
+                        "chi_khach_moi": "new_member",
+                        "khach_dang_ky_moi": "new_member",
+                        "hoi_vien_cu": "renewal",
+                        "thanh_vien_cu": "renewal",
+                        "khach_cu": "renewal",
+                        "gia_han_goi": "renewal",
+                        "chi_gia_han_goi": "renewal",
+                        "moi_nguoi": "all",
+                        "tat_ca_khach_hang": "all",
+                        "tat_ca_khach": "all",
                     }.get(canonical, canonical)
                     if canonical in allowed and canonical != row[column]:
                         updates[column] = canonical
+                column_units = {
+                    "discount_value": (
+                        ("phantram", 1), ("trieu", 1000000),
+                        ("nghin", 1000), ("dong", 1), ("vnd", 1),
+                        ("tr", 1000000), ("k", 1000), ("%", 1),
+                        ("đ", 1), ("d", 1)),
+                    "bonus_days": (
+                        ("ngay", 1), ("tuan", 7), ("days", 1),
+                        ("day", 1), ("weeks", 7), ("week", 7)),
+                    "usage_limit": (("suat", 1), ("luot", 1)),
+                }
                 for column in ("discount_value", "bonus_days",
                                "usage_limit"):
                     if column not in wanted:
@@ -4065,7 +4220,27 @@ def _normalize_legacy_promotions(conn: sqlite3.Connection) -> None:
                     if raw is None or isinstance(raw, int) \
                             and not isinstance(raw, bool):
                         continue
-                    parsed = recoverable_int(raw)
+                    if column == "usage_limit" and isinstance(
+                            raw, (str, bytes, bytearray)):
+                        folded = "".join(
+                            ch for ch in unicodedata.normalize(
+                                "NFD", unicodedata.normalize(
+                                    "NFKC", raw.decode(
+                                        "utf-8", errors="ignore")
+                                    if isinstance(
+                                        raw, (bytes, bytearray))
+                                    else raw))
+                            if unicodedata.category(ch)
+                            not in {"Mn", "Me"})
+                        folded = " ".join(folded.replace(
+                            "đ", "d").replace("Đ", "D").lower().split())
+                        if folded in {"khong gioi han",
+                                      "khong han che", "vo han",
+                                      "unlimited", "∞"}:
+                            updates[column] = None
+                            continue
+                    parsed = recoverable_int(
+                        raw, column_units[column])
                     if parsed is not None:
                         updates[column] = parsed
                 if "plan_id" in wanted:

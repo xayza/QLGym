@@ -1257,11 +1257,13 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     return fresh is not None and fresh.get("role") != "trainer"
 
                 result = services.check_sepay_payment(
-                    conn, int(query.get("invoice_id", 0)),
+                    conn, query.get("invoice_id", 0),
                     still_authorized=still_authorized)
             elif path == "/api/vietqr":
-                invoice = services.get_invoice(conn, int(query.get("invoice_id", 0)))
-                amount = int(query.get("amount", 0) or services.invoice_debt(invoice))
+                invoice = services.get_invoice(conn, query.get("invoice_id", 0))
+                # Số tiền QR kèm đơn vị (100k) để vietqr_url parse
+                # như thu tiền, không vỡ int() thô (vòng 233).
+                amount = query.get("amount") or services.invoice_debt(invoice)
                 result = {"url": services.vietqr_url(conn, invoice, amount), "code": invoice["code"]}
             elif path == "/api/lan-device":
                 if user.get("role") == "trainer":
