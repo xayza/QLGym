@@ -39,7 +39,7 @@ check('tiền/hóa đơn biến thể và đã cũ', () => {
     grab(/function badge\(status\) \{[\s\S]*?\n\}/),
     grab(/function invoiceOptions\(selected = ''\) \{[^\n]+\}/),
     grab(/function printReceipt\(invoiceId\) \{[\s\S]*?\n\}/),
-    grab(/function newPayment\(invoiceId = '', presetMethod = ''\) \{[\s\S]*?\n\}/),
+    grab(/function newPayment\(invoiceId = '', presetMethod = '', presetAmount = 0\) \{[\s\S]*?\n\}/),
   ].join('\n'));
 
   if (money('٣٠٠٠٠٠') !== '300.000đ') {

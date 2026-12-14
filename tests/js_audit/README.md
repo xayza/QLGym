@@ -174,3 +174,48 @@ Chạy: `node tests/js_audit/test_b3_paid_amount_cap.js` (tương tự cho 2 fil
 - `test_audit233_money.js` — status hóa đơn void/đã hủy hóa đơn/hủy rồi + đã trả/chưa trả/trả một phần canonical như server, phương thức nộp tiền mặt/chuyển tiền/chuyển khoản VietQR/banking về cash/transfer, số tiền đời cũ kèm đơn vị ngàn/₫/k hiện đúng và nợ suy từ số kèm đơn vị.
 - `test_date_picker_vi.js` — lịch chọn ngày tiếng Việt thay lịch native: ô hiện dd/mm/yyyy, hidden cùng tên gốc giữ yyyy-mm-dd gửi backend; chọn ngày/chuyển tháng, gõ tay + 8 số liền tự chèn /, ngày sai 31/04 và 29/02 năm không nhuận bị chặn, chọn năm sinh xa qua gõ năm + tháng, Esc/bấm ngoài/nút lịch đóng mở, Hôm nay/Xóa, ngày sinh không chọn tương lai, min/max cũ được giữ, gán ISO qua hidden (preset báo cáo) đồng bộ ô hiện.
 - `test_scanner_enroll_modal.js` — luồng chuẩn quét mặt + modal DAH-1017 nền sáng: Thêm hội viên nhập tên/SĐT trước, trùng SĐT chặn, cấp mã trên máy = SĐT, gửi hồ sơ qua /api/lan-device/enroll, màn chờ khung mặt dọc pill Đã kết nối/Đang tìm + hướng dẫn cắm nguồn/LAN + Tìm lại + Nhập tay + Hủy đăng ký, camera máy tính gỡ hẳn, nhận mặt hiện ảnh/mã với Dùng ảnh này/Quét lại (quét lại bỏ ảnh+mã cũ không gắn nhầm, ảnh chất lượng thấp gợi ý quét lại, bị từ chối báo trong modal), Dùng ảnh xong quét thử nhận diện, hủy gọi delete-user dọn hồ sơ chờ; hình trực tiếp từ máy quét: img live-frame + nhãn, interval làm mới và dừng khi đóng modal/chuyển kết quả, máy chưa cấp hình ghi rõ + Thử lại/Xuất chẩn đoán.
+- `test_audit234_date_picker.js` — lịch Việt vòng 234: dán ngày khoảng trắng quanh dấu ngăn + chữ số full-width đọc đúng, 9 chữ số liền không cắt cụt thành ngày khác, validate submit phát change khi hidden đổi để preview cập nhật.
+- `test_audit237_day_ticket.js` — vé ngày vòng 237: lưu giá lỗi version tải lại dữ liệu giữ giá đang gõ, khách đã có vé hôm nay nút Bán vé bị tắt.
+- `test_audit238_pay_now.js` — thanh toán luôn vòng 238: QR một phần đúng số nhập, ô tiền trống/0 không tự thu đủ, thu vượt nợ báo tiền thừa, ghi nợ không thu.
+- `test_audit239_promotion_select.js` — chọn khuyến mại vòng 239: nhãn hết hạn tính từ ngày bắt đầu đã chọn, đổi ngày bắt đầu làm mới danh sách giữ lựa chọn.
+- `test_audit240_manual_bonus.js` — tặng ngày vòng 240: form khách vé ngày đăng ký gói có ô tặng ngày + gửi manual_bonus_days, form đổi gói preview hết hạn gồm ngày tặng.
+- `test_audit241_convert_lead.js` — khách vé ngày đăng ký gói vòng 241: chọn khuyến mại, preview phải thu/hết hạn, thanh toán luôn/ghi nợ.
+- `test_audit242_change_plan_pay.js` — đổi gói vòng 242: thanh toán luôn/ghi nợ phần chênh, settle sau đổi gói.
+- `test_audit243_promotion_form.js` — form khuyến mại vòng 243: mới điền sẵn hôm nay đến +30 ngày, ô giảm % trần 100.
+- `test_audit244_payment_search.js` — trang Thanh toán vòng 244: tìm hóa đơn/phiếu thu theo tên/mã HĐ/mã hội viên không dấu.
+- `test_audit245_checkin_eligible.js` — check-in tay vòng 245: chỉ liệt kê người vào được lúc này, loại khóa/đang trong phòng.
+- `test_audit247_trainer_buttons.js` — phân quyền vòng 247: PT không thấy nút thêm/sửa/xóa/đăng ký/gia hạn, chỉ hồ sơ + điểm danh.
+- `test_audit248_backup_name.js` — sao lưu vòng 248: tên file giữ timestamp server, không trùng bản cùng ngày.
+- `test_audit249_sale_total.js` — POS vòng 249: form bán hiện thành tiền theo sản phẩm × số lượng.
+- `test_audit250_settings_version.js` — cài đặt vòng 250: lưu VietQR/DAHAHI lỗi version tải lại version mới giữ nội dung đang gõ.
+- `test_audit251_vietqr_banks.js` — VietQR vòng 251: gợi ý mã ngân hàng phổ biến ở ô cấu hình.
+- `test_audit252_scanner_live_race.js` — đồng thời vòng 252: hai lượt dò hình trực tiếp chồng nhau, lượt cũ không kết luận thay lượt mới.
+- `test_audit254_subscription_search.js` — JS vòng 254: trang Đăng ký gói tìm theo tên/mã/gói không dấu.
+- `test_audit256_member_phone_link.js` — hội viên vòng 256: SĐT bảng hội viên bấm gọi tel: số chuẩn hóa.
+- `test_audit257_plan_unit_price.js` — gói vòng 257: bảng gói hiện giá quy đổi mỗi tháng/buổi.
+- `test_audit258_promotion_remaining.js` — khuyến mại vòng 258: bảng hiện còn ngày/suất.
+- `test_audit259_payment_invoice_code.js` — tiền vòng 259: lịch sử thu hiện mã hóa đơn từng phiếu.
+- `test_audit260_cancel_sale.js` — POS vòng 260: admin hủy đơn bán trong lịch sử, hoàn kho.
+- `test_audit261_checkin_duration.js` — điểm danh vòng 261: hiện thời lượng buổi/đã ở bao lâu.
+- `test_audit262_at_risk_call.js` — báo cáo vòng 262: hội viên lâu chưa đến có SĐT + nút Gọi.
+- `test_audit263_trainer_pt_buttons.js` — phân quyền vòng 263: PT không thấy nút tạo PT/lịch PT/lớp học.
+- `test_audit264_backup_warning.js` — sao lưu vòng 264: chưa có bản sao lưu cảnh báo rõ.
+- `test_audit265_sales_export.js` — CSV vòng 265: xuất bán hàng POS đủ lịch sử.
+- `test_audit266_vietqr_copy.js` — VietQR vòng 266: nút sao chép nội dung chuyển khoản trong khung QR.
+- `test_audit267_date_paste_iso.js` — lịch vòng 267: dán yyyy/mm/dd và yyyymmdd đọc đúng.
+- `test_audit268_dayticket_phone.js` — vé ngày vòng 268: SĐT khách/lead bấm gọi được.
+- `test_audit269_pay_remaining.js` — thanh toán vòng 269: hiện còn nợ/thừa khi gõ số tiền.
+- `test_audit270_manual_bonus_quick.js` — tặng ngày vòng 270: gợi ý nhanh 7/14/30 ngày.
+- `test_audit271_phone_tel_prefix.js` — hội viên vòng 271: link SĐT có tiền tố tel: ở vé ngày/lead/hồ sơ.
+- `test_audit272_plan_member_count.js` — gói vòng 272: số hội viên đang dùng từng gói.
+- `test_audit273_invoice_overdue_days.js` — hóa đơn vòng 273: số ngày quá hạn dưới hạn thu.
+- `test_audit274_checkin_plan_left.js` — điểm danh vòng 274: buổi còn lại/hạn gói ở cột gói.
+- `test_audit275_audit_search.js` — cài đặt vòng 275: tìm trong nhật ký thao tác.
+- `test_audit276_product_stock_value.js` — POS vòng 276: giá trị tồn kho từng sản phẩm.
+- `test_audit277_report_plan_share.js` — báo cáo vòng 277: tỉ trọng doanh thu theo gói.
+- `test_audit278_password_autocomplete.js` — bảo mật vòng 278: autocomplete new-password ở form tài khoản.
+- `test_audit279_backup_stale.js` — sao lưu vòng 279: cảnh báo bản sao lưu cũ hơn 2 ngày.
+- `test_audit280_search_debounce.js` — đồng thời vòng 280: debounce render tìm kiếm 150ms.
+- `test_audit281_report_range_presets.js` — báo cáo vòng 281: kỳ nhanh 7/30 ngày, tháng trước.
+- `test_audit282_global_search_keys.js` — JS vòng 282: Esc/mũi tên xuống ở tìm nhanh hội viên.
+- `test_audit283_expiring_call.js` — tổng quan vòng 283: nút Gọi ở gói sắp hết hạn.

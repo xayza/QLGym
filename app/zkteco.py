@@ -244,13 +244,25 @@ class ZKDevice:
         Phòng gym quy mô nhỏ, trùng uid do băm là hiếm; máy thật
         cần kiểm chứng cách máy cấp uid."""
         text = str(code or "").strip()
-        if not text.isdigit():
+        # Chỉ mã dạng số điện thoại (chữ số, +, khoảng trắng, chấm,
+        # gạch) mới suy UID; mã chữ kiểu HV001 giữ 0 như trước.
+        if not text or any(not (ch.isdigit() or ch in "+ .-")
+                           for ch in text):
             return 0
-        return int(text) % 60000 + 1
+        digits = "".join(ch for ch in text if ch.isdigit())
+        # Mã +84... là cùng một người với 0...: chuẩn hóa trước khi
+        # suy UID, không thì uid 0 và máy không mở đăng ký mặt.
+        if len(digits) == 11 and digits.startswith("84"):
+            digits = "0" + digits[2:]
+        if not digits:
+            return 0
+        return int(digits) % 60000 + 1
 
     def set_user(self, code: str, name: str) -> bool:
         """Gửi hồ sơ (mã trên máy + tên) xuống máy quét."""
         digits = "".join(ch for ch in str(code) if ch.isdigit())
+        if len(digits) == 11 and digits.startswith("84"):
+            digits = "0" + digits[2:]
         if not digits:
             return False
         user_id = int(digits)
@@ -259,7 +271,10 @@ class ZKDevice:
         payload = struct.pack(
             "<HB8s24sIBxHI",
             self.uid_for_code(code), 0, b"",
-            str(name or "")[:24].encode("utf-8", errors="ignore")[:24],
+            # Cắt theo byte nhưng không cắt giữa ký tự UTF-8 (tên
+            # tiếng Việt dài hiện ký tự hỏng trên màn hình máy).
+            str(name or "").encode("utf-8", errors="ignore")[:24]
+            .decode("utf-8", errors="ignore").encode("utf-8"),
             0, 0, 0, user_id)
         try:
             command, _ = self._send(CMD_USER_WRQ, payload)

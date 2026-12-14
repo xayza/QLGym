@@ -279,7 +279,7 @@
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             <input id="memberSearch" placeholder="Tìm theo tên, SĐT, mã hội viên..." />
           </div>
-          <button id="newMemberBtn" class="primary">+ Thêm hội viên</button>
+          <button id="newMemberBtn" class="primary" data-role-hide="trainer">+ Thêm hội viên</button>
         </div>
         <div class="member-filters" id="memberFilters">
           <button class="secondary small-btn active" data-filter="all">Tất cả</button>
@@ -299,7 +299,7 @@
       <section id="plansPage" class="page hidden">
         <div class="toolbar">
           <p class="toolbar-note">Thiết lập thời hạn, đơn giá và giới hạn số buổi cho các gói tập đang mở bán.</p>
-          <button id="newPlanBtn" class="primary">+ Thêm gói tập</button>
+          <button id="newPlanBtn" class="primary" data-role-hide="trainer">+ Thêm gói tập</button>
         </div>
         <div class="card table-card"><table id="plansTable"></table></div>
       </section>
@@ -307,21 +307,28 @@
       <section id="promotionsPage" class="page hidden">
         <div class="toolbar">
           <p class="toolbar-note">Hệ thống tự động gợi ý chương trình ưu đãi có lợi nhất khi đăng ký gói mới hoặc gia hạn.</p>
-          <button id="newPromotionBtn" class="primary">+ Thêm khuyến mại</button>
+          <button id="newPromotionBtn" class="primary" data-role-hide="trainer">+ Thêm khuyến mại</button>
         </div>
         <div class="card table-card"><table id="promotionsTable"></table></div>
       </section>
 
       <section id="subscriptionsPage" class="page hidden">
         <div class="toolbar">
-          <p class="toolbar-note">Quản lý toàn bộ hợp đồng gói tập: gia hạn, đổi gói, bảo lưu, chuyển nhượng và hoàn tiền hủy gói.</p>
-          <button id="newSubscriptionBtn" class="primary">+ Đăng ký gói</button>
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="subscriptionSearch" placeholder="Tìm đăng ký theo tên, mã hội viên, gói tập..." oninput="scheduleSearchRender('subscriptions')" />
+          </div>
+          <button id="newSubscriptionBtn" class="primary" data-role-hide="trainer">+ Đăng ký gói</button>
         </div>
         <div class="card table-card"><table id="subscriptionsTable"></table></div>
       </section>
 
       <section id="paymentsPage" class="page hidden">
         <div class="toolbar">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="paymentSearch" placeholder="Tìm hóa đơn theo tên, mã HĐ, mã hội viên..." oninput="scheduleSearchRender('payments')" />
+          </div>
           <div id="paymentSummaryStrip" class="summary-strip"></div>
           <button id="newPaymentBtn" class="primary">+ Thu tiền</button>
         </div>
@@ -336,7 +343,7 @@
           </summary>
           <div class="collapsible-body">
             <div class="form-grid four-col" data-role-only="admin">
-              <label>Ngân hàng (mã, vd MB, VCB)<input id="vietqrBank" placeholder="MB" /></label>
+              <label>Ngân hàng (mã, vd MB, VCB)<input id="vietqrBank" placeholder="MB" list="vietqrBanks" autocomplete="off" /><datalist id="vietqrBanks"><option value="MB"></option><option value="VCB"></option><option value="TCB"></option><option value="BIDV"></option><option value="ACB"></option><option value="VPB"></option><option value="TPB"></option><option value="STB"></option><option value="VIB"></option><option value="MSB"></option><option value="OCB"></option><option value="SHB"></option><option value="HDB"></option><option value="LPB"></option><option value="EIB"></option><option value="BAB"></option></datalist></label>
               <label>Số tài khoản<input id="vietqrAccount" inputmode="numeric" placeholder="Nhập số tài khoản..." /></label>
               <label>Tên chủ tài khoản<input id="vietqrName" placeholder="NGUYEN VAN A" /></label>
               <label>Mã SePay (API token)<input id="vietqrSepay" type="password" placeholder="Để trống nếu chưa đổi" /></label>
@@ -447,7 +454,7 @@
         <div class="toolbar">
           <div class="search-box">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input id="dayTicketSearch" placeholder="Tìm khách vé ngày theo tên, SĐT..." oninput="renderDayTickets()" />
+            <input id="dayTicketSearch" placeholder="Tìm khách vé ngày theo tên, SĐT..." oninput="scheduleSearchRender('daytickets')" />
           </div>
           <button class="primary" type="button" onclick="sellDayTicket()">+ Bán vé ngày</button>
         </div>
@@ -467,7 +474,7 @@
       </section>
 
       <section id="ptPage" class="page hidden">
-        <div class="toolbar"><button id="newTrainerBtn" class="primary">+ PT</button><button id="newPtSessionBtn" class="secondary">+ Lịch PT</button></div>
+        <div class="toolbar"><button id="newTrainerBtn" class="primary" data-role-hide="trainer">+ PT</button><button id="newPtSessionBtn" class="secondary" data-role-hide="trainer">+ Lịch PT</button></div>
         <div class="grid two">
           <article class="card table-card"><div class="card-head"><h3>Huấn luyện viên</h3></div><table id="trainersTable"></table></article>
           <article class="card table-card"><div class="card-head"><h3>Lịch PT</h3></div><table id="ptSessionsTable"></table></article>
@@ -475,7 +482,7 @@
       </section>
 
       <section id="classesPage" class="page hidden">
-        <div class="toolbar"><span></span><button id="newClassBtn" class="primary">+ Lớp học</button></div>
+        <div class="toolbar"><span></span><button id="newClassBtn" class="primary" data-role-hide="trainer">+ Lớp học</button></div>
         <div class="card table-card"><table id="classesTable"></table></div>
       </section>
 
@@ -503,7 +510,10 @@
           <button class="primary" type="submit">Xem báo cáo</button>
           <span class="report-presets">
             <button class="secondary small-btn" type="button" onclick="setReportRange('today')">Hôm nay</button>
+            <button class="secondary small-btn" type="button" onclick="setReportRange('last7')">7 ngày</button>
+            <button class="secondary small-btn" type="button" onclick="setReportRange('last30')">30 ngày</button>
             <button class="secondary small-btn" type="button" onclick="setReportRange('month')">Tháng này</button>
+            <button class="secondary small-btn" type="button" onclick="setReportRange('lastMonth')">Tháng trước</button>
             <button class="secondary small-btn" type="button" onclick="setReportRange('year')">Năm nay</button>
           </span>
           <span class="report-exports">
@@ -511,6 +521,7 @@
             <button class="secondary small-btn" type="button" onclick="exportCsv('payments')">Xuất thanh toán</button>
             <button class="secondary small-btn" type="button" onclick="exportCsv('checkins')">Xuất ra vào</button>
             <button class="secondary small-btn" type="button" onclick="exportCsv('subscriptions')">Xuất đăng ký</button>
+            <button class="secondary small-btn" type="button" onclick="exportCsv('sales')">Xuất bán hàng</button>
             <button class="secondary small-btn" type="button" data-role-only="admin" onclick="downloadBackup()">
               <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span>Sao lưu DB</span>
@@ -539,7 +550,7 @@
         </div>
         <div class="grid two">
           <article class="card table-card"><div class="card-head"><h3>Tài khoản &amp; Phân quyền</h3></div><table id="usersTable"></table></article>
-          <article class="card"><h3>Nhật ký thao tác hệ thống</h3><div id="auditList" class="list audit-scroll"></div></article>
+          <article class="card"><h3>Nhật ký thao tác hệ thống</h3><input id="auditSearch" class="search-box" placeholder="Tìm theo người, thao tác, nội dung..." oninput="scheduleSearchRender('audit')" /><div id="auditList" class="list audit-scroll"></div></article>
         </div>
         <article class="card" style="margin-top:16px">
           <div class="section-head">
