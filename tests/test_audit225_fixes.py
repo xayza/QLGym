@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import services
@@ -105,14 +105,19 @@ class FutureCheckoutInsideTest(Audit225Base):
         member, _plan, sub = self.member_with_plan(start_days_ago=2)
         other, _p2, sub2 = self.member_with_plan(
             "Người Khác", "0902000011", start_days_ago=2)
-        tomorrow = self.today + timedelta(days=1)
+        # Giờ lưu là UTC: "ngày mai 03:00" theo ngày địa phương có
+        # thể đã qua ở múi giờ âm buổi tối (New York), nên mốc tương
+        # lai phải tính tương đối từ bây giờ UTC.
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        checkin_at = (now_utc - timedelta(days=1)).strftime(
+            "%Y-%m-%d %H:%M:%S")
+        checkout_at = (now_utc + timedelta(days=1)).strftime(
+            "%Y-%m-%d %H:%M:%S")
         self.conn.execute(
             "INSERT INTO checkins(member_id, subscription_id,"
             " checkin_at, checkout_at, result, source)"
             " VALUES (?, ?, ?, ?, 'accepted', 'manual')",
-            (member["id"], sub["id"],
-             self.yesterday.isoformat() + " 03:00:00",
-             tomorrow.isoformat() + " 03:00:00"))
+            (member["id"], sub["id"], checkin_at, checkout_at))
         self.conn.execute(
             "INSERT INTO checkins(member_id, subscription_id,"
             " checkin_at, checkout_at, result, source)"
