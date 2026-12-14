@@ -3667,7 +3667,10 @@ def _decorate_subscription(sub: dict | None) -> dict | None:
             sub["days_remaining"] = 0
         else:
             sub["total_days"] = max((end_day - start_day).days + 1, 0)
-            sub["days_remaining"] = max((end_day - today()).days + 1, 0)
+            # Gói xếp hàng chưa bắt đầu: ngày còn lại không vượt tổng
+            # số ngày của gói (41/31 ngày là số vô nghĩa với khách).
+            sub["days_remaining"] = min(
+                max((end_day - today()).days + 1, 0), sub["total_days"])
         # Buổi đã dùng BLOB/chữ vẫn phải chuẩn hóa kể cả khi tổng
         # buổi trống (không giới hạn), không trả BLOB vỡ JSON.
         total, used = _safe_sessions(sub)
@@ -16635,8 +16638,7 @@ def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payloa
     return result
 
 
-@_serialized
-def create_expense(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+def _expense_values(payload: dict) -> tuple[str, str, int, str]:
     # Khóa biến thể amountVnd/spentOn bị bỏ qua lặng lẽ thì chi phí
     # báo lỗi oan hoặc ghi ngày hôm nay thay ngày đã gửi (vòng 144).
     payload = _canonical_payload(
@@ -16694,7 +16696,12 @@ def create_expense(conn: sqlite3.Connection, payload: dict, user_id: int | None 
         # hiện tại, lợi nhuận hiện thừa mà không ai biết. Chi phí đã chi
         # thật không nằm ở tương lai.
         raise GymError("Ngày chi không được ở tương lai")
-    spent_on = spent_on_date.isoformat()
+    return spent_on_date.isoformat(), category, amount, note
+
+
+@_serialized
+def create_expense(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    spent_on, category, amount, note = _expense_values(payload)
     cur = conn.execute(
         "INSERT INTO expenses(spent_on, category, amount_vnd, note) VALUES (?, ?, ?, ?)",
         (spent_on, category, amount, note),
@@ -16703,6 +16710,33 @@ def create_expense(conn: sqlite3.Connection, payload: dict, user_id: int | None 
     result = _normalize_expense_data(dict(conn.execute(
         "SELECT * FROM expenses WHERE id = ?",
         (int(cur.lastrowid),)).fetchone()))
+    conn.commit()
+    return result
+
+
+@_serialized
+def update_expense(conn: sqlite3.Connection, expense_id: int,
+                   payload: dict, user_id: int | None = None) -> dict:
+    """Sửa chi phí gõ sai tại chỗ (chỉ admin qua route): cùng kiểm
+    tra như tạo mới, nhật ký ghi cả giá trị cũ và mới."""
+    expense_id = _parse_int(expense_id, "Không tìm thấy chi phí")
+    row = conn.execute("SELECT * FROM expenses WHERE id = ?",
+                       (expense_id,)).fetchone()
+    if row is None:
+        raise GymError("Không tìm thấy chi phí")
+    old = _normalize_expense_data(dict(row))
+    spent_on, category, amount, note = _expense_values(payload)
+    conn.execute(
+        "UPDATE expenses SET spent_on = ?, category = ?, "
+        "amount_vnd = ?, note = ? WHERE id = ?",
+        (spent_on, category, amount, note, expense_id))
+    audit(conn, user_id, "update_expense",
+          f"Chi phí #{expense_id} {old['category']}: "
+          f"{old['amount_vnd']:,}đ ngày {old['spent_on']} -> "
+          f"{category}: {amount:,}đ ngày {spent_on}".replace(",", "."))
+    result = _normalize_expense_data(dict(conn.execute(
+        "SELECT * FROM expenses WHERE id = ?",
+        (expense_id,)).fetchone()))
     conn.commit()
     return result
 
@@ -19009,9 +19043,17 @@ def _enrich_sale_rows(
 
 
 @_read_snapshot
-def list_sales(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(
-        "SELECT * FROM sales ORDER BY id DESC LIMIT 100").fetchall()
+def list_sales(conn: sqlite3.Connection,
+               limit: int | None = 100) -> list[dict]:
+    # Giao diện chỉ cần 100 đơn gần nhất; xuất CSV đối soát phải đủ
+    # lịch sử nên limit=None bỏ trần như xuất ra vào.
+    if limit is None:
+        rows = conn.execute(
+            "SELECT * FROM sales ORDER BY id DESC").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM sales ORDER BY id DESC LIMIT ?",
+            (max(int(limit), 0),)).fetchall()
     return _enrich_sale_rows(conn, rows)
 
 
