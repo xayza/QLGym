@@ -5,7 +5,6 @@ Các harness trích hàm thật từ `app/static/app.js` rồi chạy kịch b�
 - `test_b3_paid_amount_cap.js` — "Thu tiền ngay" vượt công nợ thì chỉ thu đúng phần còn nợ.
 - `test_b4_vietqr_timer.js` — đóng khung Thu tiền thì dừng hỏi SePay; mở QR lại không chạy chồng timer.
 - `test_b6_end_date_preview.js` — xem trước ngày hết hạn khớp cách tính của máy chủ (kẹp cuối tháng).
-- `test_lan_device.js` — trạng thái kết nối LAN zero-config cho khách (Đang tìm/Đã kết nối (IP)/Chưa thấy), nút Tìm lại + Xuất chẩn đoán + hướng dẫn test 4 bước, không còn nút quét giả lập/mật khẩu mặc định trên giao diện giao khách.
 - `test_audit5_receipt.js` — biên nhận có mã hóa đơn và ngày thanh toán.
 - `test_audit5_no_auto_profile.js` — thu tiền / check-in tay xong không tự mở hồ sơ hội viên.
 - `test_audit5_search_debounce.js` — gõ tìm kiếm hội viên / lịch sử ra vào debounce, nhiều phím chỉ tải lại 1 lần.
@@ -165,6 +164,11 @@ Chạy: `node tests/js_audit/test_b3_paid_amount_cap.js` (tương tự cho 2 fil
 - `test_audit226_day_ticket_search.js` — tìm khách vé ngày theo từng từ như tìm hội viên: đảo thứ tự tên, mã HV đầy đủ/bỏ số 0 đầu, tên kèm SĐT, SĐT +84 đều ra đúng khách; tên/mã người khác không khớp.
 - `test_audit228_concurrency.js` — loadAll scanOnly tải lại vé ngày (trạng thái trong phòng hết cũ sau check-out), lưu giá vé gửi expected_version, đổi trạng thái chăm sóc hai lượt gửi version nối tiếp, bán vé gửi expected_price_vnd theo giá trên form.
 - `test_audit229_date_time.js` — AM/PM dính liền (10:00PM/10:00p.m), giờ chấm 10.30/offset chấm +07.00, hậu tố IANA Asia/Bangkok/bracket fold America/New_York, ngày ordinal ISO 2026-343, giờ Việt rưỡi/kém/10h30phút, ngày epoch hiện đúng như server; Asia/Foo/2026-366/10.99/kém 60 giữ nguyên văn.
+- `test_lan_device.js` — trạng thái kết nối LAN zero-config cho khách (Đang tìm/Đã kết nối (IP)/Chưa thấy), nút Tìm lại + Xuất chẩn đoán + hướng dẫn test 4 bước, không còn nút quét giả lập/mật khẩu mặc định trên giao diện giao khách.
+- `test_audit230_member.js` — trạng thái chăm sóc/loại hồ sơ tiếng Việt (đã liên hệ/không quan tâm/khách hàng tiềm năng) canonical như server, chỉ số kèm đơn vị (70,5 kg/1m70/15%) đọc đúng số, email dán mailto:/khoảng trắng/filler về địa chỉ sạch, vé ngày đã hủy hiện "đã hủy" không phải chưa thanh toán.
+- `test_audit231_plan.js` — is_active nhãn tiếng Việt mới (đang mở/còn mở bán/hoạt động là đang bán, tạm khóa/hết bán/không còn bán là ngưng) và status gói tiếng Việt mới (còn hạn/đã hết hạn/quá hạn/đã hủy gói/hủy rồi/đã đổi rồi) canonical như server.
 - `test_money_input.js` — ô giá data-money gõ từng phím 400000 hiện đúng 400.000 (con trỏ giữ theo chữ số, không thành 440000); máy quét LAN đã kết nối thì Thêm hội viên chờ quét DAH-1017 + nút Nhập tay, không mở camera laptop.
 - `test_payment_choice.js` — Thanh toán luôn/Ghi nợ trong form thêm hội viên/đăng ký/gia hạn: tự điền đủ số phải trả sau khuyến mại, tiền mặt ghi thu đủ hết nợ, chuyển khoản mở QR, ghi nợ không thu.
 - `test_promotion_bonus_face.js` — danh sách khuyến mại chọn tay (phải thu + hết hạn từng chương trình, mặc định tốt nhất, Không áp dụng), ô Tặng thêm ngày (tùy ý) trần 365, nút Không phải người này — Xóa ảnh bỏ ảnh/mã mặt cũ và chờ khách thật quét lại.
+- `test_audit232_promotion.js` — enum/nhãn khuyến mại tiếng Việt mới (giảm giá phần trăm/giảm trực tiếp/cộng thêm ngày, khách hàng mới/hội viên cũ/mọi người) + is_active còn hiệu lực canonical như server, số kèm đơn vị (10%/100k/1 tuần/50 suất) đọc đúng, preview gia hạn tính hết hạn từ ngày sau hạn gói cũ còn chạy, trần ngày tặng preview 3650+365, form đổi gói có ô tặng thêm ngày.
+- `test_audit233_money.js` — status hóa đơn void/đã hủy hóa đơn/hủy rồi + đã trả/chưa trả/trả một phần canonical như server, phương thức nộp tiền mặt/chuyển tiền/chuyển khoản VietQR/banking về cash/transfer, số tiền đời cũ kèm đơn vị ngàn/₫/k hiện đúng và nợ suy từ số kèm đơn vị.

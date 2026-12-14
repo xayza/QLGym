@@ -59,8 +59,8 @@ def _ssl_context() -> ssl.SSLContext:
 def friendly_update_error(exc: BaseException) -> str:
     """Lỗi cập nhật hiện cho khách ngắn gọn, không lộ traceback/
     mã lỗi kỹ thuật (SSL CERTIFICATE_VERIFY_FAILED...)."""
-    if isinstance(exc, ValueError) and str(exc):
-        return str(exc)
+    # SSLCertVerificationError cũng là ValueError: xét chứng chỉ
+    # trước, không thì mã kỹ thuật lọt nguyên văn cho khách.
     if isinstance(exc, (ssl.SSLError, ssl.CertificateError)):
         return ("Không kiểm tra được bản cập nhật do lỗi chứng chỉ "
                 "bảo mật. Kiểm tra mạng rồi thử lại.")
@@ -68,6 +68,8 @@ def friendly_update_error(exc: BaseException) -> str:
                         ConnectionError, OSError)):
         return ("Không kiểm tra được bản cập nhật. "
                 "Kiểm tra kết nối mạng rồi thử lại.")
+    if isinstance(exc, ValueError) and str(exc):
+        return str(exc)
     return "Không kiểm tra được bản cập nhật. Thử lại sau."
 
 

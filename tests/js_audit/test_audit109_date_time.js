@@ -36,7 +36,7 @@ check('valid duration', workoutDurationText('2026-12-09 10:00:00', '2026-12-09 1
 check('huge months', subscriptionEndDate('2026-12-09', 100000), '');
 check('months over cap', subscriptionEndDate('2026-12-09', 601), '');
 check('huge bonus', subscriptionEndDate('2026-12-09', 1, 100000), '');
-check('bonus over cap', subscriptionEndDate('2026-12-09', 1, 3651), '');
+check('bonus over cap', subscriptionEndDate('2026-12-09', 1, 4016), ''); // trần 3650 tặng KM + 365 tặng tay (vòng 232)
 check('end beyond 9999', subscriptionEndDate('9999-12-01', 2), '');
 check('valid preview', subscriptionEndDate('2026-12-09', 1, 7), '2027-01-15');
 check('invalid local date', localDateText(new Date(NaN)), '');
