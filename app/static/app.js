@@ -95,7 +95,7 @@ function legacyBool(value, fallback = false) {
   // gói biến mất khỏi dropdown đăng ký/gia hạn.
   // is_active khuyến mại 'đang chạy'/'đang áp dụng' là đang chạy như
   // server vòng 217 (cleanLegacyKey đã bỏ dấu thanh).
-  if (['1', 'true', 'yes', 'on', 'enabled', 'active', 'bật', 'bat', 'mở', 'mo', 'đang bật', 'dang bat', 'đang bat', 'đang ban', 'dang ban', 'mo ban', 'đang mo ban', 'dang mo ban', 'đang chay', 'dang chay', 'đang ap dung', 'dang ap dung', 'đang dien ra', 'dang dien ra', 'đang hoat đong', 'dang hoat dong', 'con ban', 'đang kinh doanh', 'dang kinh doanh'].includes(text)) return true;
+  if (['1', 'true', 'yes', 'on', 'enabled', 'active', 'bật', 'bat', 'mở', 'mo', 'đang bật', 'dang bat', 'đang bat', 'đang ban', 'dang ban', 'mo ban', 'đang mo ban', 'dang mo ban', 'đang chay', 'dang chay', 'đang ap dung', 'dang ap dung', 'đang dien ra', 'dang dien ra', 'đang hoat đong', 'dang hoat dong', 'con ban', 'đang kinh doanh', 'dang kinh doanh', 'đang mo', 'dang mo', 'con mo ban', 'hoat đong', 'hoat dong', 'con hieu luc', 'đang con hieu luc', 'dang con hieu luc', 'đang mo chuong trinh', 'dang mo chuong trinh'].includes(text)) return true;
   const num = Number(text);
   return text !== '' && Number.isFinite(num) && num >= 1;
 }
@@ -109,6 +109,48 @@ function memberLockedBool(value) {
   if (['khoa', 'locked', 'lock', 'tam khoa', 'dang khoa'].includes(text)) return true;
   if (['mo khoa', 'unlocked', 'unlock', 'khong khoa'].includes(text)) return false;
   return legacyBool(value);
+}
+function leadStatusKey(value) {
+  // Nhãn chăm sóc tiếng Việt là cùng trạng thái như server vòng 230:
+  // giữ nguyên thì select về Chưa liên hệ, lưu là xóa dấu đã liên hệ.
+  const key = cleanLegacyKey(value).replace(/đ/g, 'd').replace(/[^a-z0-9]+/g, ' ').trim();
+  if (['contacted', 'da lien he', 'lien he roi', 'da goi', 'da tu van'].includes(key)) return 'contacted';
+  if (['not interested', 'khong quan tam', 'khong co nhu cau', 'tu choi'].includes(key)) return 'not_interested';
+  return '';
+}
+function memberKindKey(value) {
+  const key = cleanLegacyKey(value).replace(/đ/g, 'd').replace(/[^a-z0-9]+/g, ' ').trim();
+  return ['lead', 'potential', 'potential customer', 'customer lead', 'khach ve ngay', 'khach tiem nang', 'khach hang tiem nang', 'tiem nang', 'khach ve', 'khach chua dang ky', 'khach chua dang ky goi', 'chua dang ky', 'chua dang ky goi', 'day ticket', 'day ticket customer'].includes(key) ? 'lead' : 'member';
+}
+function measurementNumber(value, key) {
+  // Chỉ số kèm đơn vị đúng trường là cùng số như server vòng 230.
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  let text = cleanLegacyText(value).normalize('NFD').replace(/\p{Mn}|\p{Me}/gu, '').replace(/đ/g, 'd').toLowerCase().replace(/\s+/g, ' ').trim();
+  text = text.replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (ch) => String(ch.codePointAt(0) % 16)).replace(/\u066b/g, '.');
+  if (key === 'height_cm') {
+    const m = text.match(/^(\d+)\s*m\s*(\d{1,2})\s*(?:cm)?$/);
+    if (m) return Number(m[1]) * 100 + Number(m[2]) * (m[2].length === 1 ? 10 : 1);
+  }
+  const units = { weight_kg: [['kg', 1], ['kgs', 1], ['kilogram', 1], ['kilograms', 1], ['can', 1], ['g', 0.001], ['gram', 0.001], ['grams', 0.001]], height_cm: [['cm', 1], ['centimeter', 1], ['centimeters', 1], ['m', 100], ['met', 100], ['meter', 100], ['meters', 100]], body_fat_percent: [['%', 1], ['percent', 1], ['phan tram', 1], ['pct', 1]] }[key] || [];
+  let factor = 1;
+  let matched = false;
+  for (const [unit, unitFactor] of [...units].sort((a, b) => b[0].length - a[0].length)) {
+    if (text.endsWith(unit)) { factor = unitFactor; text = text.slice(0, -unit.length).trim(); matched = true; break; }
+  }
+  if (!matched && /[a-z%]/.test(text)) return 0;
+  if (!/^([0-9]+([.,][0-9]*)?|[.,][0-9]+)$/.test(text)) return 0;
+  return Number(text.replace(',', '.')) * factor;
+}
+function cleanEmailText(value) {
+  // Email dán mailto:/ngoặc/khoảng trắng/filler như server vòng 230.
+  let text = cleanLegacyText(value).replace(/\s*@\s*/g, '@').trim();
+  if (/^mailto:/i.test(text)) text = text.slice('mailto:'.length);
+  return text.replace(/^[<>()[\]"']+|[<>()[\]"']+$/g, '').replace(/[.,;:]+$/, '');
+}
+function dayTicketStatusText(ticket) {
+  // Vé đã hủy không phải chưa thanh toán (vòng 230).
+  if (cleanLegacyKey(ticket?.status) === 'cancelled' || cleanLegacyKey(ticket?.status) === 'canceled') return 'đã hủy';
+  return (typeof legacyBool === 'function' ? legacyBool(ticket?.is_paid) : ticket?.is_paid === true) ? 'đã thanh toán' : 'chưa thanh toán';
 }
 function userIsActive(value) {
   return legacyBool(value, true);
@@ -192,8 +234,8 @@ let vietqrRefreshTimer = null;
 let vietqrSaving = false;
 let dahahiSaving = false;
 let toastHideTimer = null;
-const legacyNumber = (value) => { const text = typeof value === 'number' ? value : cleanLegacyText(value).normalize('NFD').replace(/\p{Mn}|\p{Me}/gu, '').replace(/\s+/g, '').replace(/\p{Nd}/gu, (ch) => { const cp = ch.codePointAt(0); const start = [0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60, 0x16AC0, 0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0].find((base) => cp >= base && cp < base + 10); return start === undefined ? ch : String(cp - start); }); if (typeof text === 'number') return text; if (/^[+-]?\d{1,3}(?:[.,]\d{3})+$/.test(text)) return Number(text.replace(/[.,]/g, '')); if (/^[+-]?\d{1,3}(?:[.,]\d{3})+[.,]0+$/.test(text)) return Number(text.slice(0, Math.max(text.lastIndexOf('.'), text.lastIndexOf(','))).replace(/[.,]/g, '')); return Number(/^-?\d+,\d+$/.test(text) ? text.replace(',', '.') : (text || 0)); };
-function invoiceStatus(value) { const status = cleanLegacyKey(value); if (status === 'canceled') return 'cancelled'; const vietnamese = { 'đa huy': 'cancelled', 'da huy': 'cancelled', 'đa thanh toan': 'paid', 'da thanh toan': 'paid', 'chua thanh toan': 'unpaid', 'thanh toan mot phan': 'partial' }; return vietnamese[status] || status; }
+const legacyNumber = (value) => { let text = typeof value === 'number' ? value : cleanLegacyText(value).normalize('NFD').replace(/\p{Mn}|\p{Me}/gu, '').replace(/\s+/g, '').replace(/\p{Nd}/gu, (ch) => { const cp = ch.codePointAt(0); const start = [0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60, 0x16AC0, 0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0].find((base) => cp >= base && cp < base + 10); return start === undefined ? ch : String(cp - start); }); if (typeof text === 'number') return text; let factor = 1; const folded = text.toLowerCase(); for (const [unit, unitFactor] of [['trieu', 1000000], ['nghin', 1000], ['ngan', 1000], ['dong', 1], ['vnd', 1], ['vnđ', 1], ['tr', 1000000], ['k', 1000], ['₫', 1], ['đ', 1]]) { if (folded.endsWith(unit) && folded.length > unit.length) { factor = unitFactor; text = text.slice(0, -unit.length); break; } } if (/^[+-]?\d{1,3}(?:[.,]\d{3})+$/.test(text)) return Number(text.replace(/[.,]/g, '')) * factor; if (/^[+-]?\d{1,3}(?:[.,]\d{3})+[.,]0+$/.test(text)) return Number(text.slice(0, Math.max(text.lastIndexOf('.'), text.lastIndexOf(','))).replace(/[.,]/g, '')) * factor; return Number(/^-?\d+,\d+$/.test(text) ? text.replace(',', '.') : (text || 0)) * factor; };
+function invoiceStatus(value) { const status = cleanLegacyKey(value); if (status === 'canceled' || status === 'void' || status === 'voided') return 'cancelled'; const vietnamese = { 'đa huy': 'cancelled', 'da huy': 'cancelled', 'đa thanh toan': 'paid', 'da thanh toan': 'paid', 'chua thanh toan': 'unpaid', 'thanh toan mot phan': 'partial', 'đa huy hoa đon': 'cancelled', 'da huy hoa don': 'cancelled', 'huy roi': 'cancelled', 'đa tra đu': 'paid', 'da tra du': 'paid', 'đa tra': 'paid', 'da tra': 'paid', 'chua tra': 'unpaid', 'tra mot phan': 'partial' }; return vietnamese[status] || status; }
 function invoiceCodeText(value, invoiceId) {
   // Mã hóa đơn biến thể thường/nhóm gạch/chữ số Ả Rập hiện nguyên văn
   // thì biên nhận/bảng lệch mã HD chuẩn server/QR dùng để đối chiếu
@@ -287,8 +329,8 @@ function paymentMethod(value) {
   const folded = cleanLegacyText(value).toLowerCase().normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd')
     .replace(/[^a-z0-9]/g, '');
-  if (['cash', 'tienmat', 'cashpayment', 'cod', 'cashondelivery', 'thanhtoantienmat', 'tienmattaiquay', 'tratienmat'].includes(folded)) return 'cash';
-  if (['transfer', 'chuyenkhoan', 'banktransfer', 'vietqr', 'qr', 'qrcode', 'sepay', 'transferpayment', 'paymenttransfer', 'chuyenkhoanquetqr', 'quetqr', 'chuyenkhoannganhang', 'ck', 'thanhtoanchuyenkhoan', 'chuyenkhoanquanganhang', 'quetmaqr', 'maqr', 'chuyenkhoanqr', 'thanhtoanqr', 'internetbanking', 'mobilebanking'].includes(folded)) return 'transfer';
+  if (['cash', 'tienmat', 'cashpayment', 'cod', 'cashondelivery', 'thanhtoantienmat', 'tienmattaiquay', 'tratienmat', 'noptienmat', 'thutienmat', 'tienmattaiphong', 'trabangtienmat', 'thanhtoanbangtienmat'].includes(folded)) return 'cash';
+  if (['transfer', 'chuyenkhoan', 'banktransfer', 'vietqr', 'qr', 'qrcode', 'sepay', 'transferpayment', 'paymenttransfer', 'chuyenkhoanquetqr', 'quetqr', 'chuyenkhoannganhang', 'ck', 'thanhtoanchuyenkhoan', 'chuyenkhoanquanganhang', 'quetmaqr', 'maqr', 'chuyenkhoanqr', 'thanhtoanqr', 'internetbanking', 'mobilebanking', 'chuyentien', 'trachuyenkhoan', 'thanhtoanbangchuyenkhoan', 'chuyenkhoanvietqr', 'quetvietqr', 'banking', 'ebanking', 'chuyenkhoanquaappnganhang'].includes(folded)) return 'transfer';
   return cleanLegacyText(value);
 }
 function legacyId(value) { return nonnegativeInt(value); }
@@ -833,7 +875,7 @@ function subscriptionStatus(value) {
   // Status đời cũ tiếng Việt như server vòng 216 (cleanLegacyKey đã
   // bỏ dấu thanh): giữ nguyên thì hồ sơ hiện trạng thái lạ, nút
   // gia hạn/đổi/hủy biến mất cho gói đang tập.
-  const vietnamese = { 'đang tap': 'active', 'dang tap': 'active', 'đang hoat đong': 'active', 'dang hoat dong': 'active', 'đa huy': 'cancelled', 'da huy': 'cancelled', 'đa đoi': 'changed', 'da doi': 'changed', 'đa đoi goi': 'changed', 'da doi goi': 'changed', 'het han': 'expired' };
+  const vietnamese = { 'đang tap': 'active', 'dang tap': 'active', 'đang hoat đong': 'active', 'dang hoat dong': 'active', 'đa huy': 'cancelled', 'da huy': 'cancelled', 'đa đoi': 'changed', 'da doi': 'changed', 'đa đoi goi': 'changed', 'da doi goi': 'changed', 'het han': 'expired', 'con han': 'active', 'chua het han': 'active', 'đang con han': 'active', 'dang con han': 'active', 'con hieu luc': 'active', 'đang hieu luc': 'active', 'dang hieu luc': 'active', 'đa het han': 'expired', 'da het han': 'expired', 'qua han': 'expired', 'đa qua han': 'expired', 'da qua han': 'expired', 'đa huy goi': 'cancelled', 'da huy goi': 'cancelled', 'huy roi': 'cancelled', 'đa huy roi': 'cancelled', 'da huy roi': 'cancelled', 'đa đoi roi': 'changed', 'da doi roi': 'changed' };
   return vietnamese[status] || status;
 }
 function memberStatusValue(value) {
@@ -957,20 +999,29 @@ function badge(status) {
   const rawCanonical = cleanLegacyKey(status);
   // Badge hóa đơn status tiếng Việt như nhãn giao diện là cùng trạng
   // thái như invoiceStatus vòng 218, không hiện nguyên văn lạ.
-  const vietnamese = { 'đa huy': 'cancelled', 'da huy': 'cancelled', 'đa thanh toan': 'paid', 'da thanh toan': 'paid', 'chua thanh toan': 'unpaid', 'thanh toan mot phan': 'partial' };
-  const canonical = rawCanonical === 'canceled' ? 'cancelled' : (vietnamese[rawCanonical] || rawCanonical);
+  const vietnamese = { 'đa huy': 'cancelled', 'da huy': 'cancelled', 'đa thanh toan': 'paid', 'da thanh toan': 'paid', 'chua thanh toan': 'unpaid', 'thanh toan mot phan': 'partial', 'đa huy hoa đon': 'cancelled', 'da huy hoa don': 'cancelled', 'huy roi': 'cancelled', 'đa tra đu': 'paid', 'da tra du': 'paid', 'đa tra': 'paid', 'da tra': 'paid', 'chua tra': 'unpaid', 'tra mot phan': 'partial' };
+  const canonical = ['canceled', 'void', 'voided'].includes(rawCanonical) ? 'cancelled' : (vietnamese[rawCanonical] || rawCanonical);
   return `<span class="badge ${esc(canonical)}">${esc(statusText[canonical] || cleanLegacyText(status))}</span>`;
 }
 
 function promotionEnumKey(value) { return cleanLegacyText(value).replace(/([a-z0-9])([A-Z])/g, '$1_$2').normalize('NFD').replace(/\p{Mn}|\p{Me}/gu, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase(); }
-function promotionBenefitType(promotion) { const rawKey = promotionEnumKey(promotion?.benefit_type); const key = { giam_phan_tram: 'discount_percent', giam_theo_phan_tram: 'discount_percent', giam_theo: 'discount_percent', phan_tram: 'discount_percent', giam_tien_co_dinh: 'discount_fixed', giam_tien: 'discount_fixed', giam_co_dinh: 'discount_fixed', tang_ngay: 'bonus_days', tang_them_ngay: 'bonus_days', tang_ngay_tap: 'bonus_days', tang_them_ngay_tap: 'bonus_days', cong_ngay: 'bonus_days' }[rawKey] || rawKey; return ['discount_percent', 'discount_fixed', 'bonus_days'].includes(key) ? key : cleanLegacyText(promotion?.benefit_type).toLowerCase(); }
-function promotionAppliesTo(promotion) { const rawKey = promotionEnumKey(promotion?.applies_to); const key = { tat_ca: 'all', moi_dang_ky: 'all', tat_ca_dang_ky: 'all', moi_thanh_vien: 'all', tat_ca_thanh_vien: 'all', hoi_vien_moi: 'new_member', thanh_vien_moi: 'new_member', nguoi_moi: 'new_member', khach_moi: 'new_member', chi_thanh_vien_moi: 'new_member', thanh_vien_moi_dang_ky_lan_dau: 'new_member', chi_thanh_vien_moi_dang_ky_lan_dau: 'new_member', dang_ky_lan_dau: 'new_member', gia_han: 'renewal', chi_gia_han: 'renewal', thanh_vien_gia_han: 'renewal', chi_thanh_vien_gia_han: 'renewal', hoi_vien_gia_han: 'renewal', dang_ky_gia_han: 'renewal' }[rawKey] || rawKey; return ['all', 'new_member', 'renewal'].includes(key) ? key : cleanLegacyText(promotion?.applies_to).toLowerCase(); }
+function promotionBenefitType(promotion) { const rawKey = promotionEnumKey(promotion?.benefit_type); const key = { giam_phan_tram: 'discount_percent', giam_theo_phan_tram: 'discount_percent', giam_theo: 'discount_percent', phan_tram: 'discount_percent', giam_tien_co_dinh: 'discount_fixed', giam_tien: 'discount_fixed', giam_co_dinh: 'discount_fixed', tang_ngay: 'bonus_days', tang_them_ngay: 'bonus_days', tang_ngay_tap: 'bonus_days', tang_them_ngay_tap: 'bonus_days', cong_ngay: 'bonus_days', giam_gia_phan_tram: 'discount_percent', phan_tram_giam: 'discount_percent', giam_truc_tiep: 'discount_fixed', giam_tien_truc_tiep: 'discount_fixed', so_tien_giam: 'discount_fixed', cong_them_ngay: 'bonus_days', them_ngay_tap: 'bonus_days' }[rawKey] || rawKey; return ['discount_percent', 'discount_fixed', 'bonus_days'].includes(key) ? key : cleanLegacyText(promotion?.benefit_type).toLowerCase(); }
+function promotionAppliesTo(promotion) { const rawKey = promotionEnumKey(promotion?.applies_to); const key = { tat_ca: 'all', moi_dang_ky: 'all', tat_ca_dang_ky: 'all', moi_thanh_vien: 'all', tat_ca_thanh_vien: 'all', hoi_vien_moi: 'new_member', thanh_vien_moi: 'new_member', nguoi_moi: 'new_member', khach_moi: 'new_member', chi_thanh_vien_moi: 'new_member', thanh_vien_moi_dang_ky_lan_dau: 'new_member', chi_thanh_vien_moi_dang_ky_lan_dau: 'new_member', dang_ky_lan_dau: 'new_member', gia_han: 'renewal', chi_gia_han: 'renewal', thanh_vien_gia_han: 'renewal', chi_thanh_vien_gia_han: 'renewal', hoi_vien_gia_han: 'renewal', dang_ky_gia_han: 'renewal', khach_hang_moi: 'new_member', chi_khach_moi: 'new_member', khach_dang_ky_moi: 'new_member', hoi_vien_cu: 'renewal', thanh_vien_cu: 'renewal', khach_cu: 'renewal', gia_han_goi: 'renewal', chi_gia_han_goi: 'renewal', moi_nguoi: 'all', tat_ca_khach_hang: 'all', tat_ca_khach: 'all' }[rawKey] || rawKey; return ['all', 'new_member', 'renewal'].includes(key) ? key : cleanLegacyText(promotion?.applies_to).toLowerCase(); }
 function promotionStatusValue(promotion) { const status = cleanLegacyKey(promotion?.status); const vietnamese = { 'đang chay': 'active', 'dang chay': 'active', 'đang ap dung': 'active', 'dang ap dung': 'active', 'đang dien ra': 'active', 'dang dien ra': 'active', 'đang hoat đong': 'active', 'dang hoat dong': 'active', 'sap chay': 'upcoming', 'sap dien ra': 'upcoming', 'chua bat đau': 'upcoming', 'chua bat dau': 'upcoming', 'het han': 'expired', 'đa ket thuc': 'expired', 'da ket thuc': 'expired', 'ket thuc': 'expired', 'tam tat': 'inactive', 'tam dung': 'inactive', 'ngung chay': 'inactive', 'đa tat': 'inactive', 'da tat': 'inactive' }; return vietnamese[status] || status; }
 function promotionDisplayName(promotion) { return cleanLegacyText(promotion?.name) || 'Khuyến mại không tên'; }
 function promotionNumber(value) {
-  const text = cleanLegacyText(value).replace(/\s+/g, '');
-  if (/^-?\d{1,3}([.,]\d{3})+$/.test(text)) return Number(text.replace(/[.,]/g, ''));
-  return legacyNumber(value);
+  // Số khuyến mại kèm đơn vị đúng trường (100k/10%/1 tuần/50 suất)
+  // là cùng giá trị như server vòng 232: đọc 0 thì preview phải
+  // thu/hết hạn sai dù chương trình đang chạy.
+  if (typeof value === 'number') return value;
+  let text = cleanLegacyText(value).normalize('NFD').replace(/\p{Mn}|\p{Me}/gu, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/\s+/g, ' ').trim();
+  let factor = 1;
+  for (const [unit, unitFactor] of [['phan tram', 1], ['trieu', 1000000], ['nghin', 1000], ['ngan', 1000], ['tuan', 7], ['ngay', 1], ['suat', 1], ['luot', 1], ['dong', 1], ['vnd', 1], ['tr', 1000000], ['k', 1000], ['%', 1], ['₫', 1], ['d', 1]]) {
+    if (text.endsWith(unit) && text.length > unit.length) { factor = unitFactor; text = text.slice(0, -unit.length).trim(); break; }
+  }
+  text = text.replace(/\s+/g, '');
+  if (/^-?\d{1,3}([.,]\d{3})+$/.test(text)) return Number(text.replace(/[.,]/g, '')) * factor;
+  return legacyNumber(text) * factor;
 }
 function promotionBadge(status) {
   const canonical = promotionStatusValue({ status });
@@ -2176,7 +2227,7 @@ function renderDayTickets() {
     const paid = legacyBool(t.is_paid);
     return `
     <tr>
-      <td>${memberCellButton(t.member_name, t.member_code, '', cleanLegacyKey(t.member_kind) === 'lead' ? 'Khách vé ngày' : 'Hội viên', memberId)}</td>
+      <td>${memberCellButton(t.member_name, t.member_code, '', (typeof memberKindKey === 'function' ? memberKindKey(t.member_kind) : cleanLegacyKey(t.member_kind)) === 'lead' ? 'Khách vé ngày' : 'Hội viên', memberId)}</td>
       <td>${esc(cleanLegacyText(t.member_phone))}</td>
       <td><strong>${money(t.price_vnd)}</strong></td>
       <td>${paid ? '<span class="badge paid">Đã thanh toán</span>' : `<span class="badge unpaid">Chưa thanh toán</span>`}</td>
@@ -2188,10 +2239,10 @@ function renderDayTickets() {
     .filter((lead) => matches(lead.full_name, lead.phone, lead.code));
   table($('#dayTicketLeadsTable'), ['Khách', 'SĐT', 'Số vé đã mua', 'Vé gần nhất', 'Tổng đã chi', 'Chăm sóc', 'Thao tác'], leads.map((lead) => {
     const memberId = legacyId(lead.member_id);
-    const status = cleanLegacyKey(lead.lead_status);
+    const status = typeof leadStatusKey === 'function' ? leadStatusKey(lead.lead_status) : cleanLegacyKey(lead.lead_status);
     return `
     <tr>
-      <td>${memberCellButton(lead.full_name, lead.code, '', cleanLegacyKey(lead.member_kind) === 'lead' ? 'Khách tiềm năng' : 'Hội viên cũ hết hạn', memberId)}</td>
+      <td>${memberCellButton(lead.full_name, lead.code, '', (typeof memberKindKey === 'function' ? memberKindKey(lead.member_kind) : cleanLegacyKey(lead.member_kind)) === 'lead' ? 'Khách tiềm năng' : 'Hội viên cũ hết hạn', memberId)}</td>
       <td>${esc(cleanLegacyText(lead.phone))}</td>
       <td>${nonnegativeInt(lead.ticket_count)} vé</td>
       <td>${esc(legacyDateText(lead.last_ticket_date))}${legacyBool(lead.has_ticket_today) ? ' <span class="badge active">Hôm nay</span>' : ''}</td>
@@ -2875,6 +2926,7 @@ function bestPromotionId(memberId = '', planId = '', keepPromotionId = '') {
   return legacyId(eligible.slice().sort((a, b) => promotionValue(b, plan) - promotionValue(a, plan))[0].id);
 }
 function promotionOptions(selected = '', memberId = '', planId = '', keepPromotionId = '') {
+  const startText = arguments[4] || '';
   const chosen = selected === '' ? bestPromotionId(memberId, planId, keepPromotionId) : selected;
   const plan = state.plans.find((p) => legacyId(p.id) === legacyId(planId) && legacyId(planId) > 0);
   const price = plan ? Math.max(promotionNumber(plan.price_vnd), 0) : 0;
@@ -2882,7 +2934,7 @@ function promotionOptions(selected = '', memberId = '', planId = '', keepPromoti
     const benefitType = promotionBenefitType(p);
     const total = benefitType === 'bonus_days' ? price : price - promotionValue(p, plan);
     const bonus = benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(p.bonus_days)) : 0;
-    const end = plan ? subscriptionEndDate(localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus) : '';
+    const end = plan ? subscriptionEndDate(startText || localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus) : '';
     return `<option value="${legacyId(p.id)}" ${legacyId(p.id) === legacyId(chosen) && legacyId(chosen) > 0 ? 'selected' : ''}>${esc(promotionDisplayName(p))} - ${esc(promotionBenefit(p))} · Phải thu ${money(total)}${end ? ` · Hết hạn ${end}` : ''}</option>`;
   }).join('');
 }
@@ -2897,8 +2949,8 @@ function refreshManualBonusPreview(form) {
   // Gõ ngày tặng tay là ngày hết hạn trong form cập nhật ngay.
   if (!form) return;
   if (form.elements.plan_id && document.querySelector('#subscriptionPreview')) updateSubscriptionPreview();
-  else if (document.querySelector('#renewPreview')) updateRenewPreview('');
-  else if (form.elements.plan_id) updateMemberPromoPreview(form, select);
+  else if (document.querySelector('#renewPreview')) updateRenewPreview(form.dataset?.renewMemberId || '', form.dataset?.renewSubscriptionId || '');
+  else if (form.elements.plan_id) updateMemberPromoPreview(form);
 }
 function planOptionsWithAll(selected = '', selectedLabel = '') {
   // Khuyến mại gắn gói đã xóa: gói không còn trong state.plans, thiếu
@@ -2921,7 +2973,7 @@ function memberForm(member = {}, faceEvent = null) {
       <input name="avatar_path" type="hidden" value="${esc(safeAvatarPath(member.avatar_path))}" />
     </div>
     <details class="full more-fields"><summary>Thông tin thêm (Email, Giới tính, Địa chỉ, Ghi chú)</summary><div class="form-grid">
-      <label>Email<input name="email" value="${esc(cleanLegacyText(member.email))}" /></label>
+      <label>Email<input name="email" value="${esc(typeof cleanEmailText === 'function' ? cleanEmailText(member.email) : cleanLegacyText(member.email))}" /></label>
       <label>Giới tính<input name="gender" value="${esc(cleanLegacyText(member.gender))}" placeholder="Nam/Nữ" /></label>
       <label class="full">Địa chỉ<input name="address" value="${esc(cleanLegacyText(member.address))}" /></label>
       <label class="full">Ghi chú<textarea name="note">${esc(cleanLegacyNote(member.note))}</textarea></label>
@@ -3392,7 +3444,9 @@ function subscriptionEndDate(startText, months, bonusDays = 0) {
   // server: trả rỗng thay vì hiện ngày hết hạn giả.
   const monthCount = Number(months);
   const bonus = Number(bonusDays || 0);
-  if (!Number.isInteger(monthCount) || monthCount < 1 || monthCount > 600 || !Number.isInteger(bonus) || bonus < 0 || bonus > 3650) return '';
+  // Trần gồm tặng khuyến mại tối đa 3650 + tặng tay tối đa 365:
+  // kẹp 3650 thì preview mất ngày hết hạn khi cộng dồn (vòng 232).
+  if (!Number.isInteger(monthCount) || monthCount < 1 || monthCount > 600 || !Number.isInteger(bonus) || bonus < 0 || bonus > 4015) return '';
   const start = startText ? new Date(`${startText}T00:00:00`) : new Date();
   if (Number.isNaN(start.getTime())) return '';
   if (startText && localDateText(start) !== String(startText).slice(0, 10)) return '';
@@ -3475,7 +3529,21 @@ function newSubscription(memberId = '', planId = '', promotionId = '') {
   if (form) form.dataset.promotionId = promotionId ? String(promotionId) : '';
   updateSubscriptionPreview(true, promotionId);
 }
+function renewStartDate(subscriptionId) {
+  // Gia hạn gói còn chạy bắt đầu ngày sau hạn gói cũ như server:
+  // preview tính từ hôm nay thì báo hết hạn sớm hơn thật đúng số
+  // ngày còn lại của gói cũ (vòng 232).
+  const today = localDateText(new Date());
+  const old = state.subscriptions.find((s) => legacyId(s.id) === legacyId(subscriptionId) && legacyId(subscriptionId) > 0);
+  if (!old || subscriptionStatus(old.status) !== 'active') return today;
+  const oldEnd = legacyDateText(old.end_date);
+  if (!oldEnd || oldEnd < today) return today;
+  const next = new Date(`${oldEnd}T00:00:00`);
+  next.setDate(next.getDate() + 1);
+  return localDateText(next);
+}
 function updateRenewPreview(memberId) {
+  const subscriptionId = arguments[1] || '';
   const form = $('#modalForm');
   if (!form?.elements.plan_id) return;
   const plan = state.plans.find((p) => legacyId(p.id) === legacyId(form.elements.plan_id.value) && legacyId(form.elements.plan_id.value) > 0);
@@ -3486,15 +3554,15 @@ function updateRenewPreview(memberId) {
   const total = benefitType === 'bonus_days' ? Math.max(finiteNumber(plan.price_vnd), 0) : Math.max(finiteNumber(plan.price_vnd), 0) - discount;
   const manualBonus = manualBonusDays(form);
   const bonus = (benefitType === 'bonus_days' ? nonnegativeInt(promotionNumber(promotion.bonus_days)) : 0) + manualBonus;
-  const end = subscriptionEndDate(localDateText(new Date()), nonnegativeInt(promotionNumber(plan.duration_months)), bonus);
+  const end = subscriptionEndDate(renewStartDate(subscriptionId || form.dataset?.renewSubscriptionId || ''), nonnegativeInt(promotionNumber(plan.duration_months)), bonus);
   const promoField = form.querySelector?.('#renewPromotionField');
-  if (promoField) promoField.style.display = eligiblePromotions(memberId, plan.id).length ? '' : 'none';
+  if (promoField) promoField.style.display = eligiblePromotions(memberId || form.dataset?.renewMemberId || '', plan.id).length ? '' : 'none';
   const preview = $('#renewPreview');
   if (preview) preview.textContent = `Phải thu ${money(total)}${promotion ? ` · ${cleanLegacyText(promotion.name) || 'Khuyến mại'}: ${promotionBenefit(promotion)}` : ''}${manualBonus ? ` · Tặng thêm ${manualBonus} ngày` : ''}${end ? ` · Hết hạn ${end}` : ''}`;
   autofillPayAmount(form, 'paid_amount', total);
 }
-function renewSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = state.plans.some((p) => planIsActive(p) && legacyId(p.id) === legacyId(s.plan_id)) ? legacyId(s.plan_id) : (state.plans.find((p) => planIsActive(p)) ? legacyId(state.plans.find((p) => planIsActive(p))?.id) : ''); if (!selectedPlanId) { toast('Chưa có gói tập đang mở bán để gia hạn', true); return; } openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value); updateRenewPreview(${legacyId(s.member_id)})">${planOptions(selectedPlanId)}</select></label><label id="renewPromotionField">Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateRenewPreview(${legacyId(s.member_id)})">${promotionOptions('', legacyId(s.member_id), selectedPlanId)}</select></label>${manualBonusField()}<p id="renewPreview" class="device-info full"></p>${paymentChoiceFields('paid_amount')}`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id), manual_bonus_days: Number(data.manual_bonus_days || 0) }) }); const settled = await settleInvoicePayment(created.id, data, 'paid_amount').catch((error) => { scheduleAfterModal(() => toast(`Đã gia hạn gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450); return 'error'; }); if (settled !== 'qr' && settled !== 'partial') scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); updateRenewPreview(legacyId(s.member_id)); }
-function changeSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = legacyId(state.plans.find((p) => planIsActive(p) && legacyId(p.id) !== legacyId(s.plan_id))?.id) || ''; if (!selectedPlanId) { toast('Chưa có gói khác đang mở bán để đổi', true); return; } openModal('Đổi gói', `<label>Gói mới<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value, ${legacyId(s.promotion_id) || "''"})">${planOptions(selectedPlanId)}</select></label><label>Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value">${promotionOptions('', legacyId(s.member_id), selectedPlanId, legacyId(s.promotion_id) || '')}</select></label><p class="device-info full">Giá trị phần chưa dùng của gói cũ sẽ được trừ vào hóa đơn gói mới.</p>`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id) }) }); scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); }
+function renewSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = state.plans.some((p) => planIsActive(p) && legacyId(p.id) === legacyId(s.plan_id)) ? legacyId(s.plan_id) : (state.plans.find((p) => planIsActive(p)) ? legacyId(state.plans.find((p) => planIsActive(p))?.id) : ''); if (!selectedPlanId) { toast('Chưa có gói tập đang mở bán để gia hạn', true); return; } openModal('Gia hạn gói', `<label>Gói gia hạn<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value, '', renewStartDate(${legacyId(id)})); updateRenewPreview(${legacyId(s.member_id)}, ${legacyId(id)})">${planOptions(selectedPlanId)}</select></label><label id="renewPromotionField">Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateRenewPreview(${legacyId(s.member_id)}, ${legacyId(id)})">${promotionOptions('', legacyId(s.member_id), selectedPlanId, '', renewStartDate(id))}</select></label>${manualBonusField()}<p id="renewPreview" class="device-info full"></p>${paymentChoiceFields('paid_amount')}`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/renew`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id), manual_bonus_days: Number(data.manual_bonus_days || 0) }) }); const settled = await settleInvoicePayment(created.id, data, 'paid_amount').catch((error) => { scheduleAfterModal(() => toast(`Đã gia hạn gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450); return 'error'; }); if (settled !== 'qr' && settled !== 'partial') scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); const renewForm = $('#modalForm'); if (renewForm) { renewForm.dataset.renewMemberId = String(legacyId(s.member_id)); renewForm.dataset.renewSubscriptionId = String(legacyId(id)); } updateRenewPreview(legacyId(s.member_id), legacyId(id)); }
+function changeSubscription(id) { const s = state.subscriptions.find((x) => legacyId(x.id) === legacyId(id) && legacyId(id) > 0); if (!s) { toast('Chưa có dữ liệu gói, bấm Làm mới rồi thử lại', true); return; } const selectedPlanId = legacyId(state.plans.find((p) => planIsActive(p) && legacyId(p.id) !== legacyId(s.plan_id))?.id) || ''; if (!selectedPlanId) { toast('Chưa có gói khác đang mở bán để đổi', true); return; } openModal('Đổi gói', `<label>Gói mới<select name="plan_id" onchange="this.form.elements.promotion_id.innerHTML = promotionOptions(this.form.dataset.promotionId || '', ${legacyId(s.member_id)}, this.value, ${legacyId(s.promotion_id) || "''"})">${planOptions(selectedPlanId)}</select></label><label>Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value">${promotionOptions('', legacyId(s.member_id), selectedPlanId, legacyId(s.promotion_id) || '')}</select></label>${manualBonusField()}<p class="device-info full">Giá trị phần chưa dùng của gói cũ sẽ được trừ vào hóa đơn gói mới.</p>`, async (data) => { const created = await api(`/api/subscriptions/${legacyId(id)}/change`, { method: 'POST', body: JSON.stringify({ plan_id: Number(data.plan_id), promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id), manual_bonus_days: Number(data.manual_bonus_days || 0) }) }); scheduleAfterModal(() => openMemberDetail(legacyId(created.member_id) || legacyId(s.member_id))); return created; }); }
 
 function syncPaymentAmount(select) {
   // Đổi hóa đơn thì số tiền phải theo công nợ hóa đơn mới, không giữ
@@ -3945,8 +4013,8 @@ async function openMemberDetail(memberId) {
       : paid > 0 && lastPaid && lastPaid <= localDateText(new Date()) ? ` · Trả gần nhất ${esc(lastPaid)}` : '';
     return `<div class="list-item"><div><strong>${esc(invoiceCodeText(invoice.code, invoice.id))}</strong><br><small class="text-muted">Tổng ${money(invoice.total_vnd)} · Đã trả ${money(paid)}${paidNote}</small></div><div class="actions"><span class="${debt > 0 ? 'text-danger' : 'text-muted'}">${money(debt)}</span>${debt > 0 ? `<button class="primary small-btn" type="button" onclick="closeModal(); newPayment(${legacyId(invoice.id)})">Thu tiền</button>` : ''}</div></div>`;
   }).join('') || '<p class="empty-state">Chưa có hóa đơn.</p>';
-  const dayTicketList = asObjectList(detail.day_tickets).slice(0, 10).map((t) => `<div class="list-item"><span>Vé ngày ${esc(legacyDateText(t.valid_date))}</span><strong>${money(t.price_vnd)}${legacyBool(t.is_paid) ? '' : ' · chưa thanh toán'}</strong></div>`).join('') || '<p class="empty-state">Chưa mua vé ngày.</p>';
-  const isLead = cleanLegacyKey(rawMember.member_kind) === 'lead';
+  const dayTicketList = asObjectList(detail.day_tickets).slice(0, 10).map((t) => `<div class="list-item"><span>Vé ngày ${esc(legacyDateText(t.valid_date))}</span><strong>${money(t.price_vnd)} · ${esc(typeof dayTicketStatusText === 'function' ? dayTicketStatusText(t) : (legacyBool(t.is_paid) ? 'đã thanh toán' : 'chưa thanh toán'))}</strong></div>`).join('') || '<p class="empty-state">Chưa mua vé ngày.</p>';
+  const isLead = (typeof memberKindKey === 'function' ? memberKindKey(rawMember.member_kind) : cleanLegacyKey(rawMember.member_kind)) === 'lead' && !cleanLegacyText(rawMember.converted_at);
   const faceList = asObjectList(detail.face_events).slice(0, 5).map((event) => { const result = faceResult(event); return `<div class="list-item"><span>${esc(legacyDateTimeText(event.occurred_at))}</span><span class="badge ${result === 'rejected' ? 'expired' : 'active'}">${result === 'rejected' ? 'Bị từ chối' : 'Đã nhận'}</span></div>`; }).join('') || '<p class="empty-state">Chưa có lượt quét mặt.</p>';
   const attendance = (detail.attendance && typeof detail.attendance === 'object' && !Array.isArray(detail.attendance)) ? detail.attendance : { total_days: 0, total_visits: 0, days_this_month: 0, visits_this_month: 0, current_streak_days: 0, dates: [] };
   const attendanceList = asObjectList(attendance.dates).slice(0, 14).map((item) => { const firstIn = legacyDateTimeText(item.first_in); const lastOut = legacyDateTimeText(item.last_out); const hasOpen = legacyBool(item.has_open); return `<div class="list-item"><span><strong>${esc(legacyDateText(item.day))}</strong></span><span>${nonnegativeInt(item.visits)} lượt${firstIn ? ` · vào ${esc(firstIn.slice(11, 16))}` : ''}${hasOpen ? ' · đang trong phòng' : lastOut ? ` · ra ${esc(lastOut.slice(11, 16))}` : ' · đang trong phòng'}</span></div>`; }).join('') || '<p class="empty-state">Chưa có ngày đi tập.</p>';
@@ -3962,10 +4030,10 @@ async function openMemberDetail(memberId) {
   const salesList = asObjectList(detail.sales).map((item) => `<div class="list-item"><span>${esc(cleanLegacyText(item.product_name) || 'Sản phẩm')} × ${nonnegativeInt(item.quantity) || 1}</span><strong>${money(item.total_vnd)}</strong></div>`).join('') || '<p class="empty-state">Chưa mua hàng.</p>';
   const measurementList = measurements.slice(0, 6).map((item, index) => {
     const prev = measurements[index + 1];
-    const weight = finiteNumber(item.weight_kg);
-    const prevWeight = prev ? finiteNumber(prev.weight_kg) : 0;
+    const weight = typeof measurementNumber === 'function' ? measurementNumber(item.weight_kg, 'weight_kg') : finiteNumber(item.weight_kg);
+    const prevWeight = prev ? (typeof measurementNumber === 'function' ? measurementNumber(prev.weight_kg, 'weight_kg') : finiteNumber(prev.weight_kg)) : 0;
     const diff = prev && weight > 0 && prevWeight > 0 ? ` (${weight - prevWeight >= 0 ? '+' : ''}${(weight - prevWeight).toFixed(1)}kg)` : '';
-    return `<div class="list-item"><span><strong>${esc(legacyDateText(item.measured_on))}</strong></span><span>${finiteNumber(item.weight_kg) > 0 ? `${finiteNumber(item.weight_kg)}kg${diff}` : ''}${finiteNumber(item.height_cm) > 0 ? ` · ${finiteNumber(item.height_cm)}cm` : ''}${finiteNumber(item.bmi) > 0 ? ` · BMI ${finiteNumber(item.bmi)}` : ''}${finiteNumber(item.body_fat_percent) > 0 ? ` · mỡ ${finiteNumber(item.body_fat_percent)}%` : ''}</span></div>`;
+    const height = typeof measurementNumber === 'function' ? measurementNumber(item.height_cm, 'height_cm') : finiteNumber(item.height_cm); const bodyFat = typeof measurementNumber === 'function' ? measurementNumber(item.body_fat_percent, 'body_fat_percent') : finiteNumber(item.body_fat_percent); return `<div class="list-item"><span><strong>${esc(legacyDateText(item.measured_on))}</strong></span><span>${weight > 0 ? `${weight}kg${diff}` : ''}${height > 0 ? ` · ${height}cm` : ''}${finiteNumber(item.bmi) > 0 ? ` · BMI ${finiteNumber(item.bmi)}` : ''}${bodyFat > 0 ? ` · mỡ ${bodyFat}%` : ''}</span></div>`;
   }).join('') || '<p class="empty-state">Chưa có chỉ số cơ thể.</p>';
   openModal('Hồ sơ hội viên', `
     <div class="member-detail full">
@@ -4402,4 +4470,3 @@ async function checkFirstSetup() {
 }
 if (state.token && state.user) enterApp();
 else if (state.token || state.user) { state.token = ''; state.user = null; removeStored('qlgym_token'); removeStored('qlgym_user'); checkFirstSetup(); }
-else checkFirstSetup();

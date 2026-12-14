@@ -248,7 +248,7 @@ def _member_search_haystacks(
         # nguyên) vẫn phải tìm được bằng dạng 090... như SĐT đã chuẩn hóa.
         display_code = _member_display_code(row["id"], row["code"])
         display_name = (
-            _clean_visible_text(row["full_name"])
+            _clean_member_label(row["full_name"])
             or f"Hội viên {display_code}")
         parts = [display_name, row["phone"],
                  normalize_phone(row["phone"] or ""), display_code,
@@ -1286,6 +1286,100 @@ def _parse_int(value: object, message: str = "Số nhập không hợp lệ") ->
     return value
 
 
+def _fold_unit_text(value: object) -> str:
+    """Chữ số kèm đơn vị về dạng so khớp: bỏ dấu thanh, đ->d, chữ số
+    Unicode về ASCII, filler/vô hình bỏ hẳn."""
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", errors="ignore")
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = "".join(
+        ch for ch in text
+        if ch not in _FILLER_MARKS
+        and unicodedata.category(ch) not in {"Cf", "Zl", "Zp", "Cs"})
+    text = unicodedata.normalize("NFD", text)
+    text = "".join(
+        ch for ch in text
+        if unicodedata.category(ch) not in {"Mn", "Me"})
+    text = text.replace("đ", "d").replace("Đ", "D").strip().lower()
+    return " ".join(text.split())
+
+
+def _unit_int(value: object, units: dict[str, int], message: str) -> int:
+    """Số kèm đơn vị đúng trường (giá 300k/300.000đ/1,5tr, thời hạn
+    3 tháng/1 năm, buổi 12 buổi, bảo lưu 7 ngày/1 tuần) là cùng số
+    với dạng trần như chỉ số cơ thể vòng 230: từ chối thì nhập tay/
+    dán từ bảng tính báo lỗi oan. Đơn vị sai trường vẫn chặn, số lẻ
+    không ra nguyên (3,5 tháng) vẫn chặn."""
+    if not isinstance(value, (str, bytes, bytearray)):
+        return _parse_int(value, message)
+    raw = (bytes(value).decode("utf-8", errors="ignore")
+           if isinstance(value, (bytes, bytearray)) else value)
+    if any(unicodedata.category(ch) == "Nd" and not ch.isascii()
+           for ch in raw):
+        # Chữ số toàn giác/Ả Rập nhập mới vẫn chặn như _parse_int
+        # vòng 66, NFKC không lặng lẽ đổi thành số ASCII.
+        raise GymError(message)
+    text = _fold_unit_text(value)
+    factor = 1
+    for unit in sorted(units, key=len, reverse=True):
+        if text.endswith(unit):
+            factor = units[unit]
+            text = text[: -len(unit)].strip()
+            break
+    else:
+        if re.search(r"[a-z]", text):
+            raise GymError(message)
+    if re.fullmatch(r"[+-]?[0-9]+", text):
+        number = int(text) * factor
+    elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
+        number = int(re.sub(r"[.,]", "", text)) * factor
+    elif re.fullmatch(r"[+-]?[0-9]+[.,][0-9]+", text):
+        scaled = float(text.replace(",", ".")) * factor
+        if not scaled.is_integer():
+            raise GymError(message)
+        number = int(scaled)
+    else:
+        raise GymError(message)
+    if abs(number) > 10**15:
+        raise GymError(message)
+    return number
+
+
+_PRICE_UNITS = {"d": 1, "vnd": 1, "dong": 1, "₫": 1, "k": 1000,
+                "nghin": 1000, "ngan": 1000, "tr": 1000000,
+                "trieu": 1000000}
+_MONTH_UNITS = {"thang": 1, "month": 1, "months": 1, "nam": 12,
+                "year": 12, "years": 12}
+_SESSION_UNITS = {"buoi": 1, "session": 1, "sessions": 1, "luot": 1}
+_DAY_UNITS = {"ngay": 1, "day": 1, "days": 1, "tuan": 7, "week": 7,
+              "weeks": 7}
+
+
+def _money_input_int(value: object, message: str) -> int:
+    """Số tiền nhập mới: kèm đơn vị đúng trường (100k/100.000đ/
+    0,1tr) đọc đúng giá trị như giá gói vòng 231; số trần vẫn chặt
+    như _parse_int vòng 173 (nhóm nghìn 300.000/thập phân 100000.00/
+    chữ số Ả Rập bị chặn rõ, không lặng lẽ thành số khác)."""
+    if isinstance(value, (str, bytes, bytearray)):
+        folded = _fold_unit_text(value)
+        if any(folded.endswith(unit) and len(folded) > len(unit)
+               for unit in _PRICE_UNITS):
+            return _unit_int(value, _PRICE_UNITS, message)
+    return _parse_int(value, message)
+
+
+def _optional_sessions(value: object) -> int | None:
+    """Số buổi trống/'không giới hạn'/'∞' là không giới hạn như để
+    trống; số kèm đơn vị buổi đọc đúng số (vòng 231)."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (str, bytes, bytearray)) and _fold_unit_text(
+            value) in {"khong gioi han", "khong han che", "vo han",
+                       "unlimited", "∞"}:
+        return None
+    return _unit_int(value, _SESSION_UNITS, "Số nhập không hợp lệ")
+
+
 def _bool_value(value: object, message: str = "Giá trị đúng/sai không hợp lệ") -> int:
     """Checkbox giao diện gửi bool thật; API có thể gửi "true"/"false"/"on".
     Chuỗi "false" trước đây truthy nên khóa/bật oan."""
@@ -1325,7 +1419,16 @@ def _bool_value(value: object, message: str = "Giá trị đúng/sai không hợ
                        # is_active sản phẩm 'còn bán'/'đang kinh
                        # doanh' là đang bán (vòng 219).
                        "con ban", "đang kinh doanh",
-                       "dang kinh doanh"}:
+                       "dang kinh doanh",
+                       # Nhãn mở bán mới ('đang mở'/'còn mở bán'/
+                       # 'hoạt động') là đang bán (vòng 231).
+                       "đang mo", "dang mo", "con mo ban",
+                       "hoat đong", "hoat dong",
+                       # Khuyến mại 'còn hiệu lực'/'đang mở chương
+                       # trình' là đang chạy (vòng 232).
+                       "con hieu luc", "đang con hieu luc",
+                       "dang con hieu luc", "đang mo chuong trinh",
+                       "dang mo chuong trinh"}:
             return 1
         if lowered in {"false", "off", "0", "no", "",
                        "disabled", "inactive", "tắt", "tat",
@@ -1337,7 +1440,17 @@ def _bool_value(value: object, message: str = "Giá trị đúng/sai không hợ
                        # bán'/'không bán' là tắt (vòng 219).
                        "tam ngung", "tam ngung ban", "tam dung ban",
                        "dung ban", "khong ban",
-                       "ngung kinh doanh"}:
+                       "ngung kinh doanh",
+                       # Ngưng bán ghi 'tạm khóa'/'đã khóa'/'hết
+                       # bán'/'không còn bán' là tắt (vòng 231);
+                       # is_locked đã chặn 'tạm khóa' ở hàm riêng.
+                       "tam khoa", "đa khoa", "da khoa",
+                       "het ban", "khong con ban",
+                       # Tắt khuyến mại ghi 'hết hiệu lực'/'tạm tắt'/
+                       # 'chưa bật'/'đã dừng'/'chưa kích hoạt' là tắt
+                       # (vòng 232).
+                       "het hieu luc", "tam tat", "chua bat",
+                       "đa dung", "da dung", "chua kich hoat"}:
             return 0
         if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", lowered):
             return 1 if float(lowered) >= 1 else 0
@@ -1491,6 +1604,7 @@ def _visible_note_text(value: object) -> str:
     text = "".join(
         ch for ch in unicodedata.normalize("NFKC", str(value or ""))
         if unicodedata.category(ch) not in {"Cf", "Cs"}
+        and ch not in _FILLER_MARKS
         and (ord(ch) >= 32 or ch in "\n\t") and ord(ch) != 127
     ).strip()
     if not any(not ch.isspace()
@@ -1498,6 +1612,27 @@ def _visible_note_text(value: object) -> str:
                for ch in text):
         return ""
     return text
+
+
+def _clean_email_value(value: object) -> str:
+    """Email dán từ web/thư: mailto:, ngoặc <>, khoảng trắng quanh @,
+    filler/zero-width chèn giữa là cùng một địa chỉ như dạng sạch;
+    giữ nguyên thì bị từ chối oan hoặc hồ sơ hiện địa chỉ có khoảng
+    trắng không gửi lại được (vòng 230)."""
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", errors="ignore")
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    text = "".join(
+        ch for ch in text
+        if ch not in _FILLER_MARKS
+        and unicodedata.category(ch) not in {"Cf", "Cs", "Mn", "Me"})
+    # Chỉ bỏ khoảng trắng quanh @/hai đầu (dán từ web): khoảng trắng
+    # giữa phần tên (a b@c.d) vẫn là email rác như cũ.
+    text = re.sub(r"\s*@\s*", "@", text.strip())
+    if text.lower().startswith("mailto:"):
+        text = text[len("mailto:"):]
+    text = text.strip("<>[]()\"'")
+    return text.rstrip(".,;:")
 
 
 def _visible_label_or(value: object, fallback: str) -> str:
@@ -1709,27 +1844,61 @@ def _canonical_role(value: object) -> str:
     return role if role in {"admin", "staff", "trainer"} else ""
 
 
+def _enum_label_key(value: object) -> str:
+    # Nhãn giao diện tiếng Việt (đã liên hệ/khách tiềm năng) là cùng
+    # enum với dạng Anh như nhãn gói/khuyến mại vòng 216-217:
+    # _variant_key giữ chữ đ nên phải bỏ dấu đầy đủ như
+    # _strip_diacritics, dấu ngăn _/-/. cũng là khoảng trắng.
+    return " ".join(re.sub(
+        r"[^a-z0-9]+", " ", _strip_diacritics(value)).split())
+
+
 def _member_kind(value: object) -> str:
     """Hồ sơ khách vé ngày chưa đăng ký gói là 'lead', còn lại là hội
     viên chính thức. Giá trị lạ đời cũ coi là hội viên để không giấu
     hồ sơ thật khỏi danh sách hội viên."""
-    key = _variant_key(value).replace("_", " ").replace("-", " ")
-    return "lead" if " ".join(key.split()) in {
-        "lead", "potential", "khach ve ngay", "khach tiem nang"} else "member"
+    return "lead" if _enum_label_key(value) in {
+        "lead", "potential", "potential customer", "customer lead",
+        "khach ve ngay", "khach tiem nang", "khach hang tiem nang",
+        "tiem nang", "khach ve", "khach chua dang ky",
+        "khach chua dang ky goi", "chua dang ky", "chua dang ky goi",
+        "day ticket", "day ticket customer"} else "member"
+
+
+def _is_lead_values(kind: object, converted_at: object = None) -> bool:
+    # Đã chuyển đổi thành hội viên (converted_at thật) mà member_kind
+    # đời cũ còn 'lead' thì là hội viên chính thức: xét kind trần thì
+    # người biến mất khỏi danh sách hội viên/chăm sóc vé ngày (230).
+    return (_member_kind(kind) == "lead"
+            and not _canonical_utc_text(converted_at))
+
+
+def _lead_status_value(value: object) -> str | None:
+    status = _enum_label_key(value)
+    if status in {"contacted", "da lien he", "lien he roi", "da goi",
+                  "da tu van"}:
+        return "contacted"
+    if status in {"not interested", "khong quan tam",
+                  "khong co nhu cau", "tu choi"}:
+        return "not_interested"
+    if status in {"", "chua lien he", "chua goi", "new", "pending",
+                  "not contacted"}:
+        return ""
+    return None
 
 
 def _lead_status(value: object) -> str:
-    status = " ".join(
-        _variant_key(value).replace("_", " ").replace("-", " ").split())
-    return {"contacted": "contacted",
-            "not interested": "not_interested"}.get(status, "")
+    return _lead_status_value(value) or ""
 
 
 def _invoice_kind(value: object) -> str:
     key = " ".join(
         _variant_key(value).replace("_", " ").replace("-", " ").split())
+    # Vé tập ngày/day pass/dayticket là cùng loại vé ngày: đọc
+    # thành gói tháng thì doanh thu vé ngày tách sai mục (233).
     return "day_ticket" if key in {
-        "day ticket", "ve ngay"} else "subscription"
+        "day ticket", "ve ngay", "ve tap ngay", "ve ngay tap",
+        "day pass", "dayticket"} else "subscription"
 
 
 def _role_restricted(role: object) -> bool:
@@ -2087,6 +2256,11 @@ def _safe_version(value: object) -> int:
             if unicodedata.category(ch)
             not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
+        # Version ghi kèm tiền tố (v3/#3/version 3) là cùng version
+        # 3: coi rác thì sửa gói báo phiên bản không hợp lệ và
+        # version đời cũ đọc thành 0 (vòng 231).
+        text = re.sub(r"^(?:version|ver|v|#)", "", text,
+                      flags=re.IGNORECASE)
         if re.fullmatch(r"[+-]?[0-9]+", text):
             value = int(text)
         elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
@@ -2187,7 +2361,13 @@ def _legacy_active_value(value: object) -> int:
                 "đang chay", "dang chay", "đang ap dung",
                 "dang ap dung", "đang dien ra", "dang dien ra",
                 "đang hoat đong", "dang hoat dong",
-                "con ban", "đang kinh doanh", "dang kinh doanh"}:
+                "con ban", "đang kinh doanh", "dang kinh doanh",
+                # Nhãn mở bán mới như _bool_value vòng 231.
+                "đang mo", "dang mo", "con mo ban",
+                "hoat đong", "hoat dong",
+                "con hieu luc", "đang con hieu luc",
+                "dang con hieu luc", "đang mo chuong trinh",
+                "dang mo chuong trinh"}:
         return 1
     # is_active lưu dạng chữ '2'/'２' là cùng giá trị với số 2 (đang
     # bán như giao diện legacyBool): chỉ nhận '1' là gói đang bán
@@ -2234,17 +2414,41 @@ def _legacy_stored_int(value: object) -> int:
             if unicodedata.category(ch)
             not in {"Cf", "Zl", "Zp", "Mn", "Me"}
             and not ch.isspace())
+        # Số đời cũ lưu kèm đơn vị (giá 300k/300.000đ, thời hạn
+        # 3thang, buổi 12buoi) là cùng giá trị như nhập mới vòng
+        # 231: đọc 0 thì gói còn bán đăng ký không được.
+        folded = text.replace("đ", "d").replace("Đ", "D").lower()
+        folded = "".join(
+            ch for ch in unicodedata.normalize("NFD", folded)
+            if unicodedata.category(ch) not in {"Mn", "Me"})
+        factor = 1
+        for unit, unit_factor in (
+                ("phantram", 1), ("trieu", 1000000),
+                ("nghin", 1000), ("ngan", 1000), ("thang", 1),
+                ("buoi", 1),
+                ("ngay", 1), ("tuan", 7), ("suat", 1),
+                ("luot", 1), ("dong", 1), ("vnd", 1),
+                ("tr", 1000000), ("k", 1000), ("%", 1), ("₫", 1),
+                ("d", 1)):
+            if folded.endswith(unit):
+                factor = unit_factor
+                folded = folded[: -len(unit)]
+                break
+        text = folded
         if re.fullmatch(r"[+-]?[0-9]+", text):
-            number = int(text)
+            number = int(text) * factor
         elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+", text):
-            number = int(re.sub(r"[.,]", "", text))
+            number = int(re.sub(r"[.,]", "", text)) * factor
         elif re.fullmatch(
                 r"[+-]?[0-9]{1,3}(?:[.,][0-9]{3})+[.,]0+", text):
             number = int(re.sub(r"[.,]", "", text.rsplit(
                 "." if text.rfind(".") > text.rfind(",") else ",",
-                1)[0]))
-        elif re.fullmatch(r"[+-]?[0-9]+[.,]0+", text):
-            number = int(re.split(r"[.,]", text, maxsplit=1)[0])
+                1)[0])) * factor
+        elif re.fullmatch(r"[+-]?[0-9]+[.,][0-9]+", text):
+            scaled = float(text.replace(",", ".")) * factor
+            if not scaled.is_integer():
+                return 0
+            number = int(scaled)
         else:
             return 0
     else:
@@ -2271,7 +2475,11 @@ def _canonical_method(value: object) -> str:
     key = re.sub(r"[^a-z0-9]", "", folded)
     if key in {"cash", "tienmat", "cashpayment", "cod",
                "cashondelivery", "thanhtoantienmat",
-               "tienmattaiquay", "tratienmat"}:
+               "tienmattaiquay", "tratienmat",
+               # Nộp/thu tiền mặt, tiền mặt tại phòng, trả/thanh
+               # toán bằng tiền mặt (vòng 233).
+               "noptienmat", "thutienmat", "tienmattaiphong",
+               "trabangtienmat", "thanhtoanbangtienmat"}:
         return "cash"
     # Nhãn giao diện 'Chuyển khoản (quét QR)'/'quét QR'/'chuyển khoản
     # ngân hàng' là cùng phương thức chuyển khoản (vòng 218).
@@ -2285,7 +2493,14 @@ def _canonical_method(value: object) -> str:
                "ck", "thanhtoanchuyenkhoan",
                "chuyenkhoanquanganhang", "quetmaqr", "maqr",
                "chuyenkhoanqr", "thanhtoanqr", "internetbanking",
-               "mobilebanking"}:
+               "mobilebanking",
+               # Chuyển tiền, trả/thanh toán bằng chuyển khoản,
+               # chuyển khoản/quét VietQR, banking/e-banking,
+               # chuyển khoản qua app ngân hàng (vòng 233).
+               "chuyentien", "trachuyenkhoan",
+               "thanhtoanbangchuyenkhoan", "chuyenkhoanvietqr",
+               "quetvietqr", "banking", "ebanking",
+               "chuyenkhoanquaappnganhang"}:
         return "transfer"
     # Phương thức lạ chèn dấu Mn vô hình (Momo + variation selector)
     # trông giống hệt bản thường: lược để báo cáo theo phương thức
@@ -2300,7 +2515,7 @@ def _invoice_status(value: object) -> str:
     status = _variant_key(value)
     # 'canceled' một chữ l là cùng trạng thái đã hủy: so nguyên văn
     # thì hóa đơn đã hủy vẫn thu tiền/xóa phiếu/sinh QR được.
-    if status == "canceled":
+    if status in {"canceled", "void", "voided"}:
         return "cancelled"
     # Status đời cũ ghi tiếng Việt như nhãn giao diện ('đã hủy'/'đã
     # thanh toán'/'chưa thanh toán'/'thanh toán một phần',
@@ -2311,6 +2526,14 @@ def _invoice_status(value: object) -> str:
         "đa thanh toan": "paid", "da thanh toan": "paid",
         "chua thanh toan": "unpaid",
         "thanh toan mot phan": "partial",
+        # Đã hủy hóa đơn/hủy rồi là đã hủy; đã trả (đủ)/chưa trả/
+        # trả một phần là cùng nhãn thanh toán (vòng 233).
+        "đa huy hoa đon": "cancelled", "da huy hoa don": "cancelled",
+        "huy roi": "cancelled",
+        "đa tra đu": "paid", "da tra du": "paid",
+        "đa tra": "paid", "da tra": "paid",
+        "chua tra": "unpaid",
+        "tra mot phan": "partial",
     }
     return vietnamese.get(status, status)
 
@@ -2401,6 +2624,20 @@ def _subscription_status(value: object) -> str:
         "đa đoi": "changed", "da doi": "changed",
         "đa đoi goi": "changed", "da doi goi": "changed",
         "het han": "expired",
+        # Nhãn mới vòng 231: còn hạn/chưa hết hạn/đang còn hạn là
+        # đang tập, đã hết hạn/quá hạn là hết hạn, đã hủy gói/hủy
+        # rồi là đã hủy, đã đổi rồi là đã đổi.
+        "con han": "active", "chua het han": "active",
+        "đang con han": "active", "dang con han": "active",
+        "con hieu luc": "active", "đang hieu luc": "active",
+        "dang hieu luc": "active",
+        "đa het han": "expired", "da het han": "expired",
+        "qua han": "expired", "đa qua han": "expired",
+        "da qua han": "expired",
+        "đa huy goi": "cancelled", "da huy goi": "cancelled",
+        "huy roi": "cancelled", "đa huy roi": "cancelled",
+        "da huy roi": "cancelled",
+        "đa đoi roi": "changed", "da doi roi": "changed",
     }
     if status in vietnamese:
         return vietnamese[status]
@@ -2422,7 +2659,8 @@ def _clean_multiline_text(value: object) -> str:
     if isinstance(value, (bytes, bytearray)):
         value = bytes(value).decode("utf-8", errors="ignore")
     text = "".join(
-        ch for ch in unicodedata.normalize("NFKC", str(value or ""))
+        ch if ch not in _FILLER_MARKS else " "
+        for ch in unicodedata.normalize("NFKC", str(value or ""))
         if unicodedata.category(ch) not in {"Cf", "Cs", "Zl", "Zp"}
         and (ord(ch) >= 32 or ch in "\n\t") and ord(ch) != 127
     ).strip()
@@ -3168,17 +3406,22 @@ def member_status(conn: sqlite3.Connection, member: sqlite3.Row, on: date | None
     trial_until = member["trial_until"] if "trial_until" in member.keys() else None
     if _trial_active(conn, member_id, trial_until, day.isoformat()):
         return "trial"
-    # Khách vé ngày chưa đăng ký gói không phải "hết hạn": trạng thái
-    # riêng để không lên nhắc hết hạn/thống kê hội viên hết hạn.
-    if "member_kind" in member.keys() and _member_kind(
-            member["member_kind"]) == "lead":
-        return "lead"
     upcoming = any(
         item["status"] == "active"
         and (_safe_parse_date(item.get("start_date")) or date.min) > day
         and _safe_parse_date(item.get("end_date")) is not None
         for item in candidates)
-    return "pending" if upcoming else "expired"
+    if upcoming:
+        return "pending"
+    # Khách vé ngày chưa đăng ký gói không phải "hết hạn": trạng thái
+    # riêng để không lên nhắc hết hạn/thống kê hội viên hết hạn. Đã
+    # chuyển đổi/gói sắp bắt đầu thì là hội viên (vòng 230).
+    if "member_kind" in member.keys() and _is_lead_values(
+            member["member_kind"],
+            member["converted_at"] if "converted_at" in member.keys()
+            else None):
+        return "lead"
+    return "expired"
 
 def get_face_external_id(conn: sqlite3.Connection, member_id: int) -> str:
     # Status đời cũ biến thể toàn giác/thừa khoảng trắng chèn lúc app
@@ -3706,11 +3949,12 @@ def _normalize_member_data(conn: sqlite3.Connection, data: dict) -> dict:
     data["id"] = member_id
     code = _variant_text(data.get("code")) or f"HV{member_id:04d}"
     data["code"] = code
-    data["full_name"] = _clean_visible_text(
+    data["full_name"] = _clean_member_label(
         data.get("full_name")) or f"Hội viên {code}"
     phone = _variant_text(data.get("phone"))
     data["phone"] = normalize_phone(phone) or phone
-    data["email"] = _clean_visible_text(data.get("email"))
+    data["email"] = (_clean_email_value(data.get("email"))
+                     or _clean_visible_text(data.get("email")))
     for key in ("gender", "address"):
         data[key] = _clean_member_label(data.get(key))
     data["note"] = _visible_note_text(data.get("note"))
@@ -3729,9 +3973,12 @@ def _normalize_member_data(conn: sqlite3.Connection, data: dict) -> dict:
         if trial is not None and trial <= today() + timedelta(days=30)
         else None)
     data["is_locked"] = _member_locked_value(data.get("is_locked"))
-    data["member_kind"] = _member_kind(data.get("member_kind"))
-    data["lead_status"] = _lead_status(data.get("lead_status"))
     data["converted_at"] = _canonical_utc_text(data.get("converted_at"))
+    data["member_kind"] = (
+        "lead" if _is_lead_values(
+            data.get("member_kind"), data.get("converted_at"))
+        else "member")
+    data["lead_status"] = _lead_status(data.get("lead_status"))
     data["deleted_at"] = (
         _canonical_utc_text(data.get("deleted_at"))
         if _soft_deleted(data.get("deleted_at")) else None)
@@ -4034,10 +4281,13 @@ def _batch_enrich_members(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> 
             status = "frozen"
         elif (_member_date_value(member["trial_until"]) if "trial_until" in member.keys() else None) is not None and day_text <= _member_date_value(member["trial_until"]).isoformat() <= (today() + timedelta(days=30)).isoformat() and mid not in started_ids:
             status = "trial"
-        elif "member_kind" in member.keys() and _member_kind(member["member_kind"]) == "lead":
-            status = "lead"
         elif mid in upcoming_ids:
             status = "pending"
+        elif "member_kind" in member.keys() and _is_lead_values(
+                member["member_kind"],
+                member["converted_at"]
+                if "converted_at" in member.keys() else None):
+            status = "lead"
         else:
             status = "expired"
         data["status"] = status
@@ -4072,14 +4322,29 @@ def list_members(conn: sqlite3.Connection, query: str = "") -> list[dict]:
     # Danh sách hội viên không gồm khách vé ngày chưa đăng ký gói
     # (hồ sơ tiềm năng ở trang Vé ngày): lẫn vào là tổng hội viên,
     # nhắc hết hạn và chuông công nợ đều sai.
-    rows = [
+    all_rows = [
         row for row in conn.execute(
             "SELECT * FROM members ORDER BY full_name COLLATE NOCASE"
         ).fetchall()
-        if not _soft_deleted(row["deleted_at"])
-        and not ("member_kind" in row.keys()
-                 and _member_kind(row["member_kind"]) == "lead")
-    ]
+        if not _soft_deleted(row["deleted_at"])]
+    lead_ids = {
+        int(row["id"]) for row in all_rows
+        if "member_kind" in row.keys() and _is_lead_values(
+            row["member_kind"],
+            row["converted_at"] if "converted_at" in row.keys()
+            else None)}
+    if lead_ids:
+        # Khách vé ngày đời cũ đã có gói còn hiệu lực/sắp bắt đầu là
+        # hội viên thật: loại theo member_kind trần thì biến mất khỏi
+        # danh sách hội viên mà chăm sóc vé ngày cũng không còn (230).
+        official_ids = {
+            item["member_id"]
+            for item in _subscription_rows(conn, lead_ids)
+            if item["status"] == "active"
+            and (_safe_parse_date(item.get("end_date")) or date.min)
+            >= today()}
+        lead_ids -= official_ids
+    rows = [row for row in all_rows if int(row["id"]) not in lead_ids]
     if query:
         # Mọi từ phải khớp haystack không dấu (tên+mã+SĐT+email+mã mặt):
         # mệnh đề LIKE/SĐT cũ khớp một mình nên "0901234567 hong" vẫn ra
@@ -4107,19 +4372,27 @@ def validate_member_text(
             _validate_visible_label(value, label)
     # Tên chỉ gồm dấu tổ hợp/ký tự vô hình hiện thành dòng trống trong
     # bảng, lễ tân không phân biệt được người.
-    if full_name and not any(ch.isalnum() for ch in full_name):
+    # Tên chỉ ký hiệu (⭐) là tên nhìn thấy thật như tên gói vòng 216/
+    # giới tính vòng 215; placeholder dấu câu (---) vẫn bị chặn.
+    if full_name and not any(
+            ch.isalnum()
+            or unicodedata.category(ch).startswith("S")
+            for ch in full_name):
         raise GymError("Họ tên không hợp lệ")
     if any((ord(ch) < 32 and ch not in "\n\t") or ord(ch) == 127
            or ch in _INVISIBLE_SCAN_CHARS
            or unicodedata.category(ch) == "Cs" for ch in note):
         raise GymError("Ghi chú không hợp lệ")
-    if note.strip() and not _visible_note_text(note):
+    # Ghi chú chỉ filler vô hình là ghi chú trống (vòng 230), không
+    # phải lỗi: lưu về rỗng như dữ liệu đời cũ đọc lên.
+    if ("".join(ch for ch in note if ch not in _FILLER_MARKS).strip()
+            and not _visible_note_text(note)):
         raise GymError("Ghi chú không hợp lệ")
     # Độ dài đo sau chuẩn hóa như khi đọc hồ sơ: ligature 'ﬁ' nở thành
     # 'fi' qua NFKC nên 60 ký tự lưu thành tên 120 ký tự rồi form sửa
     # gửi lại bị chặn; khoảng trắng thừa gộp lại thì tên nhìn thấy
     # ngắn không bị chặn oan.
-    if len(_clean_visible_text(full_name)) > 100:
+    if len(_clean_member_label(full_name)) > 100:
         raise GymError("Họ tên quá dài (tối đa 100 ký tự)")
     if len(unicodedata.normalize("NFKC", email).strip()) > 100:
         raise GymError("Email quá dài (tối đa 100 ký tự)")
@@ -4130,7 +4403,7 @@ def validate_member_text(
 
 
 def validate_member_contact(phone: str, email: str) -> None:
-    email = unicodedata.normalize("NFKC", str(email or "")).strip()
+    email = _clean_email_value(email)
     # normalize_phone bỏ hết chữ cái nên "abc0901234567xyz" từng lưu thành
     # SĐT hợp lệ: chỉ nhận số và dấu phân cách quen thuộc, + ở đầu.
     raw = unicodedata.normalize("NFKC", str(phone or "")).strip()
@@ -4145,7 +4418,10 @@ def validate_member_contact(phone: str, email: str) -> None:
     # cùng một số như gạch thường normalize_phone đã đọc: từ chối thì
     # lễ tân dán SĐT từ tin nhắn/Word không thêm được hội viên.
     raw = re.sub(r"[\u2010-\u2015\u2212\u00b7\u2022\u30fb\t]", "-", raw)
-    if re.search(r"[^0-9+ .()\-/_]", raw) or raw.count("+") > 1 or ("+" in raw and not raw.startswith("+")):
+    # Dấu ngăn dán từ danh bạ/tin nhắn (: ; | [ ] ~ * # = \\) là cùng
+    # một số như dấu ngăn tìm kiếm vòng 226: normalize_phone đọc đúng
+    # mà kiểm tra nhập từ chối thì không thêm được hội viên (230).
+    if re.search(r"[^0-9+ .()\-/_:;|\[\]{}~*#=\\\\]", raw) or raw.count("+") > 1 or ("+" in raw and not raw.startswith("+")):
         raise GymError("Số điện thoại không hợp lệ")
     digits = normalize_phone(phone)
     if not digits.isdigit() or not (9 <= len(digits) <= 11):
@@ -4307,8 +4583,8 @@ def create_member(conn: sqlite3.Connection, payload: dict, created_by: int | Non
     phone = normalize_phone(raw_phone)
     if not full_name or not phone:
         raise GymError("Hội viên cần họ tên và số điện thoại")
-    email = unicodedata.normalize(
-        "NFKC", _text_value(payload.get("email", ""), "Email"))
+    email = _clean_email_value(
+        _text_value(payload.get("email", ""), "Email"))
     validate_member_contact(raw_phone, email)
     address = _text_value(payload.get("address", ""), "Địa chỉ")
     note = _text_value(payload.get("note", ""), "Ghi chú")
@@ -4316,10 +4592,10 @@ def create_member(conn: sqlite3.Connection, payload: dict, created_by: int | Non
     validate_member_text(full_name, email, address, note, gender)
     # Lưu dạng đã chuẩn hóa như khi đọc hồ sơ, không lưu ligature/
     # khoảng trắng thừa để lần mở form sau hiện một dạng khác.
-    full_name = _clean_visible_text(full_name)
+    full_name = _clean_member_label(full_name)
     address = _clean_member_label(address)
     gender = _clean_member_label(gender)
-    note = unicodedata.normalize("NFKC", note).strip()
+    note = _visible_note_text(note)
     if len(gender) > 30:
         raise GymError("Giới tính quá dài")
     validate_birth_date(payload.get("birth_date"))
@@ -4352,7 +4628,9 @@ def create_member(conn: sqlite3.Connection, payload: dict, created_by: int | Non
             row for row in conn.execute("SELECT * FROM members")
             if not _soft_deleted(row["deleted_at"])
             and normalize_phone(row["phone"]) == phone
-            and _member_kind(dict(row).get("member_kind")) == "lead"), None)
+            and _is_lead_values(
+                dict(row).get("member_kind"),
+                dict(row).get("converted_at"))), None)
         if lead is not None:
             raise GymError(
                 "Số điện thoại đã có hồ sơ khách vé ngày, hãy mở trang "
@@ -4557,22 +4835,33 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict, user_
     # Chỉ kiểm tra chặt trường gửi tường minh: trường cũ đời trước dạng
     # rác (email/ngày sinh/ghi chú) không được khóa chết việc sửa SĐT
     # qua API. Form giao diện gửi đủ trường nên vẫn kiểm tra đủ.
-    email = unicodedata.normalize("NFKC", field("email", "Email"))
+    email = _clean_email_value(field("email", "Email"))
     address = field("address", "Địa chỉ")
     note = field("note", "Ghi chú")
     gender = field("gender", "Giới tính")
-    if "phone" in sent or "email" in sent:
+    # Form sửa gửi lại nguyên văn SĐT/email đời cũ không hợp lệ thì
+    # giữ nguyên như ngày sinh/vượt trần đã làm: kiểm tra chặt cả hai
+    # thì không sửa được tên/địa chỉ. Chỉ trường thật sự đổi mới xét.
+    phone_changed = "phone" in sent and (
+        phone != normalize_phone(str(current["phone"] or ""))
+        or bool(re.search(r"[A-Za-z]", raw_phone))
+        or (raw_phone.strip() != str(current["phone"] or "").strip()
+            and not (9 <= len(phone) <= 11)))
+    email_changed = (
+        "email" in sent
+        and email != _clean_email_value(current["email"]))
+    if phone_changed or email_changed:
         validate_member_contact(
-            raw_phone if "phone" in sent else "0900000000",
-            email if "email" in sent else "")
+            raw_phone if phone_changed else "0900000000",
+            email if email_changed else "")
     # Giá trị đời cũ đã vượt trần (ligature nở qua NFKC) mà form gửi
     # lại nguyên văn thì giữ được như sản phẩm vòng 129; đặt giá trị
     # mới vượt trần vẫn chặn ở validate_member_text.
     normalized = {
-        "full_name": _clean_visible_text(full_name),
-        "email": email.strip(),
+        "full_name": _clean_member_label(full_name),
+        "email": email,
         "address": _clean_member_label(address),
-        "note": unicodedata.normalize("NFKC", note).strip(),
+        "note": _visible_note_text(note),
         "gender": _clean_member_label(gender),
     }
     caps = {"full_name": 100, "email": 100, "address": 200,
@@ -4588,7 +4877,7 @@ def update_member(conn: sqlite3.Connection, member_id: int, payload: dict, user_
 
     validate_member_text(
         validation_value("full_name", full_name),
-        validation_value("email", email),
+        validation_value("email", email) if not email_changed else email,
         validation_value("address", address),
         validation_value("note", note),
         validation_value("gender", gender),
@@ -4945,10 +5234,19 @@ def delete_member(conn: sqlite3.Connection, member_id: int, user_id: int | None 
         raise GymError("Hội viên còn gói đang hoạt động, hủy gói trước khi xóa")
     if int(member.get("debt_vnd") or 0) > 0:
         raise GymError("Hội viên còn công nợ, thu đủ hoặc hủy hóa đơn trước khi xóa")
-    # Vé ngày hôm nay còn hiệu lực / vé chưa trả tiền: xóa hồ sơ là
-    # khách mất vé đã mua và khoản chờ thu biến mất khỏi quầy vé.
-    if _day_ticket_today_any(conn, member_id) is not None:
-        raise GymError("Khách còn vé ngày hôm nay, hết ngày mới xóa hồ sơ được")
+    # Vé ngày hôm nay/tương lai còn hiệu lực hoặc vé chưa trả tiền
+    # bất kể ngày: xóa hồ sơ là khách mất vé đã mua và khoản chờ thu
+    # biến mất khỏi quầy vé/chuông nợ (vé ngày không vào công nợ gói).
+    for ticket in _day_tickets_for_member(conn, member_id):
+        if ticket["status"] != "valid":
+            continue
+        if int(ticket.get("debt_vnd") or 0) > 0:
+            raise GymError(
+                "Khách còn vé ngày chưa thanh toán, thu đủ hoặc hủy vé"
+                " trước khi xóa hồ sơ")
+        if ticket["valid_date"] >= today().isoformat():
+            raise GymError(
+                "Khách còn vé ngày hôm nay, hết ngày mới xóa hồ sơ được")
     cutoff = _stored_moment(_future_checkin_cutoff_utc())
     if any(
             (moment := _stored_moment(item.get("checkin_at"))) is not None
@@ -5096,17 +5394,39 @@ def _validate_plan_values(name: str, price: int, months: int, sessions: int | No
 
 @_serialized
 def create_plan(conn: sqlite3.Connection, payload: dict, user_id: int | None = None) -> dict:
+    # Khóa tiếng Việt/đồng nghĩa (ten_goi/gia/so_thang/so_buoi/
+    # mo_ta/dang_ban, plan_name/price/months/sessions/desc/active)
+    # là cùng trường chuẩn: bỏ qua lặng lẽ thì tạo gói báo thiếu
+    # giá/thời hạn dù đã gửi đủ (vòng 231).
     payload = _canonical_payload(payload, (
         "name", "price_vnd", "duration_months", "session_limit",
-        "description", "is_active"))
+        "description", "is_active"), aliases={
+            "ten_goi": "name", "ten": "name", "plan_name": "name",
+            "gia": "price_vnd", "gia_goi": "price_vnd",
+            "gia_tien": "price_vnd", "price": "price_vnd",
+            "so_thang": "duration_months",
+            "thoi_han": "duration_months",
+            "thoi_han_thang": "duration_months",
+            "months": "duration_months",
+            "duration": "duration_months",
+            "so_buoi": "session_limit", "buoi": "session_limit",
+            "sessions": "session_limit", "session": "session_limit",
+            "mo_ta": "description", "desc": "description",
+            "dang_ban": "is_active", "active": "is_active"})
     raw_name = _text_value(payload.get("name", ""), "Tên gói tập")
     if raw_name:
         _validate_visible_label(raw_name, "Tên gói tập")
+    # Filler vô hình trong tên gói là khoảng trắng như đọc legacy:
+    # giữ nguyên thì nhật ký/snapshot dính chữ (vòng 231).
     name = " ".join(_strip_invisible_mn(
-        unicodedata.normalize("NFKC", raw_name)).split())
-    price = _parse_int(payload.get("price_vnd", 0), "Giá gói tập không hợp lệ")
-    months = _parse_int(payload.get("duration_months", 0), "Thời hạn gói tập không hợp lệ")
-    sessions = _optional_int(payload.get("session_limit"))
+        unicodedata.normalize("NFKC", "".join(
+            ch if ch not in _FILLER_MARKS else " "
+            for ch in raw_name))).split())
+    price = _unit_int(payload.get("price_vnd", 0), _PRICE_UNITS,
+                      "Giá gói tập không hợp lệ")
+    months = _unit_int(payload.get("duration_months", 0), _MONTH_UNITS,
+                       "Thời hạn gói tập không hợp lệ")
+    sessions = _optional_sessions(payload.get("session_limit"))
     description = _strip_invisible_mn(unicodedata.normalize(
         "NFKC", _text_value(payload.get("description", ""), "Mô tả gói tập"))).strip()
     name = _validate_plan_values(name, price, months, sessions, description)
@@ -5141,7 +5461,23 @@ def get_plan(conn: sqlite3.Connection, plan_id: int) -> dict:
 def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict, user_id: int | None = None) -> dict:
     payload = _canonical_payload(payload, (
         "name", "price_vnd", "duration_months", "session_limit",
-        "description", "is_active", "expected_version"))
+        "description", "is_active", "expected_version"), aliases={
+            "ten_goi": "name", "ten": "name", "plan_name": "name",
+            "gia": "price_vnd", "gia_goi": "price_vnd",
+            "gia_tien": "price_vnd", "price": "price_vnd",
+            "so_thang": "duration_months",
+            "thoi_han": "duration_months",
+            "thoi_han_thang": "duration_months",
+            "months": "duration_months",
+            "duration": "duration_months",
+            "so_buoi": "session_limit", "buoi": "session_limit",
+            "sessions": "session_limit", "session": "session_limit",
+            "mo_ta": "description", "desc": "description",
+            "dang_ban": "is_active", "active": "is_active",
+            # phien_ban/version cũ phải chặn ghi đè như
+            # expected_version, không bỏ qua lặng lẽ (vòng 231).
+            "phien_ban": "expected_version",
+            "version": "expected_version"})
     current = get_plan(conn, plan_id)
     _check_version(current, payload, "Gói tập")
     raw_row = conn.execute(
@@ -5159,26 +5495,30 @@ def update_plan(conn: sqlite3.Connection, plan_id: int, payload: dict, user_id: 
         if raw_name:
             _validate_visible_label(raw_name, "Tên gói tập")
         name = " ".join(_strip_invisible_mn(
-            unicodedata.normalize("NFKC", raw_name)).split())
+            unicodedata.normalize("NFKC", "".join(
+                ch if ch not in _FILLER_MARKS else " "
+                for ch in raw_name))).split())
     elif _clean_member_label(raw_current["name"]) and len(
             current["name"]) <= 100:
         name = current["name"]
     else:
         name = raw_current["name"]
     if "price_vnd" in payload:
-        price = _parse_int(payload.get("price_vnd"), "Giá gói tập không hợp lệ")
+        price = _unit_int(payload.get("price_vnd"), _PRICE_UNITS,
+                          "Giá gói tập không hợp lệ")
     elif 0 < _legacy_stored_int(raw_current["price_vnd"]) <= 10**12:
         price = current["price_vnd"]
     else:
         price = raw_current["price_vnd"]
     if "duration_months" in payload:
-        months = _parse_int(payload.get("duration_months"), "Thời hạn gói tập không hợp lệ")
+        months = _unit_int(payload.get("duration_months"), _MONTH_UNITS,
+                           "Thời hạn gói tập không hợp lệ")
     elif 0 < _legacy_stored_int(raw_current["duration_months"]) <= 600:
         months = current["duration_months"]
     else:
         months = raw_current["duration_months"]
     if "session_limit" in payload:
-        sessions = _optional_int(payload.get("session_limit"))
+        sessions = _optional_sessions(payload.get("session_limit"))
     elif raw_current["session_limit"] in (None, ""):
         sessions = None
     elif 0 < _legacy_stored_int(raw_current["session_limit"]) <= 100000:
@@ -5311,6 +5651,15 @@ def _promotion_benefit_type(value: object) -> str:
         "tang_ngay_tap": "bonus_days",
         "tang_them_ngay_tap": "bonus_days",
         "cong_ngay": "bonus_days",
+        # Nhãn mới vòng 232: giảm giá phần trăm/giảm trực tiếp/
+        # cộng thêm ngày/thêm ngày tập.
+        "giam_gia_phan_tram": "discount_percent",
+        "phan_tram_giam": "discount_percent",
+        "giam_truc_tiep": "discount_fixed",
+        "giam_tien_truc_tiep": "discount_fixed",
+        "so_tien_giam": "discount_fixed",
+        "cong_them_ngay": "bonus_days",
+        "them_ngay_tap": "bonus_days",
     }.get(benefit, benefit)
     return benefit if benefit in {
         "discount_percent", "discount_fixed", "bonus_days"
@@ -5333,6 +5682,16 @@ def _promotion_applies_to(value: object) -> str:
         "thanh_vien_gia_han": "renewal",
         "chi_thanh_vien_gia_han": "renewal",
         "hoi_vien_gia_han": "renewal", "dang_ky_gia_han": "renewal",
+        # Nhãn mới vòng 232: khách hàng mới/hội viên cũ/gia hạn
+        # gói/mọi người.
+        "khach_hang_moi": "new_member",
+        "chi_khach_moi": "new_member",
+        "khach_dang_ky_moi": "new_member",
+        "hoi_vien_cu": "renewal", "thanh_vien_cu": "renewal",
+        "khach_cu": "renewal", "gia_han_goi": "renewal",
+        "chi_gia_han_goi": "renewal",
+        "moi_nguoi": "all", "tat_ca_khach_hang": "all",
+        "tat_ca_khach": "all",
     }.get(applies, applies)
     return applies if applies in {
         "all", "new_member", "renewal"} else _variant_text(value)
@@ -5382,6 +5741,33 @@ def _stored_int_or_none(value: object) -> int | None:
     return number if abs(number) <= 10**15 else None
 
 
+_PERCENT_UNITS = {"%": 1, "phan tram": 1, "percent": 1}
+_USAGE_UNITS = {"suat": 1, "luot": 1}
+_UNLIMITED_TEXT = {"khong gioi han", "khong han che", "vo han",
+                   "unlimited", "∞"}
+
+
+def _promotion_number(value: object, units: dict[str, int]) -> int | None:
+    """Số khuyến mại kèm đơn vị đúng trường (giảm 100k/10%/10 phần
+    trăm, tặng 7 ngày/1 tuần, 50 suất) là cùng số với dạng trần như
+    giá/thời hạn gói vòng 231: từ chối thì chương trình nhập tay/
+    dán bảng tính báo lỗi oan, số đời cũ lưu kèm đơn vị thành
+    inactive. Đơn vị sai trường (giảm cố định 7 ngày, giảm % 10k)
+    vẫn trả None để báo lỗi."""
+    stored = _stored_int_or_none(value)
+    if stored is not None:
+        return stored
+    try:
+        return _unit_int(value, units, "Số nhập không hợp lệ")
+    except GymError:
+        return None
+
+
+def _usage_unlimited(value: object) -> bool:
+    return isinstance(value, (str, bytes, bytearray)) and \
+        _fold_unit_text(value) in _UNLIMITED_TEXT
+
+
 def _promotion_values_valid(promotion: dict) -> bool:
     """Số liệu khuyến mại đời cũ còn dùng được không: usage_limit/
     discount_value/bonus_days/plan_id dạng chữ, âm hoặc vượt trần từng
@@ -5409,19 +5795,21 @@ def _promotion_values_valid(promotion: dict) -> bool:
         if parsed_plan is None or parsed_plan < 0:
             return False
     usage = promotion.get("usage_limit")
-    if usage not in (None, ""):
-        parsed_usage = _stored_int_or_none(usage)
+    if usage not in (None, "") and not _usage_unlimited(usage):
+        parsed_usage = _promotion_number(usage, _USAGE_UNITS)
         # 0 đời cũ nghĩa không giới hạn như best/list vẫn hiểu.
         if parsed_usage is None or not (0 <= parsed_usage <= 1000000):
             return False
     if benefit == "discount_percent" and "discount_value" in promotion:
-        value = _stored_int_or_none(promotion.get("discount_value"))
+        value = _promotion_number(
+            promotion.get("discount_value"), _PERCENT_UNITS)
         return value is not None and 1 <= value <= 100
     if benefit == "discount_fixed" and "discount_value" in promotion:
-        value = _stored_int_or_none(promotion.get("discount_value"))
+        value = _promotion_number(
+            promotion.get("discount_value"), _PRICE_UNITS)
         return value is not None and 1 <= value <= 10**12
     if benefit == "bonus_days" and "bonus_days" in promotion:
-        value = _stored_int_or_none(promotion.get("bonus_days"))
+        value = _promotion_number(promotion.get("bonus_days"), _DAY_UNITS)
         return value is not None and 1 <= value <= 3650
     return True
 
@@ -5514,7 +5902,11 @@ def enrich_promotion(
         promotion["discount_value"] = min(promotion["discount_value"], 100)
     promotion["bonus_days"] = min(
         _legacy_stored_int(promotion.get("bonus_days")), 3650)
-    limit = _stored_int_or_none(promotion.get("usage_limit"))
+    # Suất đời cũ lưu kèm đơn vị (50suat) hiện đúng số như
+    # values_valid, không thành không giới hạn (vòng 232).
+    limit = (None if _usage_unlimited(promotion.get("usage_limit"))
+             else _promotion_number(
+                 promotion.get("usage_limit"), _USAGE_UNITS))
     promotion["usage_limit"] = limit if limit and limit > 0 else None
     promotion["deleted_at"] = (
         _canonical_utc_text(promotion.get("deleted_at"))
@@ -5678,11 +6070,36 @@ def get_promotion(conn: sqlite3.Connection, promotion_id: int) -> dict:
     return enrich_promotion(raw, conn)
 
 
+_PROMOTION_ALIASES = {
+    "ten_khuyen_mai": "name", "ten_chuong_trinh": "name",
+    "ten": "name", "promotion_name": "name",
+    "ngay_bat_dau": "start_date", "tu_ngay": "start_date",
+    "start": "start_date", "ngay_ket_thuc": "end_date",
+    "den_ngay": "end_date", "end": "end_date",
+    "ma_goi": "plan_id", "goi_id": "plan_id", "plan": "plan_id",
+    "loai_uu_dai": "benefit_type", "loai_khuyen_mai": "benefit_type",
+    "loai": "benefit_type", "benefit": "benefit_type",
+    "gia_tri_giam": "discount_value",
+    "so_tien_giam": "discount_value",
+    "phan_tram_giam": "discount_value", "muc_giam": "discount_value",
+    "discount": "discount_value",
+    "so_ngay_tang": "bonus_days", "ngay_tang": "bonus_days",
+    "doi_tuong": "applies_to", "ap_dung_cho": "applies_to",
+    "doi_tuong_ap_dung": "applies_to",
+    "gioi_han_suat": "usage_limit", "so_suat": "usage_limit",
+    "gioi_han_so_luong": "usage_limit",
+    "dang_chay": "is_active", "dang_ban": "is_active",
+    "active": "is_active"}
+
+
 def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current: dict | None = None) -> dict:
+    # Khóa tiếng Việt/đồng nghĩa (ten_khuyen_mai/ngay_bat_dau/
+    # loai_uu_dai/so_ngay_tang/doi_tuong/gioi_han_suat/dang_chay)
+    # là cùng trường chuẩn như gói vòng 231 (vòng 232).
     payload = _canonical_payload(payload, (
         "name", "start_date", "end_date", "plan_id", "benefit_type",
         "discount_value", "bonus_days", "applies_to", "is_active",
-        "usage_limit"))
+        "usage_limit"), aliases=_PROMOTION_ALIASES)
     current = current or {}
     creating = not current
     # Sửa từng phần: trường cũ rác đời trước không được chặn sửa trường
@@ -5793,14 +6210,16 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
     benefit_sent = creating or "benefit_type" in payload
     if benefit_type == "bonus_days":
         if "bonus_days" in payload or benefit_sent:
-            bonus_days = _stored_int_or_none(
-                payload.get("bonus_days", current.get("bonus_days", 0)) or 0)
+            bonus_days = _promotion_number(
+                payload.get("bonus_days", current.get("bonus_days", 0)) or 0,
+                _DAY_UNITS)
             if bonus_days is None:
                 raise GymError("Số ngày tặng thêm không hợp lệ")
             if bonus_days <= 0 or bonus_days > 3650:
                 raise GymError("Số ngày tặng thêm phải từ 1 đến 3650")
         else:
-            bonus_days = _stored_int_or_none(current.get("bonus_days"))
+            bonus_days = _promotion_number(
+                current.get("bonus_days"), _DAY_UNITS)
             if bonus_days is None:
                 bonus_days = current.get("bonus_days", 0)
         discount_value = (
@@ -5808,9 +6227,11 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
             else current.get("discount_value", 0))
     elif benefit_type in {"discount_percent", "discount_fixed"}:
         if "discount_value" in payload or benefit_sent:
-            discount_value = _stored_int_or_none(
+            discount_value = _promotion_number(
                 payload.get("discount_value",
-                            current.get("discount_value", 0)) or 0)
+                            current.get("discount_value", 0)) or 0,
+                _PERCENT_UNITS if benefit_type == "discount_percent"
+                else _PRICE_UNITS)
             if discount_value is None:
                 raise GymError("Giá trị giảm không hợp lệ")
             if benefit_type == "discount_percent":
@@ -5819,7 +6240,10 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
             elif discount_value <= 0 or discount_value > 10**12:
                 raise GymError("Số tiền giảm phải lớn hơn 0")
         else:
-            discount_value = _stored_int_or_none(current.get("discount_value"))
+            discount_value = _promotion_number(
+                current.get("discount_value"),
+                _PERCENT_UNITS if benefit_type == "discount_percent"
+                else _PRICE_UNITS)
             if discount_value is None:
                 discount_value = current.get("discount_value", 0)
         bonus_days = (
@@ -5830,28 +6254,35 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
         # inactive; số gửi tường minh để sửa dần phải được lưu, không
         # lặng lẽ bỏ qua rồi báo thành công.
         if "discount_value" in payload:
-            discount_value = _stored_int_or_none(
-                payload.get("discount_value") or 0)
+            discount_value = _promotion_number(
+                payload.get("discount_value") or 0,
+                {**_PRICE_UNITS, **_PERCENT_UNITS})
             if discount_value is None:
                 raise GymError("Giá trị giảm không hợp lệ")
         else:
-            discount_value = _stored_int_or_none(current.get("discount_value"))
+            discount_value = _promotion_number(
+                current.get("discount_value"),
+                {**_PRICE_UNITS, **_PERCENT_UNITS})
             if discount_value is None:
                 discount_value = current.get("discount_value", 0)
         if "bonus_days" in payload:
-            bonus_days = _stored_int_or_none(payload.get("bonus_days") or 0)
+            bonus_days = _promotion_number(
+                payload.get("bonus_days") or 0, _DAY_UNITS)
             if bonus_days is None:
                 raise GymError("Số ngày tặng thêm không hợp lệ")
         else:
-            bonus_days = _stored_int_or_none(current.get("bonus_days"))
+            bonus_days = _promotion_number(
+                current.get("bonus_days"), _DAY_UNITS)
             if bonus_days is None:
                 bonus_days = current.get("bonus_days", 0)
     if "usage_limit" in payload or creating:
         raw_usage = payload.get("usage_limit")
-        if raw_usage in (None, "") or not _variant_text(raw_usage):
+        if raw_usage in (None, "") or not _variant_text(raw_usage) \
+                or _usage_unlimited(raw_usage):
+            # 'không giới hạn' suất là để trống như số buổi gói.
             usage_limit = None
         else:
-            usage_limit = _stored_int_or_none(raw_usage)
+            usage_limit = _promotion_number(raw_usage, _USAGE_UNITS)
             if usage_limit is None:
                 raise GymError("Số nhập không hợp lệ")
             if usage_limit == 0:
@@ -5864,8 +6295,12 @@ def validate_promotion_payload(conn: sqlite3.Connection, payload: dict, current:
                 usage_limit <= 0 or usage_limit > 1000000):
             raise GymError("Giới hạn sử dụng khuyến mại phải lớn hơn 0")
     else:
-        usage_limit = _stored_int_or_none(current.get("usage_limit"))
-        if usage_limit is None:
+        usage_limit = (
+            None if _usage_unlimited(current.get("usage_limit"))
+            else _promotion_number(
+                current.get("usage_limit"), _USAGE_UNITS))
+        if usage_limit is None and not _usage_unlimited(
+                current.get("usage_limit")):
             usage_limit = current.get("usage_limit")
     return {
         "usage_limit": usage_limit,
@@ -5936,7 +6371,12 @@ def update_promotion(conn: sqlite3.Connection, promotion_id: int, payload: dict,
     payload = _canonical_payload(payload, (
         "name", "start_date", "end_date", "plan_id", "benefit_type",
         "discount_value", "bonus_days", "applies_to", "is_active",
-        "usage_limit", "expected_version"))
+        "usage_limit", "expected_version"),
+        aliases={**_PROMOTION_ALIASES,
+                 # phien_ban/version cũ phải chặn ghi đè như
+                 # expected_version (vòng 232, như gói vòng 231).
+                 "phien_ban": "expected_version",
+                 "version": "expected_version"})
     current = get_promotion(conn, promotion_id)
     _check_version(current, payload, "Khuyến mại")
     # Dòng gốc chưa chuẩn hóa hiển thị: sửa từng phần giữ nguyên trường
@@ -6430,9 +6870,24 @@ def list_subscriptions(conn: sqlite3.Connection, member_id: int | None = None) -
 
 @_serialized
 def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id: int | None = None, created_by: int | None = None, queue_after_existing: bool = True, exclude_promotion_subscription_id: int | None = None, commit: bool = True) -> dict:
+    # Khóa tiếng Việt/đồng nghĩa (ma_hoi_vien/ma_goi/
+    # ma_khuyen_mai/ngay_bat_dau/ma_mat, plan/promotion/start) là
+    # cùng trường chuẩn (vòng 231).
     payload = _canonical_payload(payload, (
         "member_id", "plan_id", "promotion_id", "start_date",
-        "face_external_id", "manual_bonus_days"))
+        "face_external_id", "manual_bonus_days"), aliases={
+            "ma_hoi_vien": "member_id", "hoi_vien_id": "member_id",
+            "member": "member_id",
+            "ma_goi": "plan_id", "goi_id": "plan_id",
+            "plan": "plan_id",
+            "ma_khuyen_mai": "promotion_id",
+            "khuyen_mai_id": "promotion_id",
+            "promotion": "promotion_id",
+            "ngay_bat_dau": "start_date", "start": "start_date",
+            "ma_mat": "face_external_id",
+            "tang_them_ngay": "manual_bonus_days",
+            "so_ngay_tang": "manual_bonus_days",
+            "bonus_days_manual": "manual_bonus_days"})
     member_id = _parse_int(payload.get("member_id", 0), "Hội viên không hợp lệ")
     plan_id = _parse_int(payload.get("plan_id", 0), "Gói tập không hợp lệ")
     member = get_member(conn, member_id)
@@ -6504,8 +6959,10 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
                   if promotion and promotion["benefit_type"] == "bonus_days" else 0)
     # Lễ tân tặng thêm ngày tùy ý: cộng dồn với ngày tặng khuyến
     # mại, lưu riêng manual_bonus_days. Trần 365 ngày chống gõ nhầm.
-    manual_bonus_days = _parse_int(
-        payload.get("manual_bonus_days", 0) or 0,
+    # Tặng tay kèm đơn vị ngày/tuần (7 ngày/1 tuần) là cùng số
+    # như ngày tặng khuyến mại (vòng 232); đơn vị tiền vẫn chặn.
+    manual_bonus_days = _unit_int(
+        payload.get("manual_bonus_days", 0) or 0, _DAY_UNITS,
         "Số ngày tặng thêm không hợp lệ")
     if manual_bonus_days < 0:
         raise GymError("Số ngày tặng thêm không được âm")
@@ -6576,6 +7033,17 @@ def create_subscription(conn: sqlite3.Connection, payload: dict, renewed_from_id
             _convert_lead_to_member(
                 conn, member_id,
                 _text_value(payload.get("face_external_id", ""), "Mã mặt"))
+        elif _text_value(payload.get("face_external_id", ""), "Mã mặt"):
+            # Mã mặt gửi tường minh khi đăng ký (hồ sơ đã chuyển đổi
+            # đời cũ member_kind còn lead) không được bỏ qua lặng lẽ.
+            face_external = _text_value(
+                payload.get("face_external_id", ""), "Mã mặt")
+            _validate_face_code(face_external)
+            if len(face_external) > 128:
+                raise GymError("Mã mặt quá dài (tối đa 128 ký tự)")
+            upsert_face_enrollment(
+                conn, member_id, face_external, commit=False)
+            _attach_unknown_face_events(conn, member_id, face_external)
         if created_by is not None or manual_bonus_days:
             audit(conn, created_by, "create_subscription",
                   f"Đăng ký gói {plan['name']} cho hội viên #{member_id}"
@@ -6655,8 +7123,20 @@ def _has_active_renewal(
 
 @_serialized
 def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
+    # ma_goi_moi/new_plan_id bị bỏ qua là gia hạn lặng lẽ dùng gói
+    # cũ, hóa đơn sai gói (vòng 231).
     payload = _canonical_payload(
-        payload, ("plan_id", "promotion_id", "manual_bonus_days"))
+        payload, ("plan_id", "promotion_id", "manual_bonus_days"),
+        aliases={"ma_goi_moi": "plan_id", "goi_moi_id": "plan_id",
+                 "new_plan_id": "plan_id", "new_plan": "plan_id",
+                 "ma_goi": "plan_id", "plan": "plan_id",
+                 "ma_khuyen_mai": "promotion_id",
+                 "khuyen_mai_id": "promotion_id",
+                 "promotion": "promotion_id",
+                 "tang_them_ngay": "manual_bonus_days",
+                 "so_ngay_tang": "manual_bonus_days",
+                 "bonus_days_manual": "manual_bonus_days",
+                 "ngay_tang_them": "manual_bonus_days"})
     subscription_id = _parse_int(subscription_id, "Không tìm thấy đăng ký gói")
     old = get_subscription(conn, subscription_id)
     if old["status"] in {"cancelled", "changed"}:
@@ -6696,7 +7176,17 @@ def renew_subscription(conn: sqlite3.Connection, subscription_id: int, payload: 
 @_serialized
 def change_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     payload = _canonical_payload(
-        payload, ("plan_id", "promotion_id", "manual_bonus_days"))
+        payload, ("plan_id", "promotion_id", "manual_bonus_days"),
+        aliases={"ma_goi_moi": "plan_id", "goi_moi_id": "plan_id",
+                 "new_plan_id": "plan_id", "new_plan": "plan_id",
+                 "ma_goi": "plan_id", "plan": "plan_id",
+                 "ma_khuyen_mai": "promotion_id",
+                 "khuyen_mai_id": "promotion_id",
+                 "promotion": "promotion_id",
+                 "tang_them_ngay": "manual_bonus_days",
+                 "so_ngay_tang": "manual_bonus_days",
+                 "bonus_days_manual": "manual_bonus_days",
+                 "ngay_tang_them": "manual_bonus_days"})
     subscription_id = _parse_int(subscription_id, "Không tìm thấy đăng ký gói")
     old = get_subscription(conn, subscription_id)
     if old["status"] in {"cancelled", "changed"}:
@@ -6922,11 +7412,24 @@ def record_payment(conn: sqlite3.Connection, payload: dict, received_by: int | N
     # Khóa biến thể invoiceId/amountVnd/paymentMethod bị bỏ qua lặng
     # lẽ thì thu tiền báo lỗi oan hoặc ghi tiền mặt thay chuyển
     # khoản như sửa gói/gia hạn vòng 141.
+    # Khóa tiếng Việt/đồng nghĩa (ma_hoa_don/so_tien/phuong_thuc/
+    # ghi_chu, amount/paid_amount) là cùng trường chuẩn; số tiền
+    # kèm đơn vị đúng trường (100k/100.000đ/0,1tr) như giá gói
+    # vòng 231, đơn vị sai trường (7 ngày/10%) vẫn chặn (233).
     payload = _canonical_payload(
         payload, ("invoice_id", "amount_vnd", "method", "note"),
-        {"payment_method": "method"})
+        {"payment_method": "method",
+         "ma_hoa_don": "invoice_id", "hoa_don_id": "invoice_id",
+         "invoice": "invoice_id",
+         "so_tien": "amount_vnd", "so_tien_thanh_toan": "amount_vnd",
+         "amount": "amount_vnd", "paid_amount": "amount_vnd",
+         "payment_amount": "amount_vnd",
+         "phuong_thuc": "method",
+         "phuong_thuc_thanh_toan": "method",
+         "ghi_chu": "note"})
     invoice_id = _parse_int(payload.get("invoice_id", 0), "Hóa đơn không hợp lệ")
-    amount = _parse_int(payload.get("amount_vnd", 0), "Số tiền thanh toán không hợp lệ")
+    amount = _money_input_int(payload.get("amount_vnd", 0),
+                              "Số tiền thanh toán không hợp lệ")
     method = _canonical_method(_text_value(
         payload.get("method", "cash"), "Phương thức thanh toán"))
     if method not in {"cash", "transfer"}:
@@ -7103,15 +7606,18 @@ def _day_ticket_items(conn: sqlite3.Connection) -> list[dict]:
             "status": status,
             "deleted": deleted,
             "member_name": (
-                _clean_visible_text(raw.get("member_name_snapshot"))
-                or _clean_visible_text(member.get("full_name"))
+                _clean_member_label(raw.get("member_name_snapshot"))
+                or _clean_member_label(member.get("full_name"))
                 or "Khách vé ngày"),
             "member_phone": (
                 normalize_phone(raw.get("member_phone_snapshot") or "")
                 or normalize_phone(member.get("phone") or "")),
             "member_code": _member_display_code(
                 member_id, member.get("code")),
-            "member_kind": _member_kind(member.get("member_kind")),
+            "member_kind": (
+                "lead" if _is_lead_values(
+                    member.get("member_kind"),
+                    member.get("converted_at")) else "member"),
             "member_deleted": _soft_deleted(member.get("deleted_at")),
             "member_locked": _member_locked_value(member.get("is_locked")),
             "member_version": max(
@@ -7208,9 +7714,14 @@ def update_day_ticket_price(
         ("price_vnd", "expected_version"),
         aliases={"price": "price_vnd", "amount": "price_vnd",
                  "gia_ve": "price_vnd", "ticket_price": "price_vnd",
+                 # Gia/gia_ve_ngay/so_tien là cùng giá vé; giá kèm
+                 # đơn vị (50k/60.000đ) như giá gói (vòng 233).
+                 "gia": "price_vnd", "gia_ve_ngay": "price_vnd",
+                 "so_tien": "price_vnd", "gia_ban": "price_vnd",
                  "version": "expected_version",
                  "settings_version": "expected_version"})
-    price = _parse_int(payload.get("price_vnd", 0), "Giá vé ngày không hợp lệ")
+    price = _money_input_int(payload.get("price_vnd", 0),
+                             "Giá vé ngày không hợp lệ")
     if not 0 < price <= 10 ** 12:
         raise GymError("Giá vé ngày phải lớn hơn 0")
     # Khóa lạc quan như cài đặt VietQR/DAHAHI: hai quầy cùng sửa giá,
@@ -7334,7 +7845,16 @@ def sell_day_ticket(
         "full_name", "phone", "member_id", "method", "paid",
         "expected_price_vnd"),
         aliases={"phoneNumber": "phone", "payment_method": "method",
-                 "expected_price": "expected_price_vnd"})
+                 "expected_price": "expected_price_vnd",
+                 # Khóa tiếng Việt/đồng nghĩa bán vé (vòng 233).
+                 "ho_ten": "full_name", "ten_khach": "full_name",
+                 "so_dien_thoai": "phone", "sdt": "phone",
+                 "ma_hoi_vien": "member_id", "hoi_vien_id": "member_id",
+                 "phuong_thuc": "method",
+                 "da_thu": "paid", "da_thanh_toan": "paid",
+                 "trang_thai_thu": "paid",
+                 "gia_ky_vong": "expected_price_vnd",
+                 "gia_du_kien": "expected_price_vnd"})
     price = get_day_ticket_price(conn)
     if price <= 0:
         raise GymError(
@@ -7342,7 +7862,7 @@ def sell_day_ticket(
     # Form bán vé hiện giá lúc mở: quầy kia đổi giá trong lúc đó thì
     # không thu khách giá khác giá đã báo, chặn trước mọi ghi.
     if payload.get("expected_price_vnd") not in (None, ""):
-        expected_price = _parse_int(
+        expected_price = _money_input_int(
             payload.get("expected_price_vnd"), "Giá vé ngày không hợp lệ")
         if expected_price != price:
             raise GymError(
@@ -7353,7 +7873,18 @@ def sell_day_ticket(
     if method not in {"cash", "transfer"}:
         raise GymError("Phương thức thanh toán chỉ gồm tiền mặt hoặc chuyển khoản")
     if "paid" in payload and payload.get("paid") is not None:
-        paid = bool(_bool_value(payload.get("paid"), "Trạng thái thu tiền không hợp lệ"))
+        # Nhãn đã thu/chưa thu/ghi nợ là cùng trạng thái thu tiền
+        # như bool giao diện gửi (vòng 233).
+        paid_label = _enum_label_key(payload.get("paid"))
+        if paid_label in {"da thu", "da thanh toan", "thu roi",
+                          "paid", "thanh toan luon"}:
+            paid = True
+        elif paid_label in {"chua thu", "chua thanh toan", "ghi no",
+                            "debt", "unpaid"}:
+            paid = False
+        else:
+            paid = bool(_bool_value(
+                payload.get("paid"), "Trạng thái thu tiền không hợp lệ"))
     else:
         paid = method == "cash"
     raw_member_id = payload.get("member_id")
@@ -7377,7 +7908,7 @@ def sell_day_ticket(
             raise GymError("Bán vé ngày cần họ tên và số điện thoại")
         validate_member_contact(raw_phone, "")
         validate_member_text(full_name, "", "", "")
-        full_name = _clean_visible_text(full_name)
+        full_name = _clean_member_label(full_name)
         for row in conn.execute("SELECT * FROM members").fetchall():
             raw = dict(row)
             if _soft_deleted(raw.get("deleted_at")):
@@ -7501,8 +8032,8 @@ def update_lead_status(
                  "settings_version": "expected_version"})
     raw = payload.get("lead_status", payload.get("status", ""))
     text = _text_value(raw, "Trạng thái liên hệ")
-    status = _lead_status(text)
-    if text.strip() and not status:
+    status = _lead_status_value(text)
+    if status is None:
         raise GymError(
             "Trạng thái liên hệ chỉ gồm đã liên hệ hoặc không quan tâm")
     member = get_member(conn, _parse_int(member_id, "Không tìm thấy hồ sơ"))
@@ -9588,6 +10119,13 @@ def update_vietqr_settings(conn: sqlite3.Connection, payload: dict, user_id: int
          "owner_name": "account_name",
          "sepay_key": "sepay_token", "sepay_secret": "sepay_token",
          "api_key": "sepay_token",
+         # Alias tiếng Việt còn lại (vòng 233): ma_ngan_hang/so_tk/
+         # ten_chu_tai_khoan/ma_sepay từng bị bỏ qua lặng lẽ.
+         "ma_ngan_hang": "bank", "ngan_hang": "bank",
+         "so_tk": "account", "tai_khoan": "account",
+         "ten_chu_tai_khoan": "account_name",
+         "chu_tk": "account_name",
+         "ma_sepay": "sepay_token",
          "version": "expected_version"})
     current = get_vietqr_settings(conn)
     _check_version(current, payload, "Cài đặt VietQR")
@@ -9683,8 +10221,15 @@ def update_vietqr_settings(conn: sqlite3.Connection, payload: dict, user_id: int
     return result
 
 
-def vietqr_url(conn: sqlite3.Connection, invoice: dict, amount: int) -> str | None:
+def vietqr_url(conn: sqlite3.Connection, invoice: dict, amount: object) -> str | None:
     settings = get_vietqr_settings(conn)
+    # Số tiền QR kèm đơn vị đúng trường (100k) từ query/API là cùng
+    # số tiền như thu tiền vòng 233; đơn vị sai trường không sinh QR.
+    if isinstance(amount, (str, bytes, bytearray)):
+        try:
+            amount = _money_input_int(amount, "Số tiền không hợp lệ")
+        except GymError:
+            return None
     if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0 or amount > 10**12:
         return None
     # Cài đặt cũ trong DB có thể là rác từ trước khi có kiểm tra đầu vào:
@@ -15601,8 +16146,18 @@ def _reason_text(payload: dict) -> str:
     # vòng 204; lý do chỉ dấu tổ hợp là lý do trống giả, chặn như
     # ghi chú hội viên vòng 215 thay vì lưu dòng vô hình vào nhật
     # ký/hoàn tiền (vòng 216).
+    # Filler vô hình trong lý do là khoảng trắng, lý do chỉ filler
+    # là lý do trống: giữ nguyên thì nhật ký/hoàn tiền hiện dòng
+    # trống giả (vòng 231).
     reason = _strip_invisible_mn(unicodedata.normalize(
-        "NFKC", _text_value(payload.get("reason", ""), "Lý do"))).strip()
+        "NFKC", "".join(
+            ch if ch not in _FILLER_MARKS else " "
+            for ch in _text_value(
+                payload.get("reason", ""), "Lý do")))).strip()
+    # Kiểm ký tự điều khiển trước khi gộp khoảng trắng: xuống dòng
+    # trong lý do vẫn chặn như vòng 68, không lặng lẽ thành dấu cách.
+    _validate_money_text(reason, "Lý do")
+    reason = re.sub(r" +", " ", reason)
     if len(reason) > 1000:
         raise GymError("Lý do không hợp lệ")
     _validate_money_text(reason, "Lý do")
@@ -15616,7 +16171,11 @@ def _reason_text(payload: dict) -> str:
 @_serialized
 def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
     payload = _canonical_payload(
-        payload, ("days", "reason"), {"freeze_days": "days"})
+        payload, ("days", "reason"), {
+            "freeze_days": "days", "so_ngay_bao_luu": "days",
+            "so_ngay": "days", "ngay_bao_luu": "days",
+            "duration_days": "days",
+            "ly_do": "reason", "ly_do_bao_luu": "reason"})
     reason = _reason_text(payload)
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] != "active":
@@ -15635,7 +16194,8 @@ def freeze_subscription(conn: sqlite3.Connection, subscription_id: int, payload:
     close_stale_open_checkin(conn, int(subscription["member_id"]))
     if _due_open_checkins(conn, int(subscription["member_id"])):
         raise GymError("Hội viên đang trong phòng tập, check-out trước khi bảo lưu")
-    days = _parse_int(payload.get("days", 0) or 0, "Số ngày bảo lưu không hợp lệ")
+    days = _unit_int(payload.get("days", 0) or 0, _DAY_UNITS,
+                     "Số ngày bảo lưu không hợp lệ")
     if days <= 0:
         raise GymError("Số ngày bảo lưu phải lớn hơn 0")
     try:
@@ -15709,7 +16269,8 @@ def resume_subscription(conn: sqlite3.Connection, subscription_id: int, user_id:
 
 @_serialized
 def cancel_subscription(conn: sqlite3.Connection, subscription_id: int, payload: dict, user_id: int | None = None) -> dict:
-    payload = _canonical_payload(payload, ("reason",))
+    payload = _canonical_payload(payload, ("reason",), aliases={
+        "ly_do": "reason", "ly_do_huy": "reason"})
     reason = _reason_text(payload)
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] in {"cancelled", "changed"}:
@@ -15864,7 +16425,11 @@ def transfer_subscription(conn: sqlite3.Connection, subscription_id: int, payloa
     payload = _canonical_payload(
         payload, ("to_member_id",),
         {"target_member_id": "to_member_id",
-         "receiver_member_id": "to_member_id"})
+         "receiver_member_id": "to_member_id",
+         "hoi_vien_nhan_id": "to_member_id",
+         "ma_hoi_vien_nhan": "to_member_id",
+         "nguoi_nhan_id": "to_member_id",
+         "to_member": "to_member_id"})
     subscription = get_subscription(conn, subscription_id)
     if subscription["status"] != "active":
         raise GymError("Chỉ chuyển nhượng được gói đang hoạt động")
@@ -16344,7 +16909,8 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
         members_by_id[member_id] = item
         # Khách vé ngày chưa đăng ký gói không là hội viên mới; chuyển
         # thành hội viên thì tính từ ngày chuyển đổi.
-        if _member_kind(item.get("member_kind")) == "lead":
+        if _is_lead_values(
+                item.get("member_kind"), item.get("converted_at")):
             continue
         created_moment = _stored_moment_or_date(
             item.get("converted_at") or item.get("created_at"))
@@ -16433,7 +16999,9 @@ def report_summary(conn: sqlite3.Connection, date_from: str = "", date_to: str =
     for member_id, member in members_by_id.items():
         if _soft_deleted(member.get("deleted_at")) \
                 or _member_locked_value(member.get("is_locked", 0)) \
-                or _member_kind(member.get("member_kind")) == "lead":
+                or _is_lead_values(
+                    member.get("member_kind"),
+                    member.get("converted_at")):
             # Khách vé ngày chưa đăng ký gói không là hội viên vắng
             # tập như danh sách/sắp hết hạn/chuông đã loại lead.
             continue
@@ -18458,6 +19026,57 @@ def _measurement_digit_text(value: object) -> str:
         for ch in text)
 
 
+def _measurement_number_value(key: str, value: object) -> float | None:
+    """Chỉ số kèm đơn vị đúng trường (70kg/70000g, 170cm/1.65m/1m70,
+    15%/15 phần trăm) là cùng số với dạng trần như nhãn giao diện:
+    từ chối/hiện trống thì chỉ số đời cũ mất trắng. Đơn vị sai trường
+    (cân 70cm) vẫn rác."""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, bytes, bytearray)):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", errors="ignore")
+    text = _measurement_digit_text(value)
+    text = unicodedata.normalize("NFD", text)
+    text = "".join(
+        ch for ch in text
+        if unicodedata.category(ch) not in {"Mn", "Me"})
+    text = text.replace("đ", "d").replace("Đ", "D").strip().lower()
+    text = re.sub(r"\s+", " ", text)
+    if key == "height_cm":
+        match = re.fullmatch(
+            r"([0-9]+)\s*m\s*([0-9]{1,2})\s*(?:cm)?", text)
+        if match:
+            whole, part = int(match.group(1)), match.group(2)
+            return whole * 100 + int(part) * (10 if len(part) == 1 else 1)
+    units = {
+        "weight_kg": (("kg", 1.0), ("kgs", 1.0), ("kilogram", 1.0),
+                      ("kilograms", 1.0), ("can", 1.0),
+                      ("g", 0.001), ("gram", 0.001), ("grams", 0.001)),
+        "height_cm": (("cm", 1.0), ("centimeter", 1.0),
+                      ("centimeters", 1.0), ("m", 100.0),
+                      ("met", 100.0), ("meter", 100.0),
+                      ("meters", 100.0)),
+        "body_fat_percent": (("%", 1.0), ("percent", 1.0),
+                             ("phan tram", 1.0), ("pct", 1.0)),
+    }.get(key, ())
+    factor = 1.0
+    for unit, unit_factor in sorted(
+            units, key=lambda item: -len(item[0])):
+        if text.endswith(unit):
+            factor = unit_factor
+            text = text[:-len(unit)].strip()
+            break
+    else:
+        if re.search(r"[a-z%]", text):
+            return None
+    if not re.fullmatch(r"([0-9]+([.,][0-9]*)?|[.,][0-9]+)", text):
+        return None
+    return float(text.replace(",", ".")) * factor
+
+
 @_serialized
 def add_measurement(conn: sqlite3.Connection, member_id: int, payload: dict, user_id: int | None = None) -> dict:
     # Khóa payload biến thể (weightKg/heightCm/measuredOn...) gửi thẳng
@@ -18489,25 +19108,21 @@ def add_measurement(conn: sqlite3.Connection, member_id: int, payload: dict, use
     if any((ord(ch) < 32 and ch not in "\n\t") or ord(ch) == 127
            or ch in _INVISIBLE_SCAN_CHARS for ch in note):
         raise GymError("Ghi chú không hợp lệ")
-    if note.strip() and not _visible_note_text(note):
+    if ("".join(ch for ch in note if ch not in _FILLER_MARKS).strip()
+            and not _visible_note_text(note)):
         raise GymError("Ghi chú không hợp lệ")
-    note = unicodedata.normalize("NFKC", note).strip()
+    note = _visible_note_text(note)
     if len(note) > 1000:
         raise GymError("Ghi chú quá dài (tối đa 1000 ký tự)")
     def _measurement_number(label: str, value: object) -> float:
-        # float() nhận cả "1_0" (=10), "1e2" (=100), "nan"/"inf": chỉ số
-        # gõ tay chỉ nhận thập phân thường, phẩy thập phân kiểu Việt
-        # ("70,5") đổi thành chấm. Chữ số Unicode khác (Ả Rập/
-        # Devanagari) là cùng số như SĐT/ngày hồ sơ đã đọc.
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        # float() nhận cả "1_0"/"1e2"/"nan": chỉ thập phân thường,
+        # phẩy Việt, chữ số Unicode và đơn vị đúng trường (vòng 230).
+        key = {"Cân nặng": "weight_kg", "Chiều cao": "height_cm",
+               "Mỡ cơ thể": "body_fat_percent"}[label]
+        num = _measurement_number_value(key, value)
+        if num is None:
             raise GymError(f"{label} không hợp lệ")
-        if isinstance(value, str):
-            text = _measurement_digit_text(value)
-            if not re.fullmatch(
-                    r"([0-9]+([.,][0-9]*)?|[.,][0-9]+)", text):
-                raise GymError(f"{label} không hợp lệ")
-            return float(text.replace(",", "."))
-        return float(value)
+        return num
 
     parsed: dict[str, float | None] = {}
     for key, label, value, floor, cap in (
@@ -18546,18 +19161,7 @@ def list_measurements(conn: sqlite3.Connection, member_id: int) -> list[dict]:
         # (inf/âm) làm sập hồ sơ. Số không hợp lệ hiện trống, BMI trống.
         for key, floor, cap in (("weight_kg", 1, 500), ("height_cm", 50, 300),
                                 ("body_fat_percent", 0, 100)):
-            raw = item.get(key)
-            if isinstance(raw, (bytes, bytearray)):
-                raw = bytes(raw).decode("utf-8", errors="ignore")
-            if isinstance(raw, str):
-                raw = _measurement_digit_text(raw).replace(",", ".")
-                if not re.fullmatch(
-                        r"([0-9]+(\.[0-9]*)?|\.[0-9]+)", raw):
-                    raw = None
-            try:
-                num = float(raw) if raw is not None else None
-            except (TypeError, ValueError):
-                num = None
+            num = _measurement_number_value(key, item.get(key))
             item[key] = num if num is not None and math.isfinite(num) \
                 and floor <= num <= cap and num > 0 else None
         if item.get("weight_kg") and item.get("height_cm"):
