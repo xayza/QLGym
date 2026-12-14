@@ -11,7 +11,7 @@ function check(name, got, want) {
     failed += 1;
   }
 }
-check('dayticket tel', src.includes('tel:') && src.includes('t.member_phone'), true);
+check('dayticket phone plain', !src.includes('href="tel:') && src.includes('t.member_phone'), true);
 check('lead tel', src.includes('lead.phone'), true);
 check('detail tel', src.includes('m.phone'), true);
 if (failed) { console.log(`${failed} FAIL`); process.exit(1); }

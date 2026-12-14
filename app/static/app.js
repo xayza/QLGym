@@ -1326,7 +1326,6 @@ async function renderDashboard() {
         ${memberCellButton(item.member_name, item.member_code, item.member_avatar, `${cleanLegacyText(item.plan_name) || 'Không rõ gói'} · ${cleanLegacyText(item.reminder_tier)}`, item.member_id)}
         <div class="actions">
           <span class="badge ${signedInt(item.days_remaining) <= 3 ? 'expired' : 'partial'}">Hết ${esc(legacyDateText(item.end_date))}${nonnegativeInt(item.bonus_days_applied) ? ` (+${nonnegativeInt(item.bonus_days_applied)}d KM)` : ''}</span>
-          ${(typeof phoneHref === 'function' ? phoneHref : () => '')(item.phone) ? `<a class="secondary small-btn" href="tel:${(typeof phoneHref === 'function' ? phoneHref : () => '')(item.phone)}">Gọi</a>` : ''}
           <button class="secondary small-btn" onclick="openMemberDetail(${legacyId(item.member_id)})">Hồ sơ</button>
           <button class="primary small-btn" onclick="renewSubscription(${legacyId(item.id)})">Gia hạn</button>
         </div>
@@ -1452,7 +1451,7 @@ function renderMembers() {
     return `
     <tr>
       <td>${memberCellButton(m.full_name, m.code, m.avatar_path, `Mặt: ${faceCode} · ${cleanLegacyText(m.face_status) || 'Chờ quét mặt'}`, m.id)}</td>
-      <td>${(typeof phoneHref === 'function' ? phoneHref : () => '')(m.phone) ? `<a href="tel:${(typeof phoneHref === 'function' ? phoneHref : () => '')(m.phone)}"><strong>${esc(cleanLegacyText(m.phone))}</strong></a>` : `<strong>${esc(cleanLegacyText(m.phone))}</strong>`}${cleanLegacyText(m.email) ? `<br><small class="text-muted">${esc(cleanLegacyText(m.email))}</small>` : ''}</td>
+      <td><strong>${esc(cleanLegacyText(m.phone))}</strong>${cleanLegacyText(m.email) ? `<br><small class="text-muted">${esc(cleanLegacyText(m.email))}</small>` : ''}</td>
       <td>${sub ? `<strong>${esc(cleanLegacyText(sub.plan_name) || 'Không rõ gói')}</strong>` : '<span class="text-muted">Chưa có gói</span>'}${cleanLegacyText(sub?.promotion_name) ? `<br><small class="text-muted">${ICONS.tag} ${esc(cleanLegacyText(sub.promotion_name))}${nonnegativeInt(sub.bonus_days_applied) ? ` (+${nonnegativeInt(sub.bonus_days_applied)} ngày)` : ''}</small>` : ''}</td>
       <td><strong>${esc(memberRemaining(m))}</strong>${sub ? `<br><small class="text-muted">${esc(legacyDateText(sub.start_date))} → ${esc(legacyDateText(sub.end_date))}</small>` : ''}</td>
       <td>${nonnegativeInt(m.workout_days_total)} ngày<br><small class="text-muted">${m.last_checkin_at ? `Cuối: ${esc(legacyDateTimeText(m.last_checkin_at).slice(0, 10))}` : 'Chưa đi tập'}</small></td>
@@ -2408,7 +2407,7 @@ function renderDayTickets() {
     return `
     <tr>
       <td>${memberCellButton(t.member_name, t.member_code, '', (typeof memberKindKey === 'function' ? memberKindKey(t.member_kind) : cleanLegacyKey(t.member_kind)) === 'lead' ? 'Khách vé ngày' : 'Hội viên', memberId)}</td>
-      <td>${(typeof phoneHref === 'function' ? phoneHref : () => '')(t.member_phone) ? `<a href="tel:${esc((typeof phoneHref === 'function' ? phoneHref : () => '')(t.member_phone))}">${esc(cleanLegacyText(t.member_phone))}</a>` : esc(cleanLegacyText(t.member_phone))}</td>
+      <td>${esc(cleanLegacyText(t.member_phone))}</td>
       <td><strong>${money(t.price_vnd)}</strong></td>
       <td>${paid ? '<span class="badge paid">Đã thanh toán</span>' : `<span class="badge unpaid">Chưa thanh toán</span>`}</td>
       <td>${open || legacyBool(t.inside) ? '<span class="badge active">Đang trong phòng</span>' : '<span class="badge partial">Chưa vào / đã ra</span>'}</td>
@@ -2423,7 +2422,7 @@ function renderDayTickets() {
     return `
     <tr>
       <td>${memberCellButton(lead.full_name, lead.code, '', (typeof memberKindKey === 'function' ? memberKindKey(lead.member_kind) : cleanLegacyKey(lead.member_kind)) === 'lead' ? 'Khách tiềm năng' : 'Hội viên cũ hết hạn', memberId)}</td>
-      <td>${(typeof phoneHref === 'function' ? phoneHref : () => '')(lead.phone) ? `<a href="tel:${esc((typeof phoneHref === 'function' ? phoneHref : () => '')(lead.phone))}">${esc(cleanLegacyText(lead.phone))}</a>` : esc(cleanLegacyText(lead.phone))}</td>
+      <td>${esc(cleanLegacyText(lead.phone))}</td>
       <td>${nonnegativeInt(lead.ticket_count)} vé</td>
       <td>${esc(legacyDateText(lead.last_ticket_date))}${legacyBool(lead.has_ticket_today) ? ' <span class="badge active">Hôm nay</span>' : ''}</td>
       <td><strong>${money(lead.total_spent_vnd)}</strong></td>
@@ -2636,7 +2635,7 @@ function renderReports() {
   $('#reportByPlan').innerHTML = byPlan.length ? byPlan.map((item) => { const planName = cleanLegacyText(item.plan_name) || 'Không rõ gói'; const share = byPlanTotal > 0 && signedInt(item.revenue_vnd) > 0 ? ` · ${Math.round(signedInt(item.revenue_vnd) / byPlanTotal * 100)}% doanh thu kỳ` : ''; return `<div class="list-item"><strong>${planName === 'Không rõ gói' || planName === 'Vé ngày' ? esc(planName) : `Gói ${esc(planName)}`}</strong><span>${nonnegativeInt(item.invoices)} hóa đơn · <strong>${money(item.revenue_vnd)}</strong>${share}</span></div>`; }).join('') : '<p class="empty-state">Chưa có doanh thu theo gói trong kỳ này.</p>';
   const maxHour = Math.max(...peakHours.map((item) => nonnegativeInt(item.total)), 1);
   $('#reportPeakHours').innerHTML = peakHours.length ? peakHours.map((item) => `<div class="peak-row"><strong>${String(nonnegativeInt(item.hour)).padStart(2, '0')}:00</strong><span class="peak-bar-track"><span class="peak-bar" style="width:${Math.max(Math.round(nonnegativeInt(item.total) / maxHour * 100), 8)}%"></span></span><strong>${nonnegativeInt(item.total)} lượt</strong></div>`).join('') : '<p class="empty-state">Chưa có dữ liệu giờ cao điểm.</p>';
-  $('#reportAtRisk').innerHTML = atRisk.length ? atRisk.map((item) => `<div class="list-item">${memberCell(item.full_name, item.code, item.avatar_path, `${item.last_checkin ? `Lần cuối ${legacyDateTimeText(item.last_checkin).slice(0, 10)}` : 'Chưa check-in'}${cleanLegacyText(item.phone) ? ` · ${cleanLegacyText(item.phone)}` : ''}`)}<div class="actions">${(typeof phoneHref === 'function' ? phoneHref : () => '')(item.phone) ? `<a class="secondary small-btn" href="tel:${(typeof phoneHref === 'function' ? phoneHref : () => '')(item.phone)}">Gọi</a>` : ''}<button class="secondary small-btn" onclick="openMemberDetail(${legacyId(item.id)})">Hồ sơ</button></div></div>`).join('') : '<p class="empty-state">Tuyệt vời — không có hội viên đang tập nào nghỉ quá 14 ngày.</p>';
+  $('#reportAtRisk').innerHTML = atRisk.length ? atRisk.map((item) => `<div class="list-item">${memberCell(item.full_name, item.code, item.avatar_path, `${item.last_checkin ? `Lần cuối ${legacyDateTimeText(item.last_checkin).slice(0, 10)}` : 'Chưa check-in'}${cleanLegacyText(item.phone) ? ` · ${cleanLegacyText(item.phone)}` : ''}`)}<div class="actions"><button class="secondary small-btn" onclick="openMemberDetail(${legacyId(item.id)})">Hồ sơ</button></div></div>`).join('') : '<p class="empty-state">Tuyệt vời — không có hội viên đang tập nào nghỉ quá 14 ngày.</p>';
   const isAdmin = canonicalRole(state.user?.role) === 'admin';
   table($('#expensesTable'), ['Ngày chi', 'Danh mục', 'Số tiền', 'Ghi chú', 'Thao tác'], asObjectList(report.expenses).map((e) => `
     <tr>
@@ -5283,7 +5282,7 @@ async function openMemberDetail(memberId) {
         ${avatarHtml(m.full_name, m.avatar_path, 'member-avatar large')}
         <div>
           <strong>${esc(m.full_name)}</strong> ${badge(m.status)}
-          <p>${esc(m.code)} · ${(typeof phoneHref === 'function' ? phoneHref : () => '')(m.phone) ? `<a href="tel:${esc((typeof phoneHref === 'function' ? phoneHref : () => '')(m.phone))}">${esc(m.phone)}</a>` : esc(m.phone)} · ${esc(m.face_status)}${m.email ? ` · ${esc(m.email)}` : ''}</p>
+          <p>${esc(m.code)} · ${esc(m.phone)} · ${esc(m.face_status)}${m.email ? ` · ${esc(m.email)}` : ''}</p>
         </div>
       </div>
       <div class="profile-stats">

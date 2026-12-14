@@ -13,7 +13,7 @@ function check(name, got, want) {
     failed += 1;
   }
 }
-check('call button', fn.includes('phoneHref') && fn.includes('item.phone'), true);
-check('tel link', fn.includes('tel:'), true);
+check('no call button', fn.includes('>Gọi</a>'), false);
+check('no tel link', fn.includes('tel:'), false);
 if (failed) { console.log(`${failed} FAIL`); process.exit(1); }
 console.log('OK audit283 expiring call');

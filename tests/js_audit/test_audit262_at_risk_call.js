@@ -13,7 +13,7 @@ function check(name, got, want) {
 }
 const fn = src.slice(src.indexOf("$('#reportAtRisk')"),
   src.indexOf('const isAdmin', src.indexOf("$('#reportAtRisk')")));
-check('at-risk call link', fn.includes('tel:') && fn.includes('phoneHref'), true);
+check('at-risk no call link', fn.includes('tel:'), false);
 check('at-risk phone shown', fn.includes('item.phone'), true);
 if (failed) { console.log(`${failed} FAIL`); process.exit(1); }
 console.log('OK audit262 at-risk call');

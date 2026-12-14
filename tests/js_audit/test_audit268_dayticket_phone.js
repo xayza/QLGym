@@ -13,7 +13,7 @@ function check(name, got, want) {
     failed += 1;
   }
 }
-check('today phone tel', fn.includes('phoneHref') && fn.includes('t.member_phone'), true);
+check('today phone plain', !fn.includes('href="tel:') && fn.includes('t.member_phone'), true);
 check('lead phone tel', fn.includes('lead.phone'), true);
 if (failed) { console.log(`${failed} FAIL`); process.exit(1); }
 console.log('OK audit268 dayticket phone');

@@ -14,6 +14,6 @@ function check(name, got, want) {
 check('phone href helper', src.includes('function phoneHref'), true);
 const fn = src.slice(src.indexOf('function renderMembers'),
   src.indexOf('function renderPlans'));
-check('member phone is tel link', fn.includes('href="tel:'), true);
+check('member phone plain text', fn.includes('href="tel:'), false);
 if (failed) { console.log(`${failed} FAIL`); process.exit(1); }
 console.log('OK audit256 member phone link');
