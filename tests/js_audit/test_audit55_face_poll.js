@@ -90,13 +90,9 @@ function grab(re) { const m = src.match(re); if (!m) throw new Error('không tì
 
   // Camera laptop: mã chụp phải khó trùng và khớp đúng lượt vừa chụp,
   // không vớ lượt lạ khác vừa quét ở máy DAHAHI trong 2 phút.
-  check('camera khớp đúng mã vừa chụp', () => {
-    const fn = grab(/async function showCameraEnroll\(\) \{[\s\S]*?\n\}/);
-    if (!fn.includes('external_member_id === code')) {
-      throw new Error('showCameraEnroll không khớp theo mã vừa chụp');
-    }
-    if (fn.includes('Math.random() * 9000)')) {
-      throw new Error('mã camera vẫn chỉ 9000 khả năng, dễ trùng mã mặt đã gắn');
+  check('không còn camera máy tính', () => {
+    if (src.includes('getUserMedia') || src.includes('showCameraEnroll')) {
+      throw new Error('bản khách còn luồng camera máy tính');
     }
   });
 

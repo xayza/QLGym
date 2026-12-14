@@ -57,9 +57,9 @@ check('backspace', del.value, '40.000');
 // Máy quét LAN: modal chờ quét, không getUserMedia trên đường này.
 check('lan enroll modal exists', src.includes('function showLanEnroll()'), true);
 check('lan enroll waits poll', src.includes('pendingNewMemberFaceSeq = state.modalSeq'), true);
-check('newMember lan branch', /function newMember\(\) \{[\s\S]*?lanScannerConnected\(\)\) \{ showLanEnroll\(\); return; \}/.test(src), true);
-check('camera guard lan', /async function showCameraEnroll\(\) \{\s*\n\s*if \(lanScannerConnected\(\)\) \{ showLanEnroll\(\); return; \}/.test(src), true);
-check('lan modal manual button', src.includes('onclick="skipCameraEnroll()">Nhập tay</button>'), true);
+check('newMember name phone first', src.includes('Tiếp tục quét mặt') && src.includes('/api/lan-device/enroll'), true);
+check('no pc camera in app', src.includes('getUserMedia') || src.includes('showCameraEnroll'), false);
+check('lan modal manual button', src.includes('onclick="manualMemberEntry()">Nhập tay không quét</button>'), true);
 const lanFn = src.match(/function showLanEnroll\(\) \{[\s\S]*?\n\}/)[0];
 check('lan modal no camera', lanFn.includes('getUserMedia'), false);
 

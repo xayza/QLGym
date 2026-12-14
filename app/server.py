@@ -415,6 +415,15 @@ def _origin_allowed(origin_header: str, host_header: str) -> bool:
     )
 
 
+def faces_dir() -> Path:
+    """Thư mục ảnh mặt cạnh DB thật (QLGYM_DB/QLGYM_DATA_DIR/%APPDATA%),
+    không phải data/ cạnh file cài: bản đóng gói lưu ảnh ở thư mục
+    dữ liệu người dùng, lấy sai thư mục là hồ sơ vỡ ảnh."""
+    db_path = Path(os.environ.get("QLGYM_DB", "").strip()
+                   or default_db_path())
+    return (db_path.resolve().parent / "faces").resolve()
+
+
 class QLGymHandler(BaseHTTPRequestHandler):
     server_version = "QLGym/0.1"
 
@@ -1605,6 +1614,28 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 lambda records: services.import_dahahi_records(
                     conn, records,
                     settings.get("device_code") or "lan-device"))
+        if path in ("/api/lan-device/enroll",
+                    "/api/lan-device/delete-user") and method == "POST":
+            if user.get("role") == "trainer":
+                _audit_access_denied(user, path, conn)
+                raise PermissionError("PT không có quyền điều khiển máy quét")
+            code = str(payload.get("code", "") or "").strip()[:64]
+            if not code:
+                raise services.GymError("Thiếu mã trên máy quét")
+            if path.endswith("/enroll"):
+                name = str(payload.get("name", "") or "").strip()[:80]
+                result = lan_device.enroll_profile(conn, code, name)
+                services.audit(
+                    conn, int(user["id"]), "face_enroll_request",
+                    f"Đăng ký mặt mã {code} ({name}): "
+                    f"{result['message']}")
+            else:
+                result = lan_device.delete_profile(conn, code)
+                services.audit(
+                    conn, int(user["id"]), "face_delete_request",
+                    f"Xóa mẫu mặt mã {code}: {result['message']}")
+            conn.commit()
+            return result
         if path == "/api/update/install" and method == "POST":
             if user.get("role") != "admin":
                 _audit_access_denied(user, path, conn)
@@ -1716,13 +1747,12 @@ class QLGymHandler(BaseHTTPRequestHandler):
                     get_token_user(t) is not None for t in cookie_tokens):
                 self.send_json({"error": "Chưa đăng nhập"}, 401)
                 return
-            db_root = Path(os.environ.get("QLGYM_DB", DEFAULT_DB_PATH)).resolve().parent
-            faces_dir = (db_root / "faces").resolve()
+            faces_root = faces_dir()
             # Tên file Unicode trình duyệt gửi %XX: không giải mã thì
             # ảnh mặt tên tiếng Việt 404 dù file còn đó.
-            file_path = (faces_dir / unquote(
+            file_path = (faces_root / unquote(
                 path.removeprefix("/faces/")).lstrip("/")).resolve()
-            if faces_dir not in file_path.parents or not file_path.is_file():
+            if faces_root not in file_path.parents or not file_path.is_file():
                 self.send_json({"error": "Không tìm thấy ảnh"}, 404)
                 return
             body = file_path.read_bytes()

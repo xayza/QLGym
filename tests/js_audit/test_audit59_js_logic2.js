@@ -25,7 +25,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   // --- Đăng xuất: xóa dữ liệu người cũ, dừng camera quầy, vô hiệu lượt tải ngầm ---
-  await check('đăng xuất xóa dữ liệu + dừng camera + hủy lượt tải ngầm', () => {
+  await check('đăng xuất xóa dữ liệu + hủy lượt tải ngầm', () => {
     const state = {
       token: 'tok', user: { username: 'admin' }, pendingFaceMemberId: 9,
       scanToastQueue: [{ id: 1 }], scanToastShowing: true, scanToastTimer: null,
@@ -42,9 +42,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let memberDetailSeq = 0; let globalSearchSeq = 0; let bellSeq = 0;
     let detailMember = { id: 1 };
     let globalSearchResults = [{ id: 1 }]; let globalSearchQuery = 'a'; let globalSearchResultsQuery = 'a';
-    let cameraStopped = 0;
-    let cameraStream = { getTracks: () => [{ stop: () => { cameraStopped++; } }] };
-    let cameraGen = 0;
     function closeModal() {}
     function removeStored() {}
     global.$ = () => ({ classList: { add() {}, remove() {} } });
@@ -59,7 +56,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     if (state.memberSearchResults || state.checkinSearchResults || state.lastFaceEventId !== null) {
       throw new Error('kết quả tìm kiếm/mốc quét mặt người cũ còn trong state');
     }
-    if (!cameraStopped || cameraStream !== null) throw new Error('camera quầy không tắt khi đăng xuất');
     if (!loadAllSeq || !dashboardSeq || !reportSeq || !memberDetailSeq || !globalSearchSeq || !bellSeq) {
       throw new Error('lượt tải ngầm của phiên cũ không bị vô hiệu');
     }
@@ -179,7 +175,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(30);
     if (fired !== 1) throw new Error('hẹn cũ ghi đè form người dùng vừa mở');
     // Các chỗ hẹn cũ phải đi qua helper này
-    for (const name of ['startTrialPrompt', 'addMeasurementPrompt', 'freezeSubscription', 'cancelSubscription', 'transferSubscription', 'newSubscription', 'renewSubscription', 'changeSubscription', 'skipCameraEnroll', 'createMemberWithPlan']) {
+    for (const name of ['startTrialPrompt', 'addMeasurementPrompt', 'freezeSubscription', 'cancelSubscription', 'transferSubscription', 'newSubscription', 'renewSubscription', 'changeSubscription', 'manualMemberEntry', 'createMemberWithPlan']) {
       const fn = grab(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
       if (/setTimeout\(\(\) => (openMemberDetail|newPayment|showFaceEnroll)/.test(fn)) {
         throw new Error(`${name} còn hẹn mở modal trực tiếp không qua scheduleAfterModal`);

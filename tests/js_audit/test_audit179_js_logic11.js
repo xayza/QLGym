@@ -213,10 +213,8 @@ function check(name, cond, detail) {
     grab(/const \$ = \(selector\) => document\.querySelector\(selector\);/),
     'let modalSeq = 0; let vietqrSeq = 0; let vietqrTimer = null; let vietqrRefreshTimer = null;',
     'let loadAllSeq = 0; let dashboardSeq = 0; let reportSeq = 0; let memberDetailSeq = 0;',
-    'let globalSearchSeq = 0; let bellSeq = 0; let cameraGen = 0; let cameraStream = null;',
-    'let enrollGen = 0; let enrollStream = null; let enrollTimer = null;',
+    'let globalSearchSeq = 0; let bellSeq = 0;',
     'let detailMember = null; let globalSearchResults = []; let globalSearchQuery = ""; let globalSearchResultsQuery = "";',
-    grabFn('stopEnrollCamera'),
     grabFn('closeModal'),
     grabFn('logout'),
   ].join('\n');

@@ -23,7 +23,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
-PROBE_PORTS = (80, 443, 8080, 8000, 5000, 4370, 37777)
+PROBE_PORTS = (80, 443, 8080, 8000, 5000, 4370, 37777, 554, 8554)
 HTTP_PORTS = (80, 8080, 8000, 5000)
 POLL_PATHS = ("/api/attendance", "/api/events", "/api/face-events",
               "/attendance", "/events", "/api/logs", "/log")
@@ -123,7 +123,8 @@ def probe_ip(ip: str, *, ports=PROBE_PORTS, timeout: float = 0.35,
     signature = any(_signature(text) for text in banners.values())
     score = (100 if signature else 0) + sum(
         {4370: 40, 37777: 40, 8080: 20, 8000: 20, 5000: 20,
-         80: 5, 443: 5}.get(port, 1) for port in open_ports)
+         80: 5, 443: 5, 554: 2, 8554: 2}.get(port, 1)
+        for port in open_ports)
     return {"ip": ip, "open_ports": open_ports, "banners": banners,
             "signature": signature, "score": score}
 
@@ -186,6 +187,98 @@ def _now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+LIVE_IMAGE_PORTS = (554, 8554)
+SNAPSHOT_PATHS = ("/snapshot.jpg", "/cgi-bin/snapshot.cgi",
+                  "/ISAPI/Streaming/channels/101/picture",
+                  "/onvif/device_service", "/snap.jpg",
+                  "/cgi-bin/currentpic.cgi")
+
+
+def _http_get_head(ip: str, port: int, path: str,
+                   timeout: float = 0.8) -> tuple[int, str, bytes]:
+    """GET cắt ngắn cho chẩn đoán ảnh chụp: trả mã, content-type và
+    ít byte đầu để nhận diện JPEG/PNG, không tải ảnh lớn."""
+    with socket.create_connection((ip, port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(
+            f"GET {path} HTTP/1.0\r\nHost: {ip}\r\n"
+            "Accept: image/jpeg,image/png\r\nConnection: close\r\n\r\n"
+            .encode())
+        chunks = []
+        total = 0
+        while total < 8192:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    raw = b"".join(chunks)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    text = head.decode("utf-8", errors="ignore")
+    match = re.search(r"HTTP/\S+\s+(\d+)", text)
+    ctype = re.search(r"content-type:\s*([^\r\n;]+)", text,
+                      re.IGNORECASE)
+    return (int(match.group(1)) if match else 0,
+            ctype.group(1).strip().lower() if ctype else "", body[:64])
+
+
+def probe_live_image(ip: str, *, open_ports=(), connector=None,
+                     fetcher=None) -> dict:
+    """Kiểm tra máy có luồng hình/ảnh chụp trực tiếp qua LAN không:
+    cổng RTSP 554/8554 và endpoint ảnh chụp HTTP thường gặp. Giao
+    thức FaceId/ZKTeco TCP 4370 chỉ trả mã/log lượt quét, không cấp
+    hình soi gương màn hình máy; ảnh mặt chỉ có khi máy đẩy kèm sự
+    kiện (attenImage) qua HTTP/ADMS."""
+    ip = str(ip or "").strip()
+    result = {"rtsp_ports_open": [], "snapshot_url": "",
+              "supported": False,
+              "note": ("Không thấy cổng hình trực tiếp RTSP 554/8554 "
+                       "hay endpoint ảnh chụp; giao thức 4370 chỉ trả "
+                       "mã/log lượt quét, ảnh chỉ hiện khi máy đẩy "
+                       "kèm sự kiện.")}
+    if not ip or not is_private_ip(ip):
+        result["note"] = "Chưa thấy máy quét nên chưa kiểm tra được hình trực tiếp."
+        return result
+    connect = connector or _tcp_banner
+    known = {int(p) for p in open_ports or ()}
+    for port in LIVE_IMAGE_PORTS:
+        if port in known:
+            result["rtsp_ports_open"].append(port)
+            continue
+        try:
+            banner = connect(ip, port, 0.5)
+        except Exception:
+            banner = None
+        if banner is not None:
+            result["rtsp_ports_open"].append(port)
+    fetch = fetcher or _http_get_head
+    http_ports = [p for p in known if p in HTTP_PORTS] or [80]
+    for port in http_ports:
+        for path in SNAPSHOT_PATHS:
+            try:
+                code, ctype, body = fetch(ip, port, path)
+            except Exception:
+                continue
+            is_image = ctype.startswith("image/") or body.startswith(
+                (b"\xff\xd8\xff", b"\x89PNG"))
+            if code == 200 and is_image:
+                result["snapshot_url"] = f"http://{ip}:{port}{path}"
+                break
+        if result["snapshot_url"]:
+            break
+    if result["snapshot_url"]:
+        result["supported"] = True
+        result["note"] = ("Máy có endpoint ảnh chụp trực tiếp: "
+                          + result["snapshot_url"])
+    elif result["rtsp_ports_open"]:
+        result["note"] = (
+            "Thấy cổng RTSP "
+            + ", ".join(str(p) for p in result["rtsp_ports_open"])
+            + " nhưng chưa có tài khoản/đường dẫn luồng của hãng nên "
+              "chưa khẳng định xem được hình trực tiếp.")
+    return result
+
+
 def device_status(conn: sqlite3.Connection, *, port: int = 8765,
                   include_raw: bool = False) -> dict:
     local_ips = local_lan_ips()
@@ -213,6 +306,19 @@ def device_status(conn: sqlite3.Connection, *, port: int = 8765,
         "last_new_logs": _get_setting(conn, "zk_last_new_logs"),
         "clock_skew_seconds": _get_setting(
             conn, "zk_clock_skew_seconds"),
+        "live_image": {
+            "rtsp_ports_open": [p for p in
+                                [int(x) for x in
+                                 _get_setting(conn, "lan_device_ports")
+                                 .split(",") if x.strip().isdigit()]
+                                if p in LIVE_IMAGE_PORTS],
+            "supported": False,
+            "note": ("Giao thức FaceId/ZKTeco TCP 4370 chỉ trả mã/log "
+                     "lượt quét, không cấp hình trực tiếp soi gương "
+                     "màn hình máy; ảnh mặt chỉ hiện khi máy đẩy kèm "
+                     "sự kiện. Xuất chẩn đoán để dò cổng RTSP/endpoint "
+                     "ảnh chụp trên máy thật."),
+        },
         "note": ("Máy FaceId TCP 4370: app tự dò mọi subnet hiện tại, "
                  "chỉ nhập log mới từ mốc đã nhập; chưa test máy thật "
                  "tại phòng khách."),
@@ -412,8 +518,11 @@ def poll_device(conn: sqlite3.Connection, import_callback=None,
 
 
 def diagnostics_text(conn: sqlite3.Connection, *,
-                     include_raw: bool = False) -> str:
+                     include_raw: bool = False,
+                     live_image_probe=None) -> str:
     status = device_status(conn, include_raw=include_raw)
+    live = (live_image_probe or probe_live_image)(
+        status["device_ip"], open_ports=status["open_ports"])
     lines = [
         "QLGym — Chẩn đoán kết nối máy quét LAN",
         f"Phiên bản: {APP_VERSION}",
@@ -434,6 +543,11 @@ def diagnostics_text(conn: sqlite3.Connection, *,
         f"Ping gần nhất (UTC): {status['last_ping_at'] or '(chưa)'}",
         f"Số log mới lần đồng bộ gần nhất: {status['last_new_logs'] or '0'}",
         f"Lệch giờ máy (giây): {status['clock_skew_seconds'] or '(chưa rõ)'}",
+        "Hình trực tiếp từ máy: " + (
+            live["snapshot_url"] if live["supported"]
+            else "không có/không khẳng định được"),
+        f"Cổng RTSP mở: {', '.join(str(p) for p in live['rtsp_ports_open']) or '(không)'}",
+        f"Ghi chú hình trực tiếp: {live['note']}",
         "Mốc log: chỉ nhập log mới từ mốc đã nhập theo ID máy; lần đầu chỉ lấy 10 phút gần nhất.",
         "",
         "Lưu ý: chưa test với máy DAH-1017 thật; cần máy thật để chốt",
@@ -579,3 +693,81 @@ def sync_zk(conn: sqlite3.Connection, import_callback=None, *,
                         "clock_skew_seconds": skew,
                         "imported": imported})
     return {"devices": results, "new_logs": total_new}
+
+
+def _zk_device(ip: str):
+    from . import zkteco
+    return zkteco.ZKDevice(ip, timeout=3.0)
+
+
+def enroll_profile(conn: sqlite3.Connection, code: str,
+                   name: str) -> dict:
+    """Gửi hồ sơ xuống máy quét + kích hoạt đăng ký mặt cho đúng mã
+    app cấp (mã trên máy = SĐT). Best-effort theo giao thức 4370:
+    máy chưa thấy/từ chối lệnh thì trả hướng dẫn đăng ký trên máy
+    theo mã, luồng lễ tân vẫn tiếp tục chờ kết quả quét. Chưa test
+    máy DAH-1017 thật."""
+    code = str(code or "").strip()
+    ip = _get_setting(conn, "lan_device_ip")
+    if not ip or not is_private_ip(ip):
+        return {"ok": False, "sent": False, "enroll_started": False,
+                "message": f"Chưa thấy máy quét: đăng ký mặt trên máy "
+                           f"theo mã {code} khi máy nối lại."}
+    device = _zk_device(ip)
+    try:
+        if not device.connect():
+            return {"ok": False, "sent": False,
+                    "enroll_started": False,
+                    "message": f"Máy quét chưa nhận lệnh: đăng ký mặt "
+                               f"trên máy theo mã {code}."}
+        sent = device.set_user(code, name)
+        started = device.start_enroll(code) if sent else False
+        if sent and started:
+            message = (f"Đã gửi hồ sơ mã {code} xuống máy quét, "
+                       f"bảo khách nhìn thẳng vào máy lấy mẫu mặt.")
+        elif sent:
+            message = (f"Đã gửi hồ sơ mã {code} xuống máy quét. "
+                       f"Máy chưa tự mở đăng ký mặt: bấm đăng ký "
+                       f"trên máy cho mã {code} rồi bảo khách nhìn máy.")
+        else:
+            message = (f"Máy quét chưa nhận hồ sơ: đăng ký mặt trên "
+                       f"máy theo mã {code}.")
+        return {"ok": bool(sent), "sent": bool(sent),
+                "enroll_started": bool(started), "message": message}
+    except (OSError, ConnectionError):
+        return {"ok": False, "sent": False, "enroll_started": False,
+                "message": f"Mất kết nối máy quét: đăng ký mặt trên "
+                           f"máy theo mã {code} khi máy nối lại."}
+    finally:
+        device.close()
+
+
+def delete_profile(conn: sqlite3.Connection, code: str) -> dict:
+    """Xóa/vô hiệu mẫu mặt trên máy: hủy đăng ký dở, xóa/khóa hội
+    viên. Best-effort; máy không nhận thì báo rõ để lễ tân xóa tay
+    trên máy, không để người rác âm thầm."""
+    code = str(code or "").strip()
+    ip = _get_setting(conn, "lan_device_ip")
+    if not ip or not is_private_ip(ip):
+        return {"ok": False, "deleted": False,
+                "message": f"Chưa thấy máy quét để xóa mẫu mã {code}; "
+                           f"xóa tay trên máy khi máy nối lại."}
+    device = _zk_device(ip)
+    try:
+        if not device.connect():
+            return {"ok": False, "deleted": False,
+                    "message": f"Máy quét chưa nhận lệnh xóa mã {code}; "
+                               f"xóa tay trên máy."}
+        device.cancel_capture()
+        deleted = device.delete_user(code)
+        return {"ok": bool(deleted), "deleted": bool(deleted),
+                "message": (f"Đã xóa mẫu mặt mã {code} trên máy quét."
+                            if deleted else
+                            f"Máy quét chưa xóa được mã {code}; "
+                            f"xóa tay trên máy.")}
+    except (OSError, ConnectionError):
+        return {"ok": False, "deleted": False,
+                "message": f"Mất kết nối máy quét khi xóa mã {code}; "
+                           f"xóa tay trên máy khi máy nối lại."}
+    finally:
+        device.close()

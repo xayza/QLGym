@@ -205,7 +205,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     function toast(msg, err) { warnings.push([msg, err]); }
     const scheduled = [];
     function scheduleAfterModal(fn) { scheduled.push(fn); }
-    eval(grab(/function newMemberFromFace\(eventId\) \{[\s\S]*?\n\}/));
+    eval(grab(/function newMemberFromFace\(eventId[^)]*\) \{[\s\S]*?\n\}/));
     newMemberFromFace(4);
     const member = await onSubmit({ full_name: 'Nam' });
     if (member.id !== 7) throw new Error('gắn mặt lỗi làm mất hội viên vừa tạo');
@@ -215,50 +215,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
   });
 
-  // --- Camera chụp xong tải lại lỗi: báo rõ, không unhandled rejection ---
-  await check('camera chụp xong tải lại lỗi báo rõ', async () => {
-    const state = { token: 't', faceEvents: [], lastFaceEventId: 1 };
-    const video = { videoWidth: 640, readyState: 4, srcObject: null };
-    const status = { textContent: '' };
-    global.$ = (sel) => (sel === '#enrollVideo' ? video : status);
-    global.document = {
-      createElement: () => ({
-        width: 0, height: 0,
-        getContext: () => ({ drawImage() {} }),
-        toDataURL: () => 'data:image/jpeg;base64,x',
-      }),
-    };
-    Object.defineProperty(global, 'navigator', {
-      configurable: true,
-      value: {
-        mediaDevices: {
-          getUserMedia: async () => ({ getTracks: () => [{ stop() {}, addEventListener() {} }] }),
-        },
-      },
-    });
-    function openModal() {}
-    function frameQuality() { return { ok: true, message: 'nét' }; }
-    let enrollStream = null; let enrollTimer = null; let enrollGen = 0;
-    function stopEnrollCamera() { if (enrollTimer) clearInterval(enrollTimer); enrollTimer = null; }
-    async function api() { return {}; }
-    async function loadAll() { throw new Error('mạng chập lúc tải lại'); }
-    function newMemberFromFace() {}
-    function lanScannerConnected() { return false; }
-    function showLanEnroll() {}
-    const toasts = [];
-    function toast(msg, err) { toasts.push([msg, err]); }
-    const realSetInterval = global.setInterval;
-    let intervalFn = null;
-    global.setInterval = (fn) => { intervalFn = fn; return 1; };
-    try {
-      eval(grab(/async function showCameraEnroll\(\) \{[\s\S]*?\n\}/));
-      await showCameraEnroll();
-      await intervalFn(); await intervalFn(); await intervalFn();
-    } finally {
-      global.setInterval = realSetInterval;
-    }
-    if (!toasts.some(([, err]) => err) && !/lỗi|chưa nhận/i.test(status.textContent)) {
-      throw new Error(`tải lại lỗi im lặng: status="${status.textContent}" toasts=${JSON.stringify(toasts)}`);
+  // --- Camera máy tính đã gỡ hẳn (2026-12-14) ---
+  await check('không còn camera máy tính trong bản khách', async () => {
+    if (src.includes('getUserMedia') || src.includes('showCameraEnroll')
+        || src.includes('frameQuality')) {
+      throw new Error('bản khách còn luồng camera máy tính');
     }
   });
 

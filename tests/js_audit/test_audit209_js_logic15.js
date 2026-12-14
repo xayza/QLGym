@@ -47,23 +47,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const pieces = [helpers,
       'let modalSeq = 1; let modalSaving = false; let vietqrSeq = 5; let vietqrRefreshTimer = null;',
       'let vietqrTimer = setInterval(() => {}, 1000);',
-      'let enrollStream = { getTracks: () => [{ stop() { globalThis.__a.stopped++; } }] }; let enrollTimer = setInterval(() => {}, 1000); let enrollGen = 0;',
-      grabFn('stopEnrollCamera'), grabFn('closeModal'), grabFn('openModal'), grabFn('showFaceEnroll'),
+      grabFn('closeModal'), grabFn('openModal'), grabFn('showFaceEnroll'),
     ].join('\n');
     eval(pieces + `
       const $ = (s) => document.querySelector(s);
       const state = globalThis.__a.state; const toast = () => {};
       const avatarHtml = () => ''; const moneyDigits = (v) => v;
       openModal('Form khác', '<input name="x">', async () => {});
-      globalThis.__a.afterReplace = { pending: state.pendingFaceMemberId, vietqrSeq, vietqrTimer, enrollTimer, stopped: globalThis.__a.stopped };
+      globalThis.__a.afterReplace = { pending: state.pendingFaceMemberId, vietqrSeq, vietqrTimer };
       showFaceEnroll({ id: 9, full_name: 'A' });
       globalThis.__a.afterEnroll = { pending: state.pendingFaceMemberId, seq: state.pendingFaceModalSeq, modalSeq: state.modalSeq };
-      clearInterval(vietqrTimer); clearInterval(enrollTimer);
+      clearInterval(vietqrTimer);
     `);
     const r = globalThis.__a.afterReplace;
     check('A1 openModal thay modal cũ dọn pending-face', r.pending === null, JSON.stringify(r));
     check('A2 openModal thay modal cũ hủy QR poll', r.vietqrSeq > 5 && r.vietqrTimer === null, JSON.stringify(r));
-    check('A3 openModal thay modal cũ tắt camera enroll', r.enrollTimer === null && r.stopped === 1, JSON.stringify(r));
+    check('A3 không còn camera máy tính trong app', !src.includes('getUserMedia') && !src.includes('showCameraEnroll'), 'camera còn sót');
     const e = globalThis.__a.afterEnroll;
     check('A4 showFaceEnroll vẫn đặt pending sau khi mở modal', e.pending === 9 && e.seq === e.modalSeq, JSON.stringify(e));
   }

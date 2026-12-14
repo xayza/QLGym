@@ -25,6 +25,18 @@ CMD_DATA = 1501
 CMD_ACK_OK = 2000
 CMD_ACK_UNAUTH = 2005
 CMD_OPTIONS_RRQ = 11
+# Lệnh ghi hồ sơ/đăng ký mặt theo mô tả giao thức ZKTeco công khai
+# (pyzk): CMD_USER_WRQ gửi hồ sơ user xuống máy, CMD_STARTENROLL
+# kích hoạt lấy mẫu cho đúng uid, CMD_CANCELCAPTURE hủy lấy mẫu,
+# CMD_DELETE_USER xóa user + mẫu trên máy. Máy mặt DAH-1017 có thể
+# không hỗ trợ một phần (đặc biệt STARTENROLL vốn cho vân tay):
+# mọi lệnh đều best-effort, máy từ chối thì app hiện hướng dẫn
+# đăng ký trên máy theo mã app cấp, không chặn luồng lễ tân.
+# CHƯA test máy thật.
+CMD_USER_WRQ = 8
+CMD_DELETE_USER = 18
+CMD_STARTENROLL = 61
+CMD_CANCELCAPTURE = 62
 EF_ATTLOG = 1
 TCP_MAGIC = b"\x50\x50\x82\x7d"
 ATTLOG_REQUEST = bytes([1, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0])
@@ -224,6 +236,68 @@ class ZKDevice:
         if command == CMD_ACK_OK and payload:
             return parse_attendance(payload)
         return []
+
+    @staticmethod
+    def uid_for_code(code: str) -> int:
+        """UID nội bộ 2 byte suy ổn định từ mã trên máy (SĐT):
+        cùng mã luôn cùng uid để gửi hồ sơ/xóa đúng một người.
+        Phòng gym quy mô nhỏ, trùng uid do băm là hiếm; máy thật
+        cần kiểm chứng cách máy cấp uid."""
+        text = str(code or "").strip()
+        if not text.isdigit():
+            return 0
+        return int(text) % 60000 + 1
+
+    def set_user(self, code: str, name: str) -> bool:
+        """Gửi hồ sơ (mã trên máy + tên) xuống máy quét."""
+        digits = "".join(ch for ch in str(code) if ch.isdigit())
+        if not digits:
+            return False
+        user_id = int(digits)
+        if user_id > 0xFFFFFFFF:
+            return False
+        payload = struct.pack(
+            "<HB8s24sIBxHI",
+            self.uid_for_code(code), 0, b"",
+            str(name or "")[:24].encode("utf-8", errors="ignore")[:24],
+            0, 0, 0, user_id)
+        try:
+            command, _ = self._send(CMD_USER_WRQ, payload)
+            return command == CMD_ACK_OK
+        except (OSError, ConnectionError):
+            return False
+
+    def start_enroll(self, code: str) -> bool:
+        """Kích hoạt đăng ký/lấy mẫu mặt cho đúng mã trên máy."""
+        uid = self.uid_for_code(code)
+        if not uid:
+            return False
+        try:
+            # temp_id 0, flag 1 = ghi đè mẫu cũ (đăng ký lại mặt).
+            command, _ = self._send(
+                CMD_STARTENROLL, struct.pack("<HBB", uid, 0, 1))
+            return command == CMD_ACK_OK
+        except (OSError, ConnectionError):
+            return False
+
+    def cancel_capture(self) -> bool:
+        try:
+            command, _ = self._send(CMD_CANCELCAPTURE)
+            return command == CMD_ACK_OK
+        except (OSError, ConnectionError):
+            return False
+
+    def delete_user(self, code: str) -> bool:
+        """Xóa user + mẫu mặt trên máy (hủy đăng ký/xóa/khóa HV)."""
+        uid = self.uid_for_code(code)
+        if not uid:
+            return False
+        try:
+            command, _ = self._send(
+                CMD_DELETE_USER, struct.pack("<H", uid))
+            return command == CMD_ACK_OK
+        except (OSError, ConnectionError):
+            return False
 
     def close(self) -> None:
         try:

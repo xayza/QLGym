@@ -1938,15 +1938,63 @@ async function pollFaceEventsOnce() {
   // Đang chờ quét mặt hội viên mới bằng máy LAN: lượt lạ vừa quét là
   // của người đó, mở thẳng form thêm hội viên gắn sẵn mã/ảnh, không
   // hiện toast mặt lạ nữa.
+  // Quét thử nhận diện: máy nhận đúng mã vừa đăng ký mới cho lưu;
+  // mã khác là chưa nhận đúng người, giữ chờ quét thử lại, không
+  // tạo trùng và không gắn nhầm mã người khác.
+  const enrollSession = state.enrollSession;
+  if (enrollSession && enrollSession.stage === 'test'
+      && state.pendingNewMemberFaceSeq != null
+      && state.pendingNewMemberFaceSeq === state.modalSeq
+      && pendingUnknown) {
+    const testCode = faceCodeKey(pendingUnknown.external_member_id);
+    const expected = [enrollSession.code, enrollSession.eventCode]
+      .map((value) => faceCodeKey(value)).filter(Boolean);
+    if (expected.includes(testCode)) {
+      state.pendingNewMemberFaceSeq = null;
+      const prefill = { full_name: enrollSession.name,
+        phone: enrollSession.phone, birth_date: enrollSession.birthDate };
+      const eventId = enrollSession.eventId;
+      state.enrollSession = null;
+      clearTimeout(state.enrollTimeoutTimer);
+      toast('Máy đã nhận đúng người, điền gói và thanh toán để lưu');
+      newMemberFromFace(eventId, prefill);
+    } else if (typeof showScannerNotice === 'function') {
+      showScannerNotice('Máy chưa nhận đúng người vừa đăng ký — bảo khách nhìn thẳng vào máy quét thử lại.');
+    }
+    return;
+  }
   if (state.pendingNewMemberFaceSeq != null
       && state.pendingNewMemberFaceSeq === state.modalSeq
       && pendingUnknown && !attachedUnknownIds.has(legacyId(pendingUnknown.id))) {
     state.pendingNewMemberFaceSeq = null;
-    const changedPerson = Boolean(state.faceDiscarded);
-    state.faceDiscarded = false;
-    newMemberFromFace(pendingUnknown.id);
-    if (changedPerson) toast('Đã nhận mặt khách mới, ảnh đã đổi sang người vừa quét');
+    // Hiện kết quả máy gửi về ngay trong modal (ảnh/mã) với nút
+    // Dùng ảnh này/Quét lại; harness cũ không có hàm này thì mở thẳng.
+    if (typeof showScannerResult === 'function'
+        && document.querySelector('.scanner-enroll')) {
+      showScannerResult(pendingUnknown);
+    } else {
+      const changedPerson = Boolean(state.faceDiscarded);
+      state.faceDiscarded = false;
+      newMemberFromFace(pendingUnknown.id);
+      if (changedPerson) toast('Đã nhận mặt khách mới, ảnh đã đổi sang người vừa quét');
+    }
     return;
+  }
+  if (state.pendingNewMemberFaceSeq != null
+      && state.pendingNewMemberFaceSeq === state.modalSeq
+      && typeof showScannerNotice === 'function') {
+    // Lượt máy trả về không dùng cho khách mới: báo lý do ngay
+    // trong modal và giữ chờ quét, không im lặng.
+    const recognized = fresh.find((e) => legacyId(e.member_id)
+      && faceResult(e) !== 'rejected');
+    if (pendingUnknownCodes.length > 1) {
+      showScannerNotice('Máy nhận nhiều mặt cùng lúc — chỉ một khách đưa mặt vào máy quét.');
+    } else if (recognized) {
+      const name = cleanLegacyText(recognized.member_name);
+      showScannerNotice(`Máy vừa nhận diện hội viên cũ${name ? ` (${name})` : ''} — khách mới đưa mặt vào máy để đăng ký.`);
+    } else if (fresh.some((e) => faceResult(e) === 'rejected')) {
+      showScannerNotice('Máy chưa đọc được mặt — đưa mặt gần hơn, nhìn thẳng và giữ yên vài giây.');
+    }
   }
   // Lượt lạ vừa gắn thành công không hiện toast "chưa nhận diện" nữa.
   fresh.filter((event) => !attachedUnknownIds.has(legacyId(event.id)))
@@ -2029,6 +2077,7 @@ function lanStatusText(info) {
   return 'Chưa thấy máy quét';
 }
 function renderLanDevice() {
+  if (typeof updateLanEnrollModal === 'function') updateLanEnrollModal();
   const el = $('#lanDeviceStatus');
   if (!el) return;
   el.textContent = lanStatusText(state.lanDevice);
@@ -2369,7 +2418,7 @@ function convertDayTicketLead(memberId) {
   const data = (state.dayTickets && typeof state.dayTickets === 'object') ? state.dayTickets : {};
   if (!asObjectList(data.leads).some((lead) => legacyId(lead.member_id) === id)) { toast('Chưa có dữ liệu khách vé ngày, bấm Làm mới rồi thử lại', true); return; }
   if (!state.plans.filter((p) => planIsActive(p)).length) { toast('Chưa có gói tập đang mở bán, hãy tạo gói tập trước'); showPage('plans'); return; }
-  openModal('Đăng ký gói cho khách vé ngày', `<label>Gói tập<select name="plan_id">${planOptions()}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${localDateText(new Date())}" /></label><label class="full">Mã mặt trên máy quét (để trống thì dùng mã hồ sơ)<input name="face_external_id" /></label><p class="device-info full">Đăng ký ngay trên hồ sơ vé ngày cũ, giữ nguyên lịch sử vé. Khuyến mại tốt nhất đang chạy tự áp dụng. Từ lúc này khách thành hội viên chính thức và mới quét mặt gắn mã.</p>`, async (formData) => {
+  openModal('Đăng ký gói cho khách vé ngày', `<label>Gói tập<select name="plan_id">${planOptions()}</select></label><label>Ngày bắt đầu<input name="start_date" type="text" data-date-picker value="${localDateText(new Date())}" /></label><label class="full">Mã mặt trên máy quét (để trống thì dùng mã hồ sơ)<input name="face_external_id" /></label><p class="device-info full">Đăng ký ngay trên hồ sơ vé ngày cũ, giữ nguyên lịch sử vé. Khuyến mại tốt nhất đang chạy tự áp dụng. Từ lúc này khách thành hội viên chính thức và mới quét mặt gắn mã.</p>`, async (formData) => {
     const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: id, plan_id: Number(formData.plan_id), start_date: formData.start_date, face_external_id: formData.face_external_id || '' }) });
     scheduleAfterModal(() => openMemberDetail(id));
     return created;
@@ -2381,8 +2430,9 @@ function renderReports() {
   const report = state.report;
   if (!report || typeof report !== 'object' || Array.isArray(report)) return;
   const form = $('#reportForm');
-  if (form && !form.elements.from.value) form.elements.from.value = legacyDateText(report.from);
-  if (form && !form.elements.to.value) form.elements.to.value = legacyDateText(report.to);
+  const setReportDate = (field, iso) => { if (typeof setDateFieldValue === 'function') setDateFieldValue(field, iso); else field.value = iso; };
+  if (form && !form.elements.from.value) setReportDate(form.elements.from, legacyDateText(report.from));
+  if (form && !form.elements.to.value) setReportDate(form.elements.to, legacyDateText(report.to));
   // Theo gói trùng tên biến thể (toàn giác/vô hình) gộp một dòng,
   // sắp lại theo doanh thu như server.
   const byPlanMap = new Map();
@@ -2621,7 +2671,7 @@ function startTrialPrompt(memberId) {
 function addMeasurementPrompt(memberId) {
   if (!state.members.some((m) => legacyId(m.id) === legacyId(memberId) && legacyId(memberId) > 0)
       && !(typeof detailMember !== 'undefined' && detailMember && legacyId(detailMember.id) === legacyId(memberId) && legacyId(memberId) > 0)) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; }
-  openModal('Nhập chỉ số cơ thể', `<label>Ngày đo<input name="measured_on" type="date" value="${localDateText(new Date())}" /></label><label>Cân nặng (kg)<input name="weight_kg" type="number" step="0.1" min="0" /></label><label>Chiều cao (cm)<input name="height_cm" type="number" step="0.1" min="0" /></label><label>Mỡ cơ thể (%)<input name="body_fat_percent" type="number" step="0.1" min="0" /></label><label class="full">Ghi chú<input name="note" /></label>`, async (data) => {
+  openModal('Nhập chỉ số cơ thể', `<label>Ngày đo<input name="measured_on" type="text" data-date-picker value="${localDateText(new Date())}" /></label><label>Cân nặng (kg)<input name="weight_kg" type="number" step="0.1" min="0" /></label><label>Chiều cao (cm)<input name="height_cm" type="number" step="0.1" min="0" /></label><label>Mỡ cơ thể (%)<input name="body_fat_percent" type="number" step="0.1" min="0" /></label><label class="full">Ghi chú<input name="note" /></label>`, async (data) => {
     const result = await api(`/api/members/${legacyId(memberId)}/measurements`, { method: 'POST', body: JSON.stringify(data) });
     scheduleAfterModal(() => openMemberDetail(memberId));
     return result;
@@ -2648,7 +2698,7 @@ function printReceipt(invoiceId) {
 }
 
 function newExpense() {
-  openModal('Thêm chi phí', `<label>Ngày chi<input name="spent_on" type="date" value="${localDateText(new Date())}" required /></label><label>Danh mục<input name="category" placeholder="Điện, nước, lương, sửa chữa..." required /></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money required /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/expenses', { method: 'POST', body: JSON.stringify({ ...data, amount_vnd: Number(data.amount_vnd) }) }));
+  openModal('Thêm chi phí', `<label>Ngày chi<input name="spent_on" type="text" data-date-picker value="${localDateText(new Date())}" required /></label><label>Danh mục<input name="category" placeholder="Điện, nước, lương, sửa chữa..." required /></label><label>Số tiền<input name="amount_vnd" type="text" inputmode="numeric" data-money required /></label><label>Ghi chú<input name="note" /></label>`, (data) => api('/api/expenses', { method: 'POST', body: JSON.stringify({ ...data, amount_vnd: Number(data.amount_vnd) }) }));
 }
 async function deleteExpense(id) { const expenseId = legacyId(id); const expense = asObjectList(state.report && state.report.expenses).find((item) => legacyId(item.id) === expenseId && expenseId > 0); if (!expense) { toast('Chưa có dữ liệu chi phí, bấm Làm mới rồi thử lại', true); return; } if (!confirm('Xóa chi phí này?')) return; await runActionOnce(`delete-expense-${expenseId}`, async () => { try { await api(`/api/expenses/${expenseId}`, { method: 'DELETE' }); await reloadAfterAction('Đã xóa'); } catch (error) { if (state.token) toast(error.message, true); } }); }
 async function exportCsv(kind) {
@@ -2763,6 +2813,441 @@ function showPage(page) {
   renderActivePage();
 }
 
+// Lịch chọn ngày tiếng Việt (2026-12-14, Sếp lệnh thay lịch native
+// hiện December/thứ tiếng Anh/định dạng Mỹ khó hiểu): ô hiện
+// dd/mm/yyyy, hidden cùng tên gốc giữ yyyy-mm-dd nên FormData,
+// form.elements.<tên>.value và mọi code cũ đọc/gửi backend không
+// đổi. Gõ tay dd/mm/yyyy vẫn được, kiểm tra ngày thật; ngày sinh
+// không chọn tương lai, ô khác giữ min/max cũ nếu có.
+function makeIsoDate(year, month, day) {
+  const y = Number(year); const m = Number(month); const d = Number(day);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return '';
+  if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  const date = new Date(Date.UTC(y, m - 1, d));
+  date.setUTCFullYear(y);
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1
+      || date.getUTCDate() !== d) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${String(y).padStart(4, '0')}-${pad(m)}-${pad(d)}`;
+}
+function isoDateParts(iso) {
+  const match = String(iso ?? '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match || makeIsoDate(match[1], match[2], match[3]) !== match[0]) return null;
+  return { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+}
+function formatDateDisplay(iso) {
+  const parts = isoDateParts(iso);
+  if (!parts) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(parts.day)}/${pad(parts.month)}/${String(parts.year).padStart(4, '0')}`;
+}
+function parseDateDisplay(text) {
+  // Nhận dd/mm/yyyy (kể cả d/m/yyyy, dấu - hoặc .), yyyy-mm-dd dán
+  // từ nơi khác và 8 chữ số liền ddmmyyyy; ngày không tồn tại
+  // (31/04, 29/02 năm không nhuận) trả rỗng để chặn lưu.
+  const value = String(text ?? '').trim();
+  if (!value) return '';
+  let match = value.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/);
+  if (match) return makeIsoDate(match[3], match[2], match[1]);
+  match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (match) return makeIsoDate(match[1], match[2], match[3]);
+  match = value.match(/^(\d{2})(\d{2})(\d{4})$/);
+  if (match) return makeIsoDate(match[3], match[2], match[1]);
+  return '';
+}
+function maskDateDisplayText(text) {
+  // Gõ liền 8 chữ số tự chèn dấu / thành dd/mm/yyyy.
+  const digits = String(text ?? '').replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+function datePickerTitle(year, month) {
+  return `Tháng ${month} năm ${year}`;
+}
+function datePickerMonthGrid(year, month) {
+  // 42 ô, tuần bắt đầu thứ Hai; ngày tháng kề hiện mờ vẫn chọn được.
+  const first = new Date(year, month - 1, 1);
+  first.setFullYear(year);
+  const offset = (first.getDay() + 6) % 7;
+  const cells = [];
+  for (let i = 0; i < 42; i += 1) {
+    const date = new Date(year, month - 1, 1 - offset + i);
+    date.setFullYear(date.getFullYear());
+    const iso = makeIsoDate(date.getFullYear(), date.getMonth() + 1, date.getDate());
+    cells.push({ iso, day: date.getDate(), inMonth: date.getMonth() === month - 1 });
+  }
+  return cells;
+}
+function dateValueError(iso, minIso = '', maxIso = '') {
+  if (!iso) return '';
+  if (minIso && iso < minIso) return `Ngày phải từ ${formatDateDisplay(minIso)} trở đi.`;
+  if (maxIso && iso > maxIso) return `Ngày không được sau ${formatDateDisplay(maxIso)}.`;
+  return '';
+}
+function dateFieldLimits(display) {
+  const today = localDateText(new Date());
+  const resolve = (value) => (value === 'today' ? today : (isoDateParts(value) ? value : ''));
+  return {
+    min: resolve(display?.dataset?.dateMin || ''),
+    max: resolve(display?.dataset?.dateMax || ''),
+  };
+}
+function syncDateFieldFromDisplay(display, normalize = false) {
+  const hidden = display?._qlgymDateHidden;
+  if (!hidden) return true;
+  const text = String(display.value || '').trim();
+  let error = '';
+  if (!text) {
+    hidden.value = '';
+  } else {
+    const iso = parseDateDisplay(text);
+    if (!iso) {
+      hidden.value = '';
+      error = 'Ngày không hợp lệ. Nhập theo dạng dd/mm/yyyy, ví dụ 09/12/2026.';
+    } else {
+      hidden.value = iso;
+      const limits = dateFieldLimits(display);
+      error = dateValueError(iso, limits.min, limits.max);
+      if (normalize && !error) display.value = formatDateDisplay(iso);
+    }
+  }
+  if (typeof display.setCustomValidity === 'function') display.setCustomValidity(error);
+  display.classList?.toggle('date-invalid', Boolean(error));
+  return !error;
+}
+function setDateFieldValue(field, iso, fireChange = false) {
+  // Code cũ gán form.elements.from.value = 'yyyy-mm-dd': nhận cả ô
+  // hidden lẫn ô hiện, đồng bộ hai ô để màn hình luôn dd/mm/yyyy.
+  if (!field) return;
+  const display = field._qlgymDateDisplay || (field._qlgymDateHidden ? field : null);
+  if (!display) { field.value = iso || ''; return; }
+  const hidden = display._qlgymDateHidden;
+  const validIso = isoDateParts(iso) ? iso : '';
+  hidden.value = validIso;
+  display.value = formatDateDisplay(validIso);
+  const limits = dateFieldLimits(display);
+  const error = dateValueError(validIso, limits.min, limits.max);
+  if (typeof display.setCustomValidity === 'function') display.setCustomValidity(error);
+  display.classList?.toggle('date-invalid', Boolean(error));
+  display.dataset.dateIso = validIso;
+  if (fireChange && typeof display.dispatchEvent === 'function'
+      && typeof Event === 'function') {
+    display.dispatchEvent(new Event('input', { bubbles: true }));
+    display.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+function validateDateFields(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return true;
+  let firstInvalid = null;
+  root.querySelectorAll('input[data-date-enhanced]').forEach((display) => {
+    if (!syncDateFieldFromDisplay(display, true) && !firstInvalid) firstInvalid = display;
+  });
+  if (firstInvalid) {
+    firstInvalid.focus?.();
+    firstInvalid.reportValidity?.();
+    return false;
+  }
+  return true;
+}
+let datePickerState = null;
+let datePickerEl = null;
+function ensureDatePickerEl() {
+  if (datePickerEl) return datePickerEl;
+  const el = document.createElement('div');
+  el.className = 'date-picker hidden';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Chọn ngày');
+  document.body.appendChild(el);
+  datePickerEl = el;
+  document.addEventListener('mousedown', (event) => {
+    if (!datePickerState) return;
+    if (el.contains(event.target) || datePickerState.wrap.contains(event.target)) return;
+    closeDatePicker();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    // Esc đóng lịch trước, không đóng luôn modal phía dưới.
+    if (datePickerState && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      const display = datePickerState.display;
+      closeDatePicker();
+      display.focus?.();
+    }
+  }, true);
+  const reposition = () => { if (datePickerState) positionDatePicker(); };
+  window.addEventListener('resize', reposition);
+  window.addEventListener('scroll', reposition, true);
+  return el;
+}
+function positionDatePicker() {
+  if (!datePickerState || !datePickerEl) return;
+  const rect = datePickerState.wrap.getBoundingClientRect();
+  const width = Math.min(324, window.innerWidth - 16);
+  datePickerEl.style.width = `${width}px`;
+  const height = datePickerEl.offsetHeight;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  let top = rect.bottom + 6;
+  if (top + height > window.innerHeight - 8 && rect.top - height - 6 >= 8) {
+    top = rect.top - height - 6;
+  } else if (top + height > window.innerHeight - 8) {
+    top = Math.max(8, window.innerHeight - height - 8);
+  }
+  datePickerEl.style.left = `${left}px`;
+  datePickerEl.style.top = `${top}px`;
+}
+function closeDatePicker() {
+  if (datePickerState?.display) {
+    datePickerState.display.setAttribute('aria-expanded', 'false');
+  }
+  datePickerState = null;
+  datePickerEl?.classList.add('hidden');
+}
+function chooseDateValue(iso) {
+  if (!datePickerState) return;
+  const { display } = datePickerState;
+  setDateFieldValue(display, iso, true);
+  closeDatePicker();
+  display.focus?.();
+}
+function renderDatePicker() {
+  if (!datePickerState) return;
+  const el = ensureDatePickerEl();
+  const state = datePickerState;
+  const limits = dateFieldLimits(state.display);
+  const today = localDateText(new Date());
+  const selected = state.display._qlgymDateHidden?.value || '';
+  if (state.mode === 'jump') {
+    const months = Array.from({ length: 12 }, (_, i) => i + 1).map((month) => {
+      const iso = makeIsoDate(state.jumpYear, month, 1);
+      const monthEnd = makeIsoDate(state.jumpYear, month,
+        new Date(state.jumpYear, month, 0).getDate());
+      const disabled = (limits.min && monthEnd < limits.min)
+        || (limits.max && iso > limits.max);
+      const current = month === state.viewMonth && state.jumpYear === state.viewYear;
+      return `<button type="button" class="date-picker-month${current ? ' current' : ''}" data-date-month="${month}" ${disabled ? 'disabled' : ''}>Tháng ${month}</button>`;
+    }).join('');
+    el.innerHTML = `
+      <div class="date-picker-head">
+        <button type="button" class="date-picker-nav" data-date-action="back" aria-label="Quay lại lịch">‹</button>
+        <span class="date-picker-title-static">Chọn tháng, năm</span>
+        <span class="date-picker-nav-spacer"></span>
+      </div>
+      <div class="date-picker-year-row">
+        <button type="button" class="date-picker-nav" data-date-action="year-10" aria-label="Lùi 10 năm">«</button>
+        <button type="button" class="date-picker-nav" data-date-action="year-1" aria-label="Năm trước">‹</button>
+        <input class="date-picker-year" type="number" inputmode="numeric" min="1900" max="2100" value="${state.jumpYear}" aria-label="Năm" />
+        <button type="button" class="date-picker-nav" data-date-action="year+1" aria-label="Năm sau">›</button>
+        <button type="button" class="date-picker-nav" data-date-action="year+10" aria-label="Tiến 10 năm">»</button>
+      </div>
+      <div class="date-picker-months">${months}</div>
+      <p class="date-picker-hint">Gõ năm sinh (ví dụ 1990) rồi chọn tháng.</p>`;
+  } else {
+    const weekdays = ['Hai', 'Ba', 'Tư', 'Năm', 'Sáu', 'Bảy', 'CN']
+      .map((label, i) => `<span class="${i === 6 ? 'sunday' : ''}" title="${i === 6 ? 'Chủ nhật' : `Thứ ${label.toLowerCase()}`}">${label}</span>`).join('');
+    const days = datePickerMonthGrid(state.viewYear, state.viewMonth).map((cell) => {
+      const disabled = (limits.min && cell.iso < limits.min)
+        || (limits.max && cell.iso > limits.max);
+      const classes = ['date-picker-day',
+        cell.inMonth ? '' : 'outside',
+        cell.iso === today ? 'today' : '',
+        cell.iso === selected ? 'selected' : ''].filter(Boolean).join(' ');
+      const parts = isoDateParts(cell.iso);
+      return `<button type="button" class="${classes}" data-date-iso="${cell.iso}" ${disabled ? 'disabled' : ''} aria-label="Ngày ${parts.day} tháng ${parts.month} năm ${parts.year}" aria-pressed="${cell.iso === selected}">${cell.day}</button>`;
+    }).join('');
+    const viewIso = makeIsoDate(state.viewYear, state.viewMonth, 1);
+    const viewEnd = makeIsoDate(state.viewYear, state.viewMonth,
+      new Date(state.viewYear, state.viewMonth, 0).getDate());
+    const prevDisabled = limits.min && viewIso <= limits.min;
+    const nextDisabled = limits.max && viewEnd >= limits.max;
+    const todayDisabled = dateValueError(today, limits.min, limits.max) !== '';
+    el.innerHTML = `
+      <div class="date-picker-head">
+        <button type="button" class="date-picker-nav" data-date-action="prev" aria-label="Tháng trước" ${prevDisabled ? 'disabled' : ''}>‹</button>
+        <button type="button" class="date-picker-title" data-date-action="jump" aria-label="Chọn tháng, năm nhanh">${datePickerTitle(state.viewYear, state.viewMonth)} <span aria-hidden="true">▾</span></button>
+        <button type="button" class="date-picker-nav" data-date-action="next" aria-label="Tháng sau" ${nextDisabled ? 'disabled' : ''}>›</button>
+      </div>
+      <div class="date-picker-weekdays" aria-hidden="true">${weekdays}</div>
+      <div class="date-picker-days">${days}</div>
+      <div class="date-picker-foot">
+        <button type="button" class="date-picker-clear" data-date-action="clear">Xóa</button>
+        <button type="button" class="date-picker-today" data-date-action="today" ${todayDisabled ? 'disabled' : ''}>Hôm nay</button>
+      </div>`;
+  }
+  el.classList.remove('hidden');
+  el.querySelectorAll('[data-date-iso]').forEach((button) => {
+    button.addEventListener('click', () => chooseDateValue(button.dataset.dateIso));
+    button.addEventListener('keydown', (event) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const parts = isoDateParts(button.dataset.dateIso);
+      const target = new Date(parts.year, parts.month - 1, parts.day + step);
+      const iso = makeIsoDate(target.getFullYear(), target.getMonth() + 1, target.getDate());
+      const limitsNow = dateFieldLimits(state.display);
+      if (dateValueError(iso, limitsNow.min, limitsNow.max)) return;
+      state.viewYear = target.getFullYear();
+      state.viewMonth = target.getMonth() + 1;
+      renderDatePicker();
+      el.querySelector(`[data-date-iso="${iso}"]`)?.focus();
+    });
+  });
+  el.querySelectorAll('[data-date-month]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.viewYear = state.jumpYear;
+      state.viewMonth = Number(button.dataset.dateMonth);
+      state.mode = 'days';
+      renderDatePicker();
+    });
+  });
+  const yearInput = el.querySelector('.date-picker-year');
+  if (yearInput) {
+    const applyYear = () => {
+      const year = Math.max(1900, Math.min(2100, Number(yearInput.value) || state.jumpYear));
+      if (year !== state.jumpYear) { state.jumpYear = year; renderDatePicker(); }
+    };
+    yearInput.addEventListener('change', applyYear);
+    yearInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); applyYear(); }
+    });
+  }
+  el.querySelectorAll('[data-date-action]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const action = button.dataset.dateAction;
+      if (action === 'prev' || action === 'next') {
+        const shift = action === 'prev' ? -1 : 1;
+        const next = new Date(state.viewYear, state.viewMonth - 1 + shift, 1);
+        state.viewYear = next.getFullYear();
+        state.viewMonth = next.getMonth() + 1;
+        renderDatePicker();
+        el.querySelector(`[data-date-action="${action}"]`)?.focus();
+      } else if (action === 'jump') {
+        state.mode = 'jump';
+        state.jumpYear = state.viewYear;
+        renderDatePicker();
+        const input = el.querySelector('.date-picker-year');
+        input?.focus();
+        input?.select?.();
+      } else if (action === 'back') {
+        state.mode = 'days';
+        renderDatePicker();
+      } else if (action.startsWith('year')) {
+        const delta = Number(action.slice(4));
+        state.jumpYear = Math.max(1900, Math.min(2100, state.jumpYear + delta));
+        renderDatePicker();
+      } else if (action === 'clear') {
+        chooseDateValue('');
+      } else if (action === 'today') {
+        chooseDateValue(localDateText(new Date()));
+      }
+    });
+  });
+  positionDatePicker();
+}
+function openDatePicker(display, focusDay = false) {
+  if (datePickerState?.display === display) {
+    if (focusDay) {
+      const selected = display._qlgymDateHidden?.value || localDateText(new Date());
+      datePickerEl?.querySelector(`[data-date-iso="${selected}"]`)?.focus();
+    }
+    return;
+  }
+  closeDatePicker();
+  const selected = display._qlgymDateHidden?.value || '';
+  const limits = dateFieldLimits(display);
+  let anchor = selected || localDateText(new Date());
+  if (limits.max && anchor > limits.max) anchor = limits.max;
+  if (limits.min && anchor < limits.min) anchor = limits.min;
+  const parts = isoDateParts(anchor) || isoDateParts(localDateText(new Date()));
+  datePickerState = {
+    display,
+    wrap: display.closest('.date-field') || display.parentNode,
+    viewYear: parts.year,
+    viewMonth: parts.month,
+    jumpYear: parts.year,
+    mode: 'days',
+  };
+  display.setAttribute('aria-expanded', 'true');
+  renderDatePicker();
+  if (focusDay) {
+    const target = selected || localDateText(new Date());
+    datePickerEl?.querySelector(`[data-date-iso="${target}"]`)?.focus();
+  }
+}
+function enhanceDatePickers(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  root.querySelectorAll('input[data-date-picker]:not([data-date-enhanced])')
+    .forEach((input) => {
+      const name = input.name || '';
+      const rawValue = String(input.value || '').trim();
+      const initialIso = parseDateDisplay(rawValue);
+      const wrap = document.createElement('span');
+      wrap.className = 'date-field';
+      input.parentNode?.insertBefore(wrap, input);
+      wrap.appendChild(input);
+      const hidden = document.createElement('input');
+      hidden.type = 'hidden';
+      hidden.name = name;
+      hidden.className = 'date-value';
+      hidden.value = initialIso;
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'date-toggle';
+      toggle.setAttribute('aria-label', 'Mở lịch chọn ngày');
+      toggle.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="3"/><line x1="3" y1="9.5" x2="21" y2="9.5"/><line x1="8" y1="2.5" x2="8" y2="6.5"/><line x1="16" y1="2.5" x2="16" y2="6.5"/></svg>';
+      wrap.appendChild(toggle);
+      wrap.appendChild(hidden);
+      if (input.getAttribute('min')) input.dataset.dateMin = input.getAttribute('min');
+      if (input.getAttribute('max')) input.dataset.dateMax = input.getAttribute('max');
+      input.removeAttribute('min');
+      input.removeAttribute('max');
+      if (name === 'birth_date' && !input.dataset.dateMax) input.dataset.dateMax = 'today';
+      input.type = 'text';
+      input.removeAttribute('name');
+      input.classList.add('date-display');
+      input.placeholder = 'dd/mm/yyyy';
+      input.autocomplete = 'off';
+      input.inputMode = 'numeric';
+      input.dataset.dateEnhanced = '1';
+      input.dataset.dateName = name;
+      input.dataset.dateIso = initialIso;
+      input.setAttribute('aria-haspopup', 'dialog');
+      input.setAttribute('aria-expanded', 'false');
+      input.value = initialIso ? formatDateDisplay(initialIso) : rawValue;
+      input._qlgymDateHidden = hidden;
+      hidden._qlgymDateDisplay = input;
+      syncDateFieldFromDisplay(input);
+      input.addEventListener('input', () => {
+        const caretAtEnd = input.selectionStart === input.value.length;
+        if (caretAtEnd && /^\d+$/.test(input.value)) {
+          input.value = maskDateDisplayText(input.value);
+        }
+        syncDateFieldFromDisplay(input);
+      });
+      input.addEventListener('blur', () => {
+        const before = input.dataset.dateIso || '';
+        syncDateFieldFromDisplay(input, true);
+        input.dataset.dateIso = hidden.value;
+        if (hidden.value !== before
+            && typeof Event === 'function') {
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+      input.addEventListener('click', () => openDatePicker(input));
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' && !datePickerState) {
+          event.preventDefault();
+          openDatePicker(input, true);
+        }
+      });
+      toggle.addEventListener('click', (event) => {
+        event.preventDefault();
+        if (datePickerState?.display === input) closeDatePicker();
+        else { openDatePicker(input); input.focus?.(); }
+      });
+    });
+}
+
 let modalSeq = 0;
 let modalSaving = false;
 function scheduleAfterModal(fn, delayMs = 350) {
@@ -2781,7 +3266,7 @@ function scheduleAfterModal(fn, delayMs = 350) {
 function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
   // Modal mới thay modal cũ (bấm toast quét mặt/hồ sơ lúc đang chờ QR
   // hay đăng ký mặt): dọn tác dụng phụ của modal cũ như closeModal,
-  // kẻo poll QR về sau đóng modal mới, camera enroll chụp rồi ghi đè
+  // kẻo poll QR về sau đóng modal mới, kết quả quét cũ ghi đè
   // form đang gõ, mặt lạ tự gắn cho hội viên không còn chờ nữa.
   state.pendingFaceMemberId = null;
   state.pendingFaceModalSeq = null;
@@ -2791,12 +3276,13 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
     if (typeof vietqrTimer !== 'undefined' && vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
     if (typeof vietqrRefreshTimer !== 'undefined' && vietqrRefreshTimer) { clearTimeout(vietqrRefreshTimer); vietqrRefreshTimer = null; }
   }
-  if (typeof stopEnrollCamera === 'function') stopEnrollCamera();
+  if (typeof closeDatePicker === 'function') closeDatePicker();
   const myModalSeq = ++modalSeq;
   state.modalSeq = myModalSeq;
   $('#modalTitle').textContent = title;
   const form = $('#modalForm');
   form.innerHTML = `<div class="form-grid">${fieldsHtml}</div>${showSubmit ? '<div class="modal-actions"><button class="secondary" type="button" onclick="closeModal()">Đóng</button><button class="primary" type="submit">Lưu thông tin</button></div>' : ''}`;
+  if (typeof enhanceDatePickers === 'function') enhanceDatePickers(form);
   $('#modal').classList.remove('hidden');
   form.querySelectorAll('[data-money]').forEach((input) => {
     formatMoneyInput(input);
@@ -2809,6 +3295,7 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
   let saving = false;
   form.onsubmit = async (event) => {
     event.preventDefault();
+    if (typeof validateDateFields === 'function' && !validateDateFields(form)) return;
     if (saving) return;
     // Đóng modal lúc đang lưu rồi mở form khác lưu tiếp là lưu trùng
     // (thu tiền hai lần): một lượt lưu modal tại một thời điểm.
@@ -2821,10 +3308,17 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
     const data = Object.fromEntries(new FormData(form).entries());
     form.querySelectorAll('[data-money]').forEach((input) => { data[input.name] = moneyDigits(input.value); });
     document.querySelectorAll('#modalForm input[type="checkbox"]').forEach((input) => { data[input.name] = input.checked; });
-    try { await onSubmit(data); }
+    let submitResult;
+    try { submitResult = await onSubmit(data); }
     catch (error) { if (state.token === saveToken) toast(error.message, true); saving = false; modalSaving = false; if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu thông tin'; } return; }
     // Đăng xuất (hoặc đổi phiên) lúc đang lưu: kết quả phiên cũ không
     // đóng modal/tải lại/toast trên màn đăng nhập hay phiên người sau.
+    if (submitResult && submitResult.keepOpen) {
+      saving = false;
+      modalSaving = false;
+      if (saveButton) { saveButton.disabled = false; saveButton.textContent = 'Lưu thông tin'; }
+      return;
+    }
     if (state.token === saveToken) {
       if (myModalSeq === modalSeq) closeModal();
       try { await loadAll(); if (state.token === saveToken) toast('Đã lưu thành công'); }
@@ -2836,17 +3330,8 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
   };
 }
 
-let enrollStream = null;
-let enrollTimer = null;
-let enrollGen = 0;
-function stopEnrollCamera() {
-  enrollGen++;
-  enrollStream?.getTracks().forEach((track) => track.stop());
-  enrollStream = null;
-  if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
-}
-
 function closeModal() {
+  if (typeof closeDatePicker === 'function') closeDatePicker();
   if (state.pendingFaceEventId != null) {
     state.consumedFaceEvents = state.consumedFaceEvents || new Set();
     state.consumedFaceEvents.add(legacyId(state.pendingFaceEventId));
@@ -2862,7 +3347,8 @@ function closeModal() {
   vietqrSeq++;
   if (vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
   if (vietqrRefreshTimer) { clearTimeout(vietqrRefreshTimer); vietqrRefreshTimer = null; }
-  stopEnrollCamera();
+  clearTimeout(state.scannerResultTimer);
+  clearTimeout(state.scannerNoticeTimer);
   document.querySelector('.modal-card')?.classList.remove('wide');
   $('#modal').classList.add('hidden');
 }
@@ -2965,7 +3451,7 @@ function memberForm(member = {}, faceEvent = null) {
     <input type="hidden" name="expected_version" value="${member.version === null || member.version === undefined ? '' : nonnegativeInt(member.version)}" />
     <label>Họ tên<input name="full_name" value="${esc(cleanLegacyText(member.full_name))}" required /></label>
     <label>Số điện thoại<input name="phone" value="${esc(cleanLegacyText(member.phone))}" required /></label>
-    <label>Ngày sinh<input name="birth_date" type="date" value="${esc(legacyDateText(member.birth_date))}" /></label>
+    <label>Ngày sinh<input name="birth_date" type="text" data-date-picker data-date-max="today" value="${esc(legacyDateText(member.birth_date))}" /></label>
     <div class="avatar-field full">
       <span id="memberAvatarPreview">${avatarHtml(member.full_name || '?', member.avatar_path, 'member-avatar large')}</span>
       <label>Ảnh mặt hội viên<small id="memberAvatarHint">${safeAvatarPath(member.avatar_path) ? `Ảnh đã nhận từ máy quét${faceEvent ? ` · Ảnh quét lúc ${esc(legacyDateTimeText(faceEvent.occurred_at || faceEvent.created_at).slice(11, 16))}` : ''}. Chỉ cần hỏi tên và số điện thoại rồi lưu.` : 'Bảo khách đưa mặt vào máy quét trước, ảnh sẽ tự nhảy vào đây. Chưa quét thì lưu xong app sẽ chờ quét.'}</small></label>
@@ -3090,18 +3576,30 @@ let detailMember = null;
 let memberDetailSeq = 0;
 function showFaceEnroll(member) {
   if (!legacyId(member?.id)) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; }
-  openModal('Đăng ký mặt DAH-1017', `
-    <div class="face-enroll full">
-      ${avatarHtml(member.full_name, member.avatar_path, 'member-avatar large')}
-      <div>
-        <strong>${esc(cleanLegacyText(member.full_name) || 'Hội viên không tên')}</strong>
-        <p>Bảo hội viên đưa mặt vào máy DAH-1017 để đăng ký mặt. Máy tự tạo mã theo khuôn mặt, không cần nhập mã tay.</p>
-        <p>Đăng ký xong cho hội viên quét thử một lần. App đang chờ, nhận được mã máy gửi về sẽ tự gắn cho hội viên này và từ giờ quét là tự điểm danh.</p>
-      </div>
-    </div>`, async () => {}, false);
+  const hasFace = Boolean(cleanLegacyText(member.face_external_id));
+  const code = cleanLegacyText(member.face_external_id)
+    || cleanLegacyText(member.phone) || cleanLegacyText(member.code);
+  const enrollHtml = typeof scannerWaitHtml === 'function'
+    ? scannerWaitHtml({
+      subtitle: `Bảo hội viên <strong>${esc(cleanLegacyText(member.full_name) || 'Hội viên không tên')}</strong> nhìn thẳng vào máy DAH-1017 để ${hasFace ? 'đăng ký lại mặt, mẫu mới thay mẫu cũ' : 'đăng ký mặt'}. Mã trên máy: <strong>${esc(code)}</strong>. Nhận được mã app tự gắn cho hội viên này và từ giờ quét là tự điểm danh.`,
+      buttons: '<button class="secondary" type="button" onclick="closeModal()">Đóng</button>',
+    })
+    : '<div class="full"><p class="device-info">Bảo hội viên đưa mặt vào máy DAH-1017 để đăng ký mặt. App đang chờ, nhận được mã máy gửi về sẽ tự gắn cho hội viên này.</p></div>';
+  openModal(hasFace ? 'Đăng ký lại mặt DAH-1017' : 'Đăng ký mặt DAH-1017',
+    enrollHtml, async () => {}, false);
   // Đặt chờ gắn SAU openModal: openModal dọn pending của modal cũ.
   state.pendingFaceMemberId = legacyId(member.id);
   state.pendingFaceModalSeq = state.modalSeq;
+  // Gửi hồ sơ xuống máy + kích hoạt lấy mẫu cho đúng mã (best-effort,
+  // máy không hỗ trợ thì hướng dẫn đăng ký trên máy theo mã).
+  if (typeof api === 'function' && code) {
+    api('/api/lan-device/enroll', { method: 'POST',
+      body: JSON.stringify({ code, name: cleanLegacyText(member.full_name) }) })
+      .then((result) => {
+        if (state.pendingFaceMemberId === legacyId(member.id)
+            && result?.message) toast(result.message);
+      }).catch(() => {});
+  }
 }
 function latestUnknownFace() {
   const cutoff = Date.now() - 120000;
@@ -3183,7 +3681,8 @@ function discardPendingFace(eventId) {
   state.pendingNewMemberFaceSeq = state.modalSeq;
   toast('Đã xóa ảnh cũ, đang chờ khách thật quét lại');
 }
-function newMemberFromFace(eventId) {
+function newMemberFromFace(eventId, prefill) {
+  prefill = prefill || {};
   // Lượt quét đã cũ không còn trong danh sách: lấy lượt lạ mới nhất
   // thay thế là gắn mã/ảnh của người khác cho hội viên mới.
   const event = (eventId === '' || eventId === null || eventId === undefined)
@@ -3193,7 +3692,9 @@ function newMemberFromFace(eventId) {
     toast('Lượt quét không còn trong danh sách, bấm Làm mới rồi thử lại', true); return;
   }
   const image = event ? faceEventImage(event) : '';
-  openModal('Thêm hội viên', memberForm({ avatar_path: image }, event), async (data) => {
+  openModal('Thêm hội viên', memberForm({ full_name: prefill.full_name || '',
+    phone: prefill.phone || '', birth_date: prefill.birth_date || '',
+    avatar_path: image }, event), async (data) => {
     const token = state.token;
     const hadPlanOrTrial = Boolean(data.plan_id || Number(data.trial_days || 0) > 0);
     const member = await createMemberWithPlan(data);
@@ -3223,136 +3724,365 @@ function newMemberFromFace(eventId) {
   });
   state.pendingFaceEventId = event ? legacyId(event.id) : null;
 }
-function frameQuality(video) {
-  if (!video.videoWidth || video.readyState < 2) return { ok: false, message: 'Camera chưa bật, kiểm tra quyền camera trên trình duyệt' };
-  const canvas = document.createElement('canvas');
-  canvas.width = 160; canvas.height = 120;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(video, 0, 0, 160, 120);
-  const pixels = ctx.getImageData(0, 0, 160, 120).data;
-  let brightness = 0; let edges = 0; let count = 0;
-  for (let y = 0; y < 120; y += 2) {
-    for (let x = 0; x < 160; x += 2) {
-      const i = (y * 160 + x) * 4;
-      const gray = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
-      brightness += gray; count += 1;
-      if (x + 2 < 160) {
-        const j = (y * 160 + x + 2) * 4;
-        edges += Math.abs(gray - (pixels[j] + pixels[j + 1] + pixels[j + 2]) / 3);
-      }
-    }
-  }
-  brightness /= count;
-  const sharpness = edges / count;
-  if (brightness < 55) return { ok: false, message: 'Thiếu sáng, đưa mặt ra chỗ sáng hơn' };
-  if (brightness > 225) return { ok: false, message: 'Quá sáng, tránh ngược sáng' };
-  if (sharpness < 6) return { ok: false, message: 'Mặt chưa nét, đưa mặt gần camera hơn và giữ yên' };
-  let cBright = 0, cEdge = 0, cCount = 0;
-  for (let y = 0; y < 120; y += 2) {
-    for (let x = 0; x < 160; x += 2) {
-      const i = (y * 160 + x) * 4;
-      const gray = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
-      const inCenter = x >= 48 && x < 112 && y >= 24 && y < 96;
-      if (inCenter && x + 2 < 160) {
-        const j = (y * 160 + x + 2) * 4;
-        cEdge += Math.abs(gray - (pixels[j] + pixels[j + 1] + pixels[j + 2]) / 3);
-      }
-      if (inCenter) { cBright += gray; cCount += 1; }
-    }
-  }
-  const centerSharp = cEdge / Math.max(cCount, 1);
-  const centerBright = cBright / Math.max(cCount, 1);
-  if (centerBright < 55 || centerBright > 225) return { ok: false, message: 'Đưa mặt vào giữa khung, tránh tối hoặc chói ở giữa' };
-  if (centerSharp < 6) return { ok: false, message: 'Đưa mặt vào chính giữa khung và giữ yên cho nét' };
-  return { ok: true, message: 'Mặt đã nét, đang chụp…' };
-}
 function lanScannerConnected() {
   return state.lanDevice?.status === 'found' && Boolean(state.lanDevice?.device_ip);
 }
-function showLanEnroll() {
-  // Máy quét LAN đã kết nối: không mở camera laptop (khách tưởng
-  // chưa kết nối), hướng dẫn đưa mặt vào máy DAH-1017 và chờ sự
-  // kiện quét thật qua poll để gắn mã vào form thêm hội viên.
-  openModal('Quét mặt bằng máy DAH-1017', `
-    <div class="full">
-      <p class="device-info" style="margin:12px 0">Máy quét đã kết nối. Bảo khách đưa mặt vào máy DAH-1017 để đăng ký mặt. App đang chờ, nhận được lượt quét sẽ tự mở form thêm hội viên gắn sẵn mã và ảnh.</p>
-      <p id="lanEnrollStatus" class="device-info" style="margin:12px 0">Đang chờ máy quét…</p>
-      <div class="actions"><button class="primary" type="button" onclick="skipCameraEnroll()">Nhập tay</button><button class="secondary" type="button" onclick="closeModal()">Hủy</button></div>
-    </div>`, async () => {}, false);
-  state.pendingNewMemberFaceSeq = state.modalSeq;
+function scannerWaitHtml(options = {}) {
+  // Màn chờ quét mặt trên máy DAH-1017 (2026-12-14, Sếp lệnh gỡ
+  // hẳn camera máy tính, nền sáng không oval xanh trên nền đen):
+  // khung mặt DỌC đúng tỉ lệ, hiệu ứng quét nhẹ, trạng thái rõ.
+  // Chưa thấy máy thì hiện hướng dẫn cắm nguồn/LAN + nút Tìm lại;
+  // nhận được mặt qua poll sẽ tự chuyển form điền tên/SĐT.
+  const connected = lanScannerConnected();
+  const ip = cleanLegacyText(state.lanDevice?.device_ip);
+  const pillText = connected
+    ? `Đã kết nối máy quét${ip ? ` (${ip})` : ''}`
+    : 'Đang tìm máy quét trong mạng…';
+  const faceSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20.2c1.4-3.4 4-5 7.2-5s5.8 1.6 7.2 5"/></svg>';
+  return `
+    <div class="full scanner-enroll${connected ? '' : ' searching'}">
+      <div id="lanEnrollPill" class="scanner-pill ${connected ? 'connected' : 'searching'}"><span class="scanner-dot"></span><span id="lanEnrollPillText">${esc(pillText)}</span></div>
+      <div class="scanner-frame" id="scannerFrame" aria-hidden="true">
+        <span class="scanner-corner tl"></span><span class="scanner-corner tr"></span><span class="scanner-corner bl"></span><span class="scanner-corner br"></span>
+        <div class="scanner-oval" id="scannerOval">${faceSvg}</div>
+        <div class="scanner-line"></div>
+      </div>
+      <h4 id="scannerHeading">Đưa mặt vào máy quét</h4>
+      <p class="scanner-sub" id="scannerSub">${options.subtitle || 'Bảo khách nhìn thẳng vào máy DAH-1017, giữ mặt trong khung vài giây. Nhận được mặt, app hiện ảnh để xem rồi bấm Dùng ảnh này điền tên và số điện thoại.'}</p>
+      <p id="lanEnrollWaiting" class="scanner-waiting"><span class="scanner-spinner"></span>${connected ? 'Đang chờ lượt quét…' : 'Đang tìm máy quét, vẫn chờ được lượt quét…'}</p>
+      <div id="lanEnrollGuide" class="scanner-guide${connected ? ' hidden' : ''}">
+        <strong>Chưa thấy máy quét, kiểm tra nhanh:</strong>
+        <ul>
+          <li>Máy quét đã cắm nguồn và màn hình đang sáng.</li>
+          <li>Dây mạng LAN đã cắm chặt vào máy quét và modem/switch.</li>
+          <li>Máy quét và máy tính dùng chung một mạng LAN/Wi-Fi.</li>
+        </ul>
+      </div>
+      <div class="actions scanner-actions" id="scannerActions">
+        <button id="lanEnrollRetry" class="primary${connected ? ' hidden' : ''}" type="button" onclick="retryLanEnroll(this)">Tìm lại máy quét</button>
+        ${options.buttons || '<button class="secondary" type="button" onclick="manualMemberEntry()">Nhập tay không quét</button><button class="secondary" type="button" onclick="closeModal()">Hủy</button>'}
+      </div>
+    </div>`;
 }
-async function showCameraEnroll() {
-  if (lanScannerConnected()) { showLanEnroll(); return; }
-  openModal('Quét mặt hội viên mới', `
-    <div class="full">
-      <div class="face-frame"><video id="enrollVideo" autoplay playsinline muted style="width:100%;border-radius:16px;background:#0f172a"></video><div class="face-guide"></div></div>
-      <p id="enrollStatus" class="device-info" style="margin:12px 0">Đang mở camera… Đưa mặt vào giữa khung, đủ sáng và giữ yên để ảnh nét, sau này máy mới nhận diện đúng.</p>
-      <div class="actions"><button class="primary" type="button" onclick="skipCameraEnroll()">Nhập tay không quét camera</button><button class="secondary" type="button" onclick="closeModal()">Hủy</button></div>
-    </div>`, async () => {}, false);
-  const enrollToken = state.token;
-  const enrollModalSeq = state.modalSeq;
-  const video = $('#enrollVideo');
-  const status = $('#enrollStatus');
-  const myEnrollGen = ++enrollGen;
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-    if (myEnrollGen !== enrollGen) { stream.getTracks().forEach((track) => track.stop()); return; }
-    enrollStream = stream;
-    video.srcObject = enrollStream;
-    enrollStream.getTracks().forEach((track) => track.addEventListener('ended', () => {
-      if (enrollTimer) { clearInterval(enrollTimer); enrollTimer = null; }
-      status.textContent = 'Camera đã tắt, bật lại camera rồi bấm Thêm hội viên để quét lại.';
-    }));
-  } catch {
-    status.textContent = 'Không mở được camera trên máy này. Bấm "Nhập tay không quét camera", hoặc bảo khách đưa mặt vào máy DAH-1017.';
+function updateLanEnrollModal() {
+  // Poll cập nhật trạng thái máy quét lúc modal đang mở: pill,
+  // hướng dẫn và nút Tìm lại đổi theo, không phải đóng mở lại modal.
+  const pill = typeof document !== 'undefined' ? document.querySelector('#lanEnrollPill') : null;
+  if (!pill) return;
+  if (document.querySelector('.scanner-enroll.received')) return;
+  const connected = lanScannerConnected();
+  const ip = cleanLegacyText(state.lanDevice?.device_ip);
+  pill.className = `scanner-pill ${connected ? 'connected' : 'searching'}`;
+  const pillText = document.querySelector('#lanEnrollPillText');
+  if (pillText) {
+    pillText.textContent = connected
+      ? `Đã kết nối máy quét${ip ? ` (${ip})` : ''}`
+      : 'Đang tìm máy quét trong mạng…';
+  }
+  document.querySelector('.scanner-enroll')?.classList.toggle('searching', !connected);
+  document.querySelector('#lanEnrollGuide')?.classList.toggle('hidden', connected);
+  document.querySelector('#lanEnrollRetry')?.classList.toggle('hidden', connected);
+  const waiting = document.querySelector('#lanEnrollWaiting');
+  if (waiting && !(state.scannerNoticeText
+      && Date.now() < (state.scannerNoticeUntil || 0))) {
+    waiting.innerHTML = `<span class="scanner-spinner"></span>${connected ? 'Đang chờ lượt quét…' : 'Đang tìm máy quét, vẫn chờ được lượt quét…'}`;
+  }
+}
+async function retryLanEnroll(button) {
+  if (button) { button.disabled = true; button.textContent = 'Đang tìm…'; }
+  try { await lanScan(''); } finally {
+    if (button && document.body.contains(button)) {
+      button.disabled = false;
+      button.textContent = 'Tìm lại máy quét';
+    }
+    updateLanEnrollModal();
+  }
+}
+function showScannerNotice(message) {
+  // Máy trả lượt không dùng được cho khách mới (nhận diện hội viên
+  // cũ, chưa đọc được mặt, nhiều mặt cùng lúc): báo ngay trong
+  // modal và giữ trạng thái chờ, không đóng modal.
+  state.scannerNoticeText = message;
+  state.scannerNoticeUntil = Date.now() + 6000;
+  const wrap = document.querySelector('.scanner-enroll');
+  if (!wrap || wrap.classList.contains('received')) return;
+  wrap.classList.add('notice');
+  const waiting = document.querySelector('#lanEnrollWaiting');
+  if (waiting) {
+    waiting.innerHTML = `<span class="scanner-notice-icon">!</span>${esc(message)}`;
+  }
+  clearTimeout(state.scannerNoticeTimer);
+  state.scannerNoticeTimer = setTimeout(() => {
+    document.querySelector('.scanner-enroll')?.classList.remove('notice');
+    updateLanEnrollModal();
+  }, 6000);
+}
+function continueScannerResult(eventId) {
+  clearTimeout(state.scannerResultTimer);
+  if (state.scannerResultSeq !== state.modalSeq) return;
+  state.scannerResultSeq = null;
+  const changedPerson = Boolean(state.faceDiscarded);
+  state.faceDiscarded = false;
+  const session = state.enrollSession;
+  if (session) {
+    // Luồng chuẩn: dùng ảnh xong quét thử nhận diện 1 lần, máy
+    // nhận đúng người mới mở form gói/thanh toán để lưu.
+    const event = (state.faceEvents || []).find(
+      (item) => legacyId(item.id) === legacyId(eventId));
+    session.stage = 'test';
+    session.eventId = legacyId(eventId);
+    session.eventCode = cleanLegacyText(event?.external_member_id);
+    state.pendingNewMemberFaceSeq = state.modalSeq;
+    const heading = document.querySelector('#scannerHeading');
+    if (heading) heading.textContent = 'Quét thử nhận diện';
+    const sub = document.querySelector('#scannerSub');
+    if (sub) {
+      sub.textContent = `Bảo ${session.name || 'khách'} nhìn thẳng vào máy DAH-1017 một lần nữa. Máy nhận đúng người app tự mở form chọn gói và thanh toán.`;
+    }
+    const waiting = document.querySelector('#lanEnrollWaiting');
+    if (waiting) {
+      waiting.innerHTML = '<span class="scanner-spinner"></span>Đang chờ máy nhận diện…';
+    }
+    const actions = document.querySelector('#scannerActions');
+    if (actions) {
+      actions.innerHTML = `<button class="primary" type="button" onclick="confirmTestScan()">Máy đã nhận đúng — tiếp tục</button><button class="secondary" type="button" onclick="discardScannerResult(${legacyId(eventId)})">Quét lại từ đầu</button><button class="secondary" type="button" onclick="cancelEnrollSession()">Hủy đăng ký</button>`;
+    }
+    toast('Đã dùng ảnh này, bảo khách quét thử một lần');
     return;
   }
-  let goodFrames = 0;
-  enrollTimer = setInterval(async () => {
-    if (state.token !== enrollToken || state.modalSeq !== enrollModalSeq) { stopEnrollCamera(); return; }
-    if (!video.videoWidth) return;
-    const quality = frameQuality(video);
-    status.textContent = quality.message;
-    goodFrames = quality.ok ? goodFrames + 1 : 0;
-    if (goodFrames >= 3) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 480; canvas.height = 360;
-      canvas.getContext('2d').drawImage(video, 0, 0, 480, 360);
-      const image = canvas.toDataURL('image/jpeg', 0.85);
-      stopEnrollCamera();
-      // Mã đủ dài để không trùng mã mặt đã gắn (trùng là quét camera
-      // thành điểm danh cho hội viên khác), và chỉ lấy đúng lượt vừa
-      // chụp theo mã, không vớ mặt lạ khác vừa quét ở máy DAHAHI.
-      const code = `FACE-${Date.now().toString(36)}-${Math.floor(100000 + Math.random() * 900000)}`;
-      await api('/api/face-events', { method: 'POST', body: JSON.stringify({ external_member_id: code, attenImage: image }) }).catch(() => null);
-      try { await loadAll(); } catch { /* báo rõ ở dưới thay vì unhandled rejection */ }
-      // Đổi phiên hoặc modal đã bị thay/đóng lúc chụp: không mở form
-      // thêm hội viên của phiên cũ đè lên màn hình hiện tại.
-      if (state.token !== enrollToken || state.modalSeq !== enrollModalSeq) return;
-      const event = state.faceEvents.find((item) => item.external_member_id === code);
-      if (event) newMemberFromFace(event.id);
-      else { status.textContent = 'Chưa nhận được ảnh vừa chụp do lỗi tải dữ liệu, bấm Thêm hội viên để chụp lại.'; toast('Chưa nhận được ảnh vừa chụp, bấm Thêm hội viên để chụp lại', true); }
-    }
-  }, 500);
+  newMemberFromFace(eventId);
+  if (changedPerson) toast('Đã nhận mặt khách mới, ảnh đã đổi sang người vừa quét');
 }
-function skipCameraEnroll() {
-  stopEnrollCamera();
-  openModal('Thêm hội viên', memberForm(), async (data) => {
-    const member = await createMemberWithPlan(data);
+function confirmTestScan() {
+  // Lượt quét thử trong 30 giây có thể bị server gộp trùng với
+  // lượt lấy mẫu nên poll không thấy sự kiện mới: lễ tân nhìn màn
+  // hình máy thấy nhận đúng người thì xác nhận tiếp tục. Poll
+  // nhận đúng mã trước thì tự chuyển, không cần bấm nút này.
+  const session = state.enrollSession;
+  if (!session || session.stage !== 'test') return;
+  const prefill = { full_name: session.name, phone: session.phone,
+    birth_date: session.birthDate };
+  const eventId = session.eventId;
+  state.enrollSession = null;
+  clearTimeout(state.enrollTimeoutTimer);
+  state.pendingNewMemberFaceSeq = null;
+  toast('Máy đã nhận đúng người, điền gói và thanh toán để lưu');
+  newMemberFromFace(eventId, prefill);
+}
+function cancelScannerResult() {
+  if (state.enrollSession) cancelEnrollSession();
+  else closeModal();
+}
+async function cancelEnrollSession(reason = '') {
+  // Hủy/timeout: dọn hồ sơ chờ trên máy, không để người rác; bỏ
+  // ảnh/mã chờ, không tạo hội viên trùng khi làm lại.
+  const session = state.enrollSession;
+  state.enrollSession = null;
+  clearTimeout(state.enrollTimeoutTimer);
+  if (session?.eventId) {
+    state.consumedFaceEvents = state.consumedFaceEvents || new Set();
+    state.consumedFaceEvents.add(legacyId(session.eventId));
+  }
+  closeModal();
+  if (session?.code && typeof api === 'function') {
+    try {
+      const result = await api('/api/lan-device/delete-user',
+        { method: 'POST', body: JSON.stringify({ code: session.code }) });
+      toast(reason || `Đã hủy đăng ký. ${result?.message || ''}`.trim());
+      return;
+    } catch { /* máy không nhận lệnh: vẫn báo đã hủy phía app */ }
+  }
+  toast(reason || 'Đã hủy đăng ký mặt');
+}
+function discardScannerResult(eventId) {
+  // Ảnh vừa nhận là người cũ quét nhầm: bỏ lượt này, quay lại màn
+  // chờ quét cho khách thật, ảnh đã xóa không hiện lại.
+  clearTimeout(state.scannerResultTimer);
+  state.scannerResultSeq = null;
+  state.consumedFaceEvents = state.consumedFaceEvents || new Set();
+  state.consumedFaceEvents.add(legacyId(eventId));
+  state.faceDiscarded = true;
+  if (state.enrollSession) {
+    state.enrollSession.stage = 'waiting';
+    state.enrollSession.eventId = null;
+    state.enrollSession.eventCode = '';
+    // Kích hoạt lại lấy mẫu cho đúng mã sau khi bỏ ảnh mờ/sai người.
+    if (typeof api === 'function') {
+      api('/api/lan-device/enroll', { method: 'POST',
+        body: JSON.stringify({ code: state.enrollSession.code,
+          name: state.enrollSession.name }) }).catch(() => {});
+    }
+  }
+  showLanEnroll();
+  toast('Đã bỏ ảnh vừa nhận, bảo khách đưa mặt vào máy quét lại');
+}
+function showScannerResult(event) {
+  // Kết quả sống từ máy quét: hiện ảnh/mã máy gửi về rõ trong modal
+  // để lễ tân xem, bấm "Dùng ảnh này" mới chuyển form điền tên/SĐT,
+  // "Quét lại" bỏ ảnh+mã vừa nhận và chờ quét lại, lặp nhiều lần.
+  // Giao thức 4370 không cấp
+  // hình trực tiếp soi gương màn hình máy; ảnh chỉ có khi máy đẩy
+  // kèm sự kiện, không có ảnh thì hiện mã mặt máy trả về.
+  const wrap = document.querySelector('.scanner-enroll');
+  if (!wrap) { newMemberFromFace(event.id); return; }
+  clearTimeout(state.scannerResultTimer);
+  clearTimeout(state.scannerNoticeTimer);
+  state.scannerNoticeText = '';
+  wrap.classList.remove('searching', 'notice');
+  wrap.classList.add('received');
+  const pill = document.querySelector('#lanEnrollPill');
+  if (pill) pill.className = 'scanner-pill connected';
+  const pillText = document.querySelector('#lanEnrollPillText');
+  if (pillText) pillText.textContent = 'Đã nhận mặt từ máy quét';
+  const image = typeof faceEventImage === 'function' ? faceEventImage(event) : '';
+  const oval = document.querySelector('#scannerOval');
+  if (oval && image) {
+    oval.innerHTML = `<img src="${esc(image)}" alt="Ảnh mặt máy quét gửi về" />`;
+  }
+  const heading = document.querySelector('#scannerHeading');
+  if (heading) heading.textContent = 'Đã nhận mặt';
+  const code = cleanLegacyText(event.external_member_id);
+  const when = legacyDateTimeText(event.occurred_at || event.created_at);
+  // Máy báo chất lượng thấp (quality/score trong payload) hoặc ảnh
+  // gửi về quá nhỏ/mờ: gợi ý quét lại ngay thay vì lưu ảnh xấu.
+  let qualityHint = '';
+  try {
+    const raw = JSON.parse(event.raw_payload || '{}');
+    const quality = Number(raw.quality ?? raw.score ?? raw.confidence);
+    if (Number.isFinite(quality) && quality > 0
+        && quality < (quality <= 1 ? 0.6 : 60)) {
+      qualityHint = ' Máy báo chất lượng ảnh thấp, nên bấm Quét lại.';
+    }
+  } catch { /* payload không phải JSON: bỏ qua gợi ý chất lượng */ }
+  if (!qualityHint && image.startsWith('data:image') && image.length < 9000) {
+    qualityHint = ' Ảnh máy gửi về khá nhỏ, có thể mờ — nên bấm Quét lại cho rõ mặt.';
+  }
+  const sub = document.querySelector('#scannerSub');
+  if (sub) {
+    sub.textContent = `Mã mặt ${code}${when ? ` · ${when}` : ''}. `
+      + (image
+        ? 'Xem ảnh máy quét gửi về: rõ mặt, đúng người thì bấm Dùng ảnh này; mờ, nhắm mắt hoặc sai người thì Quét lại.'
+        : 'Máy không gửi kèm ảnh, app giữ mã mặt này để gắn cho hội viên. Đúng người thì bấm Dùng ảnh này, sai người thì Quét lại.')
+      + qualityHint;
+  }
+  const waiting = document.querySelector('#lanEnrollWaiting');
+  if (waiting) {
+    waiting.innerHTML = '<span class="scanner-check">✓</span>Kết quả từ máy DAH-1017';
+  }
+  document.querySelector('#lanEnrollGuide')?.classList.add('hidden');
+  const actions = document.querySelector('#scannerActions');
+  if (actions) {
+    actions.innerHTML = `<button class="primary" type="button" onclick="continueScannerResult(${legacyId(event.id)})">Dùng ảnh này</button><button class="secondary" type="button" onclick="discardScannerResult(${legacyId(event.id)})">Quét lại</button><button class="secondary" type="button" onclick="cancelScannerResult()">Hủy</button>`;
+  }
+  // Không tự chuyển form: chỉ lưu khi lễ tân bấm Dùng ảnh này rồi
+  // lưu hội viên; Quét lại bỏ kết quả này và chờ lượt mới.
+  state.scannerResultSeq = state.modalSeq;
+  if (state.enrollSession) state.enrollSession.stage = 'result';
+}
+function showLanEnroll() {
+  // Màn chờ lấy mẫu trên máy DAH-1017 theo phiên đăng ký (tên/SĐT
+  // đã nhập, mã trên máy = SĐT app cấp). Chưa thấy máy vẫn hiện
+  // trạng thái đang tìm + hướng dẫn + Tìm lại + Nhập tay; mất kết
+  // nối giữa chừng giữ nguyên phiên chờ, nối lại poll tự đối chiếu
+  // kết quả, không tạo trùng. Không có camera máy tính.
+  const session = state.enrollSession;
+  const options = session ? {
+    subtitle: `Đăng ký mặt cho <strong>${esc(session.name)}</strong> · mã trên máy <strong>${esc(session.code)}</strong>. ${esc(session.message || 'Bảo khách nhìn thẳng vào máy DAH-1017, giữ mặt trong khung vài giây.')}`,
+    buttons: '<button class="secondary" type="button" onclick="manualMemberEntry()">Nhập tay không quét</button><button class="secondary" type="button" onclick="cancelEnrollSession()">Hủy đăng ký</button>',
+  } : {};
+  openModal('Quét mặt bằng máy DAH-1017',
+    scannerWaitHtml(options), async () => {}, false);
+  state.pendingNewMemberFaceSeq = state.modalSeq;
+}
+function manualMemberEntry(prefill = null) {
+  // Không có máy quét vẫn thêm hội viên bằng tay; mặt chỉ lấy từ
+  // máy DAH-1017, lưu xong app mở màn chờ đăng ký mặt trên máy.
+  const session = state.enrollSession;
+  const data = prefill || (session
+    ? { full_name: session.name, phone: session.phone,
+        birth_date: session.birthDate } : {});
+  state.enrollSession = null;
+  clearTimeout(state.enrollTimeoutTimer);
+  openModal('Thêm hội viên', memberForm(data), async (formData) => {
+    const member = await createMemberWithPlan(formData);
     scheduleAfterModal(() => showFaceEnroll(member));
     return member;
   });
 }
+function normalizeEnrollPhone(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.startsWith('84') && digits.length >= 11) {
+    digits = `0${digits.slice(2)}`;
+  }
+  if (digits.length === 9 && '35789'.includes(digits[0])) {
+    digits = `0${digits}`;
+  }
+  return digits;
+}
 function newMember() {
   const unknown = latestUnknownFace();
-  if (unknown) { newMemberFromFace(unknown.id); return; }
-  // Có máy quét LAN thì chờ quét thật, không có mới dùng camera
-  // laptop dự phòng.
-  if (lanScannerConnected()) { showLanEnroll(); return; }
-  showCameraEnroll();
+  if (unknown && !state.enrollSession) {
+    newMemberFromFace(unknown.id);
+    return;
+  }
+  // Luồng chuẩn phòng gym (Sếp chốt 2026-12-14): nhập tên/SĐT
+  // trước, kiểm tra trùng SĐT/trùng mặt, app cấp mã trên máy =
+  // SĐT, gửi hồ sơ xuống máy + kích hoạt đăng ký mặt, khách nhìn
+  // máy lấy mẫu, ảnh mờ Quét lại, Dùng ảnh này xong quét thử
+  // nhận diện đúng người mới lưu hội viên + gói + thanh toán.
+  openModal('Thêm hội viên', `
+    <label>Họ tên<input name="full_name" required /></label>
+    <label>Số điện thoại<input name="phone" required /></label>
+    <label>Ngày sinh<input name="birth_date" type="text" data-date-picker data-date-max="today" /></label>
+    <p class="device-info full">Bước 1: nhập tên và số điện thoại. App kiểm tra trùng, cấp mã trên máy quét bằng số điện thoại rồi gửi hồ sơ xuống máy DAH-1017 để đăng ký mặt. Chọn gói và thanh toán sau khi quét thử nhận diện đúng người.</p>
+    <div class="actions full">
+      <button class="secondary" type="button" onclick="manualMemberEntry({full_name: this.form.elements.full_name.value, phone: this.form.elements.phone.value, birth_date: this.form.elements.birth_date.value})">Nhập tay không quét</button>
+    </div>`, async (data) => {
+    const name = cleanLegacyText(data.full_name);
+    const phone = normalizeEnrollPhone(data.phone);
+    if (!name || phone.length < 9) {
+      throw new Error('Nhập họ tên và số điện thoại hợp lệ');
+    }
+    const dupPhone = (state.members || []).find((member) =>
+      normalizeEnrollPhone(member.phone) === phone);
+    if (dupPhone) {
+      throw new Error(`Số điện thoại đã có hồ sơ: ${cleanLegacyText(dupPhone.full_name)} — mở hồ sơ cũ, không tạo trùng`);
+    }
+    const dupFace = typeof findMemberByFaceCode === 'function'
+      ? findMemberByFaceCode(phone) : null;
+    if (dupFace) {
+      throw new Error(`Mã mặt ${phone} đã gắn cho hội viên ${cleanLegacyText(dupFace.full_name)} — một mặt không gắn hai hội viên`);
+    }
+    state.enrollSession = { name, phone, code: phone,
+      birthDate: data.birth_date || '', stage: 'waiting',
+      eventId: null, eventCode: '', message: '' };
+    try {
+      const result = await api('/api/lan-device/enroll',
+        { method: 'POST',
+          body: JSON.stringify({ code: phone, name }) });
+      if (state.enrollSession) {
+        state.enrollSession.message = result?.message || '';
+      }
+    } catch {
+      if (state.enrollSession) {
+        state.enrollSession.message = `Chưa gửi được hồ sơ xuống máy: đăng ký mặt trên máy theo mã ${phone}.`;
+      }
+    }
+    showLanEnroll();
+    // Timeout 3 phút không có kết quả: dọn hồ sơ chờ trên máy.
+    clearTimeout(state.enrollTimeoutTimer);
+    state.enrollTimeoutTimer = setTimeout(() => {
+      if (state.enrollSession) {
+        cancelEnrollSession('Hết thời gian chờ quét, đã hủy và dọn hồ sơ chờ trên máy');
+      }
+    }, 180000);
+    return { keepOpen: true };
+  });
+  const submit = document.querySelector('#modalForm button[type="submit"]');
+  if (submit) submit.textContent = 'Tiếp tục quét mặt';
 }
-function editMember(id) { const memberId = legacyId(id); const m = state.members.find((x) => legacyId(x.id) === memberId && memberId > 0) || (detailMember && legacyId(detailMember.id) === memberId && memberId > 0 ? detailMember : null); if (!m) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; } openModal('Sửa hội viên', memberForm(m), (data) => api(`/api/members/${memberId}`, { method: 'PUT', body: JSON.stringify(data) })); }
-async function deleteMember(id) { const memberId = legacyId(id); if (!state.members.some((m) => legacyId(m.id) === memberId && memberId > 0) && !(typeof detailMember !== 'undefined' && detailMember && legacyId(detailMember.id) === memberId && memberId > 0)) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; } if (!confirm('Xóa hội viên này? Lịch sử vẫn được giữ.')) return; await runActionOnce(`delete-member-${memberId}`, async () => { try { await api(`/api/members/${memberId}`, { method: 'DELETE' }); await reloadAfterAction('Đã xóa'); } catch (error) { if (state.token) toast(error.message, true); } }); }
+function editMember(id) { const memberId = legacyId(id); const m = state.members.find((x) => legacyId(x.id) === memberId && memberId > 0) || (detailMember && legacyId(detailMember.id) === memberId && memberId > 0 ? detailMember : null); if (!m) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; } openModal('Sửa hội viên', memberForm(m), async (data) => { const wasLocked = typeof memberLockedBool === 'function' ? memberLockedBool(m.is_locked) : legacyBool(m.is_locked); const locking = Boolean(data.is_locked) && !wasLocked; if (locking && !confirm('Tạm khóa hội viên này? Mẫu mặt trên máy quét sẽ bị xóa/vô hiệu, mở khóa phải đăng ký mặt lại.')) throw new Error('Đã hủy khóa hội viên'); const result = await api(`/api/members/${memberId}`, { method: 'PUT', body: JSON.stringify(data) }); if (locking) { const code = cleanLegacyText(m.face_external_id) || cleanLegacyText(m.phone); if (code) { try { const del = await api('/api/lan-device/delete-user', { method: 'POST', body: JSON.stringify({ code }) }); if (del?.message) scheduleAfterModal(() => toast(del.message), 450); } catch { scheduleAfterModal(() => toast('Đã khóa hội viên nhưng chưa xóa được mẫu mặt trên máy — xóa tay trên máy', true), 450); } } } return result; }); }
+async function deleteMember(id) { const memberId = legacyId(id); if (!state.members.some((m) => legacyId(m.id) === memberId && memberId > 0) && !(typeof detailMember !== 'undefined' && detailMember && legacyId(detailMember.id) === memberId && memberId > 0)) { toast('Chưa có dữ liệu hội viên, bấm Làm mới rồi thử lại', true); return; } const member = state.members.find((x) => legacyId(x.id) === memberId) || detailMember; if (!confirm('Xóa hội viên này? Lịch sử vẫn được giữ, mẫu mặt trên máy quét sẽ bị xóa.')) return; await runActionOnce(`delete-member-${memberId}`, async () => { try { await api(`/api/members/${memberId}`, { method: 'DELETE' }); const code = cleanLegacyText(member?.face_external_id) || cleanLegacyText(member?.phone); let note = ''; if (code) { try { const del = await api('/api/lan-device/delete-user', { method: 'POST', body: JSON.stringify({ code }) }); note = del?.message || ''; } catch { note = 'Chưa xóa được mẫu mặt trên máy — xóa tay trên máy'; } } await reloadAfterAction(note ? `Đã xóa hội viên. ${note}` : 'Đã xóa'); } catch (error) { if (state.token) toast(error.message, true); } }); }
 
 function planForm(plan = {}) {
   return `
@@ -3391,8 +4121,8 @@ function promotionForm(promotion = {}) {
     <input type="hidden" name="expected_version" value="${nonnegativeInt(promotionNumber(promotion.version))}" />
     <label>Tên chương trình<input name="name" value="${esc(cleanLegacyText(promotion.name))}" required /></label>
     <label>Áp dụng cho gói<select name="plan_id">${planOptionsWithAll(promotion.plan_id || '', cleanLegacyText(promotion.plan_name))}</select></label>
-    <label>Từ ngày<input name="start_date" type="date" value="${esc(legacyDateText(promotion.start_date))}" required /></label>
-    <label>Đến ngày<input name="end_date" type="date" value="${esc(legacyDateText(promotion.end_date))}" required /></label>
+    <label>Từ ngày<input name="start_date" type="text" data-date-picker value="${esc(legacyDateText(promotion.start_date))}" required /></label>
+    <label>Đến ngày<input name="end_date" type="text" data-date-picker value="${esc(legacyDateText(promotion.end_date))}" required /></label>
     <label>Loại ưu đãi<select name="benefit_type" onchange="togglePromotionFields(this, true)">${unknownBenefit}
       <option value="discount_percent" ${benefitType === 'discount_percent' ? 'selected' : ''}>Giảm theo %</option>
       <option value="discount_fixed" ${benefitType === 'discount_fixed' ? 'selected' : ''}>Giảm tiền cố định</option>
@@ -3516,7 +4246,7 @@ function newSubscription(memberId = '', planId = '', promotionId = '') {
   }
   if (!state.members.length) { toast('Chưa có hội viên nào, hãy thêm hội viên trước'); newMember(); return; }
   if (!state.plans.filter((p) => planIsActive(p)).length) { toast('Chưa có gói tập đang mở bán, hãy tạo gói tập trước'); showPage('plans'); newPlan(); return; }
-  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="date" value="${localDateText(new Date())}" onchange="updateSubscriptionPreview()" /></label><label id="subscriptionPromotionField">Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label>${manualBonusField()}<p id="subscriptionPreview" class="device-info full"></p>${paymentChoiceFields('paid_amount')}`, async (data) => {
+  openModal('Đăng ký gói', `<label>Hội viên<select name="member_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${memberOptions(memberId)}</select></label><label>Gói tập<select name="plan_id" onchange="updateSubscriptionPreview(true, this.form.dataset.promotionId || '')">${planOptions(planId)}</select></label><label>Ngày bắt đầu<input name="start_date" type="text" data-date-picker value="${localDateText(new Date())}" onchange="updateSubscriptionPreview()" /></label><label id="subscriptionPromotionField">Khuyến mại<select name="promotion_id" onchange="this.form.dataset.promotionId = this.value === '' ? 'none' : this.value; updateSubscriptionPreview()">${promotionOptions(promotionId, memberId, planId)}</select></label>${manualBonusField()}<p id="subscriptionPreview" class="device-info full"></p>${paymentChoiceFields('paid_amount')}`, async (data) => {
     const created = await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ member_id: Number(data.member_id), plan_id: Number(data.plan_id), start_date: data.start_date, promotion_id: data.promotion_id === '' ? null : Number(data.promotion_id), manual_bonus_days: Number(data.manual_bonus_days || 0) }) });
     const settled = await settleInvoicePayment(created.id, data, 'paid_amount').catch((error) => { scheduleAfterModal(() => toast(`Đã đăng ký gói, nhưng thu tiền ngay lỗi: ${error.message} — thu lại ở trang Thanh toán`, true), 450); return 'error'; });
     if (settled !== 'qr' && settled !== 'partial') scheduleAfterModal(() => openMemberDetail(created.member_id));
@@ -4054,7 +4784,7 @@ async function openMemberDetail(memberId) {
         <button class="primary small-btn" type="button" onclick="closeModal(); ${isLead ? `convertDayTicketLead(${legacyId(m.id)})` : `newSubscription(${legacyId(m.id)})`}">${isLead ? 'Đăng ký gói thành hội viên' : 'Đăng ký / gia hạn gói'}</button>
         ${isTrainer ? '' : `<button class="secondary small-btn" type="button" onclick="closeModal(); ${debtInvoice ? `newPayment(${legacyId(debtInvoice.id)})` : `toast('Hội viên không còn công nợ')`}">Thu tiền</button>`}
         <button class="secondary small-btn" type="button" onclick="closeModal(); ${detail.open_checkin ? `checkout(${legacyId(detail.open_checkin.id)})` : `quickCheckinMember(${legacyId(m.id)})`}">${detail.open_checkin ? 'Check-out' : 'Check-in'}</button>
-        ${isLead ? '' : `<button class="secondary small-btn" type="button" onclick="showFaceEnroll(detailMember)">Đăng ký mặt</button>`}
+        ${isLead ? '' : `<button class="secondary small-btn" type="button" onclick="showFaceEnroll(detailMember)">${cleanLegacyText(m.face_external_id) ? 'Đăng ký lại mặt' : 'Đăng ký mặt'}</button>`}
         ${sub || m.trial_until ? '' : `<button class="secondary small-btn" type="button" onclick="startTrialPrompt(${legacyId(m.id)})">Cho tập thử</button>`}
         <button class="secondary small-btn" type="button" onclick="addMeasurementPrompt(${legacyId(m.id)})">Nhập chỉ số</button>
         <button class="secondary small-btn" type="button" onclick="editMember(${legacyId(m.id)})">Sửa hồ sơ</button>
@@ -4106,11 +4836,6 @@ function logout() {
   globalSearchSeq++; bellSeq++;
   detailMember = null;
   globalSearchResults = []; globalSearchQuery = ''; globalSearchResultsQuery = '';
-  // Camera quầy cũng tắt, không để đèn camera sáng ở màn đăng nhập.
-  cameraGen++;
-  cameraStream?.getTracks().forEach((track) => track.stop());
-  cameraStream = null;
-  $('#cameraBox')?.classList.add('hidden');
   Object.assign(state, {
     members: [], plans: [], promotions: [], subscriptions: [], invoices: [],
     payments: [], checkins: [], faceEvents: [], trainers: [], ptSessions: [],
@@ -4362,8 +5087,6 @@ async function saveDahahi(event) {
   finally { dahahiSaving = false; }
 }
 $('#dahahiForm').addEventListener('submit', saveDahahi);
-let cameraStream = null;
-let cameraGen = 0;
 async function lanScan(ip) {
   const token = state.token;
   const el = $('#lanDeviceStatus'); if (el) el.textContent = 'Đang tìm máy quét…';
@@ -4428,13 +5151,16 @@ function setReportRange(kind) {
   const form = $('#reportForm');
   const now = new Date();
   const iso = (d) => localDateText(d);
-  if (kind === 'today') { form.elements.from.value = iso(now); form.elements.to.value = iso(now); }
-  if (kind === 'month') { form.elements.from.value = iso(new Date(now.getFullYear(), now.getMonth(), 1)); form.elements.to.value = iso(now); }
-  if (kind === 'year') { form.elements.from.value = iso(new Date(now.getFullYear(), 0, 1)); form.elements.to.value = iso(now); }
+  const setReportDate = (field, value) => { if (typeof setDateFieldValue === 'function') setDateFieldValue(field, value); else field.value = value; };
+  if (kind === 'today') { setReportDate(form.elements.from, iso(now)); setReportDate(form.elements.to, iso(now)); }
+  if (kind === 'month') { setReportDate(form.elements.from, iso(new Date(now.getFullYear(), now.getMonth(), 1))); setReportDate(form.elements.to, iso(now)); }
+  if (kind === 'year') { setReportDate(form.elements.from, iso(new Date(now.getFullYear(), 0, 1))); setReportDate(form.elements.to, iso(now)); }
   form.requestSubmit();
 }
+enhanceDatePickers(document);
 $('#reportForm').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!validateDateFields(event.target)) return;
   const data = Object.fromEntries(new FormData(event.target).entries());
   try {
     if (await loadReport(data.from || '', data.to || '')) renderReports();
@@ -4469,4 +5195,9 @@ async function checkFirstSetup() {
   } catch { /* app cũ/mạng lỗi: giữ màn đăng nhập thường */ }
 }
 if (state.token && state.user) enterApp();
-else if (state.token || state.user) { state.token = ''; state.user = null; removeStored('qlgym_token'); removeStored('qlgym_user'); checkFirstSetup(); }
+else {
+  if (state.token || state.user) { state.token = ''; state.user = null; removeStored('qlgym_token'); removeStored('qlgym_user'); }
+  // Cài mới chưa có token vẫn phải kiểm tra first-run để hiện màn
+  // tạo mật khẩu quản trị, không thì không đăng nhập được lần đầu.
+  checkFirstSetup();
+}

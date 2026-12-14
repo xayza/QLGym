@@ -250,14 +250,13 @@ const money = (v) => `${Number(v || 0).toLocaleString('vi-VN')}đ`;
     }
   });
 
-  await check('poll trả sai dạng không vỡ + camera không reset mốc poll', async () => {
+  await check('poll trả sai dạng không vỡ + không còn camera máy tính', async () => {
     const state = { token: 't', lastFaceEventId: 5, pendingFaceMemberId: null, scanToastQueue: [], scanToastShowing: false };
     async function api() { return { error: 'lạ' }; }
     eval(grab(/async function pollFaceEventsOnce\(\) \{[\s\S]*?\n\}/));
     await pollFaceEventsOnce();
-    const camera = grab(/async function showCameraEnroll\(\) \{[\s\S]*?\n\}/);
-    if (camera.includes('state.lastFaceEventId = null')) {
-      throw new Error('camera chụp xong reset mốc poll: lượt quét mới bị nuốt toast');
+    if (src.includes('getUserMedia') || src.includes('showCameraEnroll')) {
+      throw new Error('bản khách còn luồng camera máy tính');
     }
   });
 

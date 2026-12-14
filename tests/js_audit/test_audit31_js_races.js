@@ -165,9 +165,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // --- Race còn lại: camera hủy lúc đang xin quyền, modal đóng/mở lại
   // lúc đang lưu, tìm kiếm toàn app trả về sai thứ tự, localStorage hỏng ---
-  check('camera enroll hủy lúc chờ quyền', () => {
-    const fn = grab(/async function showCameraEnroll\(\) \{[\s\S]*?\n\}/);
-    if (!/enrollGen/.test(fn)) throw new Error('showCameraEnroll không có generation chống stream mồ côi');
+  check('không còn camera máy tính', () => {
+    if (src.includes('getUserMedia') || src.includes('showCameraEnroll')) {
+      throw new Error('bản khách còn luồng camera máy tính');
+    }
   });
   check('modal lưu xong không đóng modal mới', () => {
     const fn = grab(/function openModal\(title, fieldsHtml, onSubmit, showSubmit = true\) \{[\s\S]*?\n\}/);

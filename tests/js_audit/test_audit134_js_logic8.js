@@ -146,7 +146,7 @@ const helpers = () => HELPERS.map(grab).join('\n');
     async function createMemberWithPlan() { return { id: 1 }; }
     async function api() { return {}; }
     function scheduleAfterModal() {}
-    eval([helpers(), grab(/function newMemberFromFace\(eventId\) \{[\s\S]*?\n\}/)].join('\n'));
+    eval([helpers(), grab(/function newMemberFromFace\(eventId[^)]*\) \{[\s\S]*?\n\}/)].join('\n'));
     newMemberFromFace(999);
     if (modalOpened !== 0) throw new Error('lượt đã cũ mở form gắn mã lượt mới nhất của người khác');
     if (!toastText) throw new Error('không báo lượt quét đã cũ');
