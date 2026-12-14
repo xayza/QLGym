@@ -16,4 +16,9 @@ if (html.includes('simulateScanBtn') || src.includes('simulateScanBtn')) {
   throw new Error('bản giao khách còn nút quét giả lập');
 }
 if (html.includes('admin123')) throw new Error('còn mật khẩu mặc định trên giao diện');
+for (const needle of ['/api/lan-device/live-view',
+  '/api/lan-device/live-frame?t=', 'Hình trực tiếp từ máy quét',
+  'Máy chưa cấp hình trực tiếp', 'stopScannerLive']) {
+  if (!src.includes(needle)) throw new Error('app.js thiếu ' + needle);
+}
 console.log('lan device OK');

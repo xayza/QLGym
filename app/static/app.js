@@ -219,6 +219,7 @@ const state = {
   pendingFaceMemberId: null,
   pendingFaceModalSeq: null,
   pendingNewMemberFaceSeq: null,
+  scannerLive: null,
   modalSeq: 0,
   lastFaceEventId: null,
   scanToastTimer: null,
@@ -1203,13 +1204,14 @@ async function loadAll(scanOnly = false) {
       if (myLoadSeq !== loadAllSeq) return false;
       throw error;
     }
-    const [members, memberSearchResults, checkins, checkinSearchResults, faceEvents, notifications, dayTickets] = scanData;
+    const [members, memberSearchResults, checkins, checkinSearchResults, faceEvents, notifications, dayTickets, lanDevice] = scanData;
     // Chỉ bỏ khi đã có lượt quét/full MỚI HƠN áp dữ liệu quét rồi (hoặc
     // đổi phiên): lượt full bắt đầu trước mà về sau vẫn áp phần full
     // của nó ở nhánh dưới, không bị lượt quét chen ngang hủy cả lượt.
     if (state.token !== loadToken || myLoadSeq <= (loadAll.scanAppliedSeq || 0)) return false;
     loadAll.scanAppliedSeq = myLoadSeq;
-    Object.assign(state, { members: asList(members), memberSearchResults: Array.isArray(memberSearchResults) ? asList(memberSearchResults) : null, checkins: asList(checkins), checkinSearchResults: Array.isArray(checkinSearchResults) ? asList(checkinSearchResults) : null, faceEvents: asList(faceEvents), ...(bellStillMine() ? { notifications: asList(notifications) } : {}), ...(dayTickets && typeof dayTickets === 'object' && !Array.isArray(dayTickets) ? { dayTickets } : {}) });
+    Object.assign(state, { members: asList(members), memberSearchResults: Array.isArray(memberSearchResults) ? asList(memberSearchResults) : null, checkins: asList(checkins), checkinSearchResults: Array.isArray(checkinSearchResults) ? asList(checkinSearchResults) : null, faceEvents: asList(faceEvents), ...(bellStillMine() ? { notifications: asList(notifications) } : {}), ...(dayTickets && typeof dayTickets === 'object' && !Array.isArray(dayTickets) ? { dayTickets } : {}), ...(lanDevice && typeof lanDevice === 'object' && !Array.isArray(lanDevice) ? { lanDevice } : {}) });
+    if (typeof updateLanEnrollModal === 'function') updateLanEnrollModal();
     if (state.lastFaceEventId === null) state.lastFaceEventId = Math.max(0, ...state.faceEvents.map((e) => legacyId(e.id)));
     renderAll();
     return true;
@@ -1239,6 +1241,7 @@ async function loadAll(scanOnly = false) {
       isTrainer ? Promise.resolve([]) : api('/api/products'),
       isTrainer ? Promise.resolve([]) : api('/api/sales'),
       isTrainer ? Promise.resolve(null) : api('/api/day-tickets').catch(() => state.dayTickets),
+      isTrainer ? Promise.resolve(null) : api('/api/lan-device').catch(() => state.lanDevice),
     ]);
   } catch (error) {
     if (myLoadSeq !== loadAllSeq) return false;
@@ -3271,6 +3274,7 @@ function openModal(title, fieldsHtml, onSubmit, showSubmit = true) {
   state.pendingFaceMemberId = null;
   state.pendingFaceModalSeq = null;
   state.pendingNewMemberFaceSeq = null;
+  if (typeof stopScannerLive === 'function') stopScannerLive();
   if (typeof vietqrSeq !== 'undefined') {
     vietqrSeq++;
     if (typeof vietqrTimer !== 'undefined' && vietqrTimer) { clearInterval(vietqrTimer); vietqrTimer = null; }
@@ -3349,6 +3353,7 @@ function closeModal() {
   if (vietqrRefreshTimer) { clearTimeout(vietqrRefreshTimer); vietqrRefreshTimer = null; }
   clearTimeout(state.scannerResultTimer);
   clearTimeout(state.scannerNoticeTimer);
+  if (typeof stopScannerLive === 'function') stopScannerLive();
   document.querySelector('.modal-card')?.classList.remove('wide');
   $('#modal').classList.add('hidden');
 }
@@ -3590,6 +3595,7 @@ function showFaceEnroll(member) {
   // Đặt chờ gắn SAU openModal: openModal dọn pending của modal cũ.
   state.pendingFaceMemberId = legacyId(member.id);
   state.pendingFaceModalSeq = state.modalSeq;
+  if (typeof startScannerLive === 'function') startScannerLive();
   // Gửi hồ sơ xuống máy + kích hoạt lấy mẫu cho đúng mã (best-effort,
   // máy không hỗ trợ thì hướng dẫn đăng ký trên máy theo mã).
   if (typeof api === 'function' && code) {
@@ -3742,10 +3748,17 @@ function scannerWaitHtml(options = {}) {
   return `
     <div class="full scanner-enroll${connected ? '' : ' searching'}">
       <div id="lanEnrollPill" class="scanner-pill ${connected ? 'connected' : 'searching'}"><span class="scanner-dot"></span><span id="lanEnrollPillText">${esc(pillText)}</span></div>
-      <div class="scanner-frame" id="scannerFrame" aria-hidden="true">
+      <div class="scanner-frame" id="scannerFrame">
+        <img id="scannerLiveImg" class="scanner-live-img hidden" alt="Hình trực tiếp từ máy quét" />
         <span class="scanner-corner tl"></span><span class="scanner-corner tr"></span><span class="scanner-corner bl"></span><span class="scanner-corner br"></span>
         <div class="scanner-oval" id="scannerOval">${faceSvg}</div>
         <div class="scanner-line"></div>
+        <div id="scannerLiveBadge" class="scanner-live-badge hidden"><span class="scanner-live-dot"></span>Hình trực tiếp từ máy quét</div>
+      </div>
+      <p id="scannerLiveStatus" class="scanner-live-status">Đang dò hình trực tiếp từ máy quét…</p>
+      <div id="scannerLiveActions" class="scanner-live-actions hidden">
+        <button class="secondary" type="button" onclick="retryScannerLive(this)">Thử lại hình trực tiếp</button>
+        <button class="secondary" type="button" onclick="exportLanDiagnostics(this)">Xuất chẩn đoán</button>
       </div>
       <h4 id="scannerHeading">Đưa mặt vào máy quét</h4>
       <p class="scanner-sub" id="scannerSub">${options.subtitle || 'Bảo khách nhìn thẳng vào máy DAH-1017, giữ mặt trong khung vài giây. Nhận được mặt, app hiện ảnh để xem rồi bấm Dùng ảnh này điền tên và số điện thoại.'}</p>
@@ -3763,6 +3776,149 @@ function scannerWaitHtml(options = {}) {
         ${options.buttons || '<button class="secondary" type="button" onclick="manualMemberEntry()">Nhập tay không quét</button><button class="secondary" type="button" onclick="closeModal()">Hủy</button>'}
       </div>
     </div>`;
+}
+function stopScannerLive() {
+  // Dừng làm mới khung hình khi đóng modal/chuyển kết quả/mở modal
+  // khác: interval sót lại tải hình máy quét vô ích và ghi đè modal mới.
+  if (state.scannerLive?.timer) clearInterval(state.scannerLive.timer);
+  state.scannerLive = null;
+}
+function scannerLiveEls() {
+  if (typeof document === 'undefined') return {};
+  return {
+    wrap: document.querySelector('.scanner-enroll'),
+    img: document.querySelector('#scannerLiveImg'),
+    badge: document.querySelector('#scannerLiveBadge'),
+    status: document.querySelector('#scannerLiveStatus'),
+    actions: document.querySelector('#scannerLiveActions'),
+  };
+}
+function showScannerLiveUnsupported(note) {
+  const els = scannerLiveEls();
+  if (state.scannerLive?.timer) clearInterval(state.scannerLive.timer);
+  state.scannerLive = { ...(state.scannerLive || {}), timer: null,
+    mode: 'unsupported', lastTryAt: Date.now() };
+  els.wrap?.classList.remove('live');
+  els.img?.classList.add('hidden');
+  els.badge?.classList.add('hidden');
+  if (els.status) {
+    els.status.textContent = note
+      || 'Máy chưa cấp hình trực tiếp qua LAN — vẫn chờ lượt quét như thường, bảo khách nhìn vào màn hình máy quét.';
+    els.status.classList.remove('hidden');
+  }
+  els.actions?.classList.remove('hidden');
+}
+function refreshScannerLiveFrame() {
+  const live = state.scannerLive;
+  const els = scannerLiveEls();
+  if (!live || live.mode !== 'live' || !els.img) return;
+  const now = Date.now();
+  // Khung trước chưa về (máy chậm/mất hình): không dồn request,
+  // quá 2 giây mới thử khung mới để tự nối lại.
+  if (live.loading && now - (live.lastSetAt || 0) < 2000) return;
+  live.loading = true;
+  live.lastSetAt = now;
+  els.img.src = `/api/lan-device/live-frame?t=${now}`;
+}
+async function startScannerLive(force = false) {
+  // Mở modal quét là tự dò hình trực tiếp: máy cấp snapshot/MJPEG
+  // thì hiện hình thật làm mới ~3 khung/giây qua proxy (cookie
+  // đăng nhập sẵn có), không cấp thì ghi rõ + nút xuất chẩn đoán.
+  const els = scannerLiveEls();
+  if (!els.img || typeof api !== 'function') return;
+  stopScannerLive();
+  const seq = state.modalSeq;
+  state.scannerLive = { timer: null, mode: 'probing',
+    lastTryAt: Date.now(), lastOkAt: 0, loading: false };
+  if (els.status) {
+    els.status.textContent = 'Đang dò hình trực tiếp từ máy quét…';
+    els.status.classList.remove('hidden');
+  }
+  els.actions?.classList.add('hidden');
+  let result;
+  try {
+    result = await api('/api/lan-device/live-view'
+      + (force ? '?refresh=1' : ''));
+  } catch {
+    result = null;
+  }
+  if (seq !== state.modalSeq || !state.scannerLive
+      || state.scannerLive.mode !== 'probing') return;
+  const current = scannerLiveEls();
+  if (!current.img) return;
+  if (!result?.supported) {
+    showScannerLiveUnsupported(result?.note
+      ? `${result.note} Vẫn chờ lượt quét như thường, bảo khách nhìn vào màn hình máy quét.`
+      : '');
+    return;
+  }
+  state.scannerLive.mode = 'live';
+  state.scannerLive.lastOkAt = Date.now();
+  current.wrap?.classList.add('live');
+  current.img.classList.remove('hidden');
+  current.badge?.classList.remove('hidden');
+  if (current.status) {
+    current.status.textContent = 'Hình trực tiếp từ máy quét — bảo khách đưa mặt vào khung oval.';
+    current.status.classList.remove('hidden');
+  }
+  current.actions?.classList.add('hidden');
+  current.img.onload = () => {
+    const live = state.scannerLive;
+    if (!live || live.mode !== 'live') return;
+    live.loading = false;
+    live.lastOkAt = Date.now();
+    const now = scannerLiveEls();
+    now.wrap?.classList.add('live');
+    now.img?.classList.remove('hidden');
+    now.badge?.classList.remove('hidden');
+    if (now.status) {
+      now.status.textContent = 'Hình trực tiếp từ máy quét — bảo khách đưa mặt vào khung oval.';
+    }
+    now.actions?.classList.add('hidden');
+  };
+  current.img.onerror = () => {
+    const live = state.scannerLive;
+    if (!live || live.mode !== 'live') return;
+    live.loading = false;
+    // Mất hình: interval tự thử lại; quá lâu không có khung mới
+    // thì hiện ghi chú + nút Thử lại/Xuất chẩn đoán.
+    if (Date.now() - (live.lastOkAt || 0) > 6000) {
+      const now = scannerLiveEls();
+      if (now.status) {
+        now.status.textContent = 'Mất hình trực tiếp từ máy quét, đang tự nối lại…';
+        now.status.classList.remove('hidden');
+      }
+      now.actions?.classList.remove('hidden');
+    }
+  };
+  refreshScannerLiveFrame();
+  state.scannerLive.timer = setInterval(refreshScannerLiveFrame, 350);
+}
+async function retryScannerLive(button) {
+  if (button) { button.disabled = true; button.textContent = 'Đang dò lại…'; }
+  try { await startScannerLive(true); } finally {
+    if (button && document.body.contains(button)) {
+      button.disabled = false;
+      button.textContent = 'Thử lại hình trực tiếp';
+    }
+  }
+}
+async function exportLanDiagnostics(button) {
+  if (button) button.disabled = true;
+  try {
+    const result = await api('/api/lan-device/diagnostics');
+    const blob = new Blob([result.content || ''],
+      { type: 'text/plain;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = result.filename || 'qlgym-chan-doan-lan.txt';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch (error) { toast(error.message, true); } finally {
+    if (button && document.body.contains(button)) {
+      button.disabled = false;
+    }
+  }
 }
 function updateLanEnrollModal() {
   // Poll cập nhật trạng thái máy quét lúc modal đang mở: pill,
@@ -3782,6 +3938,11 @@ function updateLanEnrollModal() {
   document.querySelector('.scanner-enroll')?.classList.toggle('searching', !connected);
   document.querySelector('#lanEnrollGuide')?.classList.toggle('hidden', connected);
   document.querySelector('#lanEnrollRetry')?.classList.toggle('hidden', connected);
+  if (connected && state.scannerLive?.mode === 'unsupported'
+      && Date.now() - (state.scannerLive.lastTryAt || 0) > 15000
+      && typeof startScannerLive === 'function') {
+    startScannerLive(true);
+  }
   const waiting = document.querySelector('#lanEnrollWaiting');
   if (waiting && !(state.scannerNoticeText
       && Date.now() < (state.scannerNoticeUntil || 0))) {
@@ -3847,6 +4008,9 @@ function continueScannerResult(eventId) {
     if (actions) {
       actions.innerHTML = `<button class="primary" type="button" onclick="confirmTestScan()">Máy đã nhận đúng — tiếp tục</button><button class="secondary" type="button" onclick="discardScannerResult(${legacyId(eventId)})">Quét lại từ đầu</button><button class="secondary" type="button" onclick="cancelEnrollSession()">Hủy đăng ký</button>`;
     }
+    const oval = document.querySelector('#scannerOval');
+    if (oval) oval.innerHTML = '';
+    if (typeof startScannerLive === 'function') startScannerLive();
     toast('Đã dùng ảnh này, bảo khách quét thử một lần');
     return;
   }
@@ -3925,6 +4089,12 @@ function showScannerResult(event) {
   // kèm sự kiện, không có ảnh thì hiện mã mặt máy trả về.
   const wrap = document.querySelector('.scanner-enroll');
   if (!wrap) { newMemberFromFace(event.id); return; }
+  if (typeof stopScannerLive === 'function') stopScannerLive();
+  wrap.classList.remove('live');
+  document.querySelector('#scannerLiveImg')?.classList.add('hidden');
+  document.querySelector('#scannerLiveBadge')?.classList.add('hidden');
+  document.querySelector('#scannerLiveStatus')?.classList.add('hidden');
+  document.querySelector('#scannerLiveActions')?.classList.add('hidden');
   clearTimeout(state.scannerResultTimer);
   clearTimeout(state.scannerNoticeTimer);
   state.scannerNoticeText = '';
@@ -3993,6 +4163,7 @@ function showLanEnroll() {
   openModal('Quét mặt bằng máy DAH-1017',
     scannerWaitHtml(options), async () => {}, false);
   state.pendingNewMemberFaceSeq = state.modalSeq;
+  if (typeof startScannerLive === 'function') startScannerLive();
 }
 function manualMemberEntry(prefill = null) {
   // Không có máy quét vẫn thêm hội viên bằng tay; mặt chỉ lấy từ
@@ -5099,17 +5270,8 @@ async function lanScan(ip) {
 }
 $('#lanScanBtn')?.addEventListener('click', () => runActionOnce('lan-scan', () => lanScan('')));
 $('#lanManualBtn')?.addEventListener('click', () => runActionOnce('lan-manual', () => lanScan($('#lanManualIp')?.value?.trim() || '')));
-$('#lanDiagnosticsBtn')?.addEventListener('click', () => runActionOnce('lan-diagnostics', async () => {
-  try {
-    const result = await api('/api/lan-device/diagnostics');
-    const blob = new Blob([result.content || ''], { type: 'text/plain;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = result.filename || 'qlgym-chan-doan-lan.txt';
-    link.click();
-    URL.revokeObjectURL(link.href);
-  } catch (error) { toast(error.message, true); }
-}));
+$('#lanDiagnosticsBtn')?.addEventListener('click', () => runActionOnce('lan-diagnostics',
+  () => exportLanDiagnostics()));
 $('#updateCheckBtn')?.addEventListener('click', () => runActionOnce('update-check', async () => {
   const status = $('#updateStatus');
   try {

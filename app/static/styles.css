@@ -2526,6 +2526,65 @@ tbody tr:last-child td {
   height: 100%;
   object-fit: cover;
 }
+/* Hình trực tiếp từ máy quét (2026-12-14): ảnh thật phủ khung,
+   oval hướng dẫn mặt chồng lên, nhãn rõ nguồn hình. */
+.scanner-live-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scanner-enroll.live .scanner-oval {
+  background: transparent;
+  box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.12);
+}
+.scanner-enroll.live .scanner-oval svg {
+  display: none;
+}
+.scanner-live-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(6, 78, 59, 0.88);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 750;
+  white-space: nowrap;
+  z-index: 2;
+}
+.scanner-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  animation: scanner-dot-pulse 1.6s ease-in-out infinite;
+}
+.scanner-live-status {
+  margin: 12px auto 0;
+  max-width: 470px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.scanner-live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.scanner-live-actions button {
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 12px;
+}
 .scanner-enroll.searching .scanner-oval {
   border-color: rgba(245, 158, 11, 0.95);
   box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.1), inset 0 0 34px rgba(245, 158, 11, 0.14);

@@ -459,6 +459,19 @@ class QLGymHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_jpeg(self, body: bytes) -> None:
+        """Một khung hình trực tiếp từ máy quét: không cache, chỉ
+        phiên đăng nhập (Bearer hoặc cookie cho thẻ <img>) xem được."""
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def send_csv(self, filename: str, rows: list[dict], fieldnames: list[str] | None = None) -> None:
         import csv
         import io
@@ -1045,6 +1058,36 @@ class QLGymHandler(BaseHTTPRequestHandler):
             self.send_json({"needs_setup": needs,
                             "app_version": APP_VERSION})
             return
+        if path == "/api/lan-device/live-frame":
+            # Hình trực tiếp từ máy quét: thẻ <img> không gửi được
+            # Bearer nên nhận cả cookie đăng nhập như /faces; chưa
+            # đăng nhập và PT đều bị chặn, xét lại phiên sau khi
+            # lấy khung (khóa tài khoản giữa chừng không gửi hình).
+            bearer = _bearer_token(self.headers.get("Authorization", ""))
+            tokens = ([bearer] if bearer else []) + _cookie_tokens(
+                self.headers.get("Cookie", ""))
+            user = next((candidate for candidate in
+                         (get_token_user(token) for token in tokens)
+                         if candidate is not None), None)
+            if user is None:
+                raise PermissionError("Chưa đăng nhập")
+            if user.get("role") == "trainer":
+                _audit_access_denied(user, path)
+                raise PermissionError("PT không có quyền xem hình máy quét")
+            with db_session() as conn:
+                frame = lan_device.fetch_live_frame(conn)
+            fresh = next((candidate for candidate in
+                          (get_token_user(token) for token in tokens)
+                          if candidate is not None), None)
+            if fresh is None or fresh.get("id") != user.get("id") \
+                    or fresh.get("role") != user.get("role"):
+                raise PermissionError("Chưa đăng nhập")
+            if frame is None:
+                self.send_json(
+                    {"error": "Máy chưa cấp hình trực tiếp"}, 503)
+                return
+            self.send_jpeg(frame)
+            return
         user = self.require_user()
         bearer = _bearer_token(self.headers.get("Authorization", ""))
 
@@ -1281,6 +1324,15 @@ class QLGymHandler(BaseHTTPRequestHandler):
                 result = lan_device.device_status(
                     conn, port=self.server.server_address[1],
                     include_raw=user.get("role") == "admin")
+            elif path == "/api/lan-device/live-view":
+                if user.get("role") == "trainer":
+                    _audit_access_denied(user, path, conn)
+                    raise PermissionError(
+                        "PT không có quyền xem hình máy quét")
+                result = lan_device.live_view_status(
+                    conn,
+                    force=str(query.get("refresh", "")).lower()
+                    in ("1", "true", "yes"))
             elif path == "/api/lan-device/diagnostics":
                 if user.get("role") == "trainer":
                     _audit_access_denied(user, path, conn)

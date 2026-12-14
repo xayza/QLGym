@@ -20,6 +20,8 @@ import json
 import re
 import socket
 import sqlite3
+import ssl
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -187,96 +189,583 @@ def _now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+# ---------- Hình trực tiếp từ máy quét qua LAN (2026-12-14) ----------
+# Sếp lệnh: modal quét hiện hình THẬT từ máy qua LAN, khách không
+# nhập gì, không khung minh họa giả. App tự dò trên IP máy quét đã
+# phát hiện (chỉ IP private): HTTP(S) snapshot/MJPEG các endpoint
+# phổ biến (Dahua trước), RTSP OPTIONS/DESCRIBE ghi SDP/codec vào
+# chẩn đoán. KHÔNG thử mật khẩu/credential nào: endpoint đòi đăng
+# nhập (401) thì ghi nhận rồi bỏ qua. Tìm được snapshot/MJPEG thì
+# lưu nguồn vào app_settings và proxy từng khung JPEG cho modal;
+# máy chỉ có RTSP (thường H264) thì báo trung thực chưa xem được
+# vì thư viện chuẩn không giải mã H264.
 LIVE_IMAGE_PORTS = (554, 8554)
-SNAPSHOT_PATHS = ("/snapshot.jpg", "/cgi-bin/snapshot.cgi",
-                  "/ISAPI/Streaming/channels/101/picture",
-                  "/onvif/device_service", "/snap.jpg",
-                  "/cgi-bin/currentpic.cgi")
+LIVE_HTTP_PORTS = ((80, "http"), (8080, "http"), (8000, "http"),
+                   (443, "https"), (5000, "http"))
+LIVE_PROBE_PORTS = (80, 8080, 8000, 443, 5000, 554, 8554, 37777)
+SNAPSHOT_PATHS = (
+    "/cgi-bin/snapshot.cgi?channel=1",
+    "/cgi-bin/mjpg/video.cgi?channel=1&subtype=1",
+    "/cgi-bin/currentpic.cgi",
+    "/snapshot.jpg",
+    "/snap.jpg",
+    "/jpg/image.jpg",
+    "/video",
+    "/mjpeg",
+    "/stream",
+    "/live.jpg",
+    "/ISAPI/Streaming/channels/101/picture",
+    "/onvif/snapshot",
+)
+RTSP_PATHS = ("/", "/cam/realmonitor?channel=1&subtype=1",
+              "/cam/realmonitor?channel=1&subtype=0",
+              "/av0_0", "/live", "/stream1")
+LIVE_PROBE_TTL_SECONDS = 30.0
+LIVE_REPROBE_MIN_SECONDS = 10.0
+_LIVE_FRAME_MAX_BYTES = 3 * 1024 * 1024
+_LIVE_STREAM_MAX_BYTES = 4 * 1024 * 1024
+_LIVE_PROBE_LOCK = threading.Lock()
 
 
-def _http_get_head(ip: str, port: int, path: str,
-                   timeout: float = 0.8) -> tuple[int, str, bytes]:
-    """GET cắt ngắn cho chẩn đoán ảnh chụp: trả mã, content-type và
-    ít byte đầu để nhận diện JPEG/PNG, không tải ảnh lớn."""
-    with socket.create_connection((ip, port), timeout=timeout) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(
-            f"GET {path} HTTP/1.0\r\nHost: {ip}\r\n"
-            "Accept: image/jpeg,image/png\r\nConnection: close\r\n\r\n"
-            .encode())
-        chunks = []
-        total = 0
-        while total < 8192:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-    raw = b"".join(chunks)
-    head, _, body = raw.partition(b"\r\n\r\n")
+def _extract_jpeg(data: bytes) -> bytes | None:
+    """Khung JPEG đầu tiên trọn vẹn (SOI..EOI) trong dữ liệu."""
+    start = data.find(b"\xff\xd8")
+    if start < 0:
+        return None
+    end = data.find(b"\xff\xd9", start + 2)
+    if end < 0:
+        return None
+    return data[start:end + 2]
+
+
+class _BufferedSocket:
+    """Đọc socket có đệm + trần thời gian, dùng chung cho HTTP/RTSP."""
+
+    def __init__(self, sock: socket.socket, deadline: float):
+        self.sock = sock
+        self.deadline = deadline
+        self.buf = bytearray()
+        self.eof = False
+
+    def _fill(self) -> bool:
+        if self.eof:
+            return False
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("quá thời gian chờ máy quét")
+        self.sock.settimeout(remaining)
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            self.eof = True
+            return False
+        self.buf.extend(chunk)
+        return True
+
+    def read_until(self, sep: bytes, cap: int) -> bytes:
+        while True:
+            at = self.buf.find(sep)
+            if at >= 0:
+                out = bytes(self.buf[:at + len(sep)])
+                del self.buf[:at + len(sep)]
+                return out
+            if len(self.buf) > cap:
+                raise ValueError("phần đầu phản hồi quá lớn")
+            if not self._fill():
+                out = bytes(self.buf)
+                self.buf.clear()
+                return out
+
+    def read_some(self, limit: int) -> bytes:
+        if not self.buf and not self._fill():
+            return b""
+        out = bytes(self.buf[:limit])
+        del self.buf[:limit]
+        return out
+
+    def read_exact(self, count: int) -> bytes:
+        while len(self.buf) < count and self._fill():
+            pass
+        out = bytes(self.buf[:count])
+        del self.buf[:count]
+        return out
+
+    def read_line(self, cap: int = 8192) -> bytes:
+        return self.read_until(b"\r\n", cap)
+
+
+def _parse_headers(head: bytes) -> tuple[int, dict]:
     text = head.decode("utf-8", errors="ignore")
-    match = re.search(r"HTTP/\S+\s+(\d+)", text)
-    ctype = re.search(r"content-type:\s*([^\r\n;]+)", text,
-                      re.IGNORECASE)
-    return (int(match.group(1)) if match else 0,
-            ctype.group(1).strip().lower() if ctype else "", body[:64])
+    lines = text.split("\r\n")
+    match = re.search(r"\s(\d{3})\b", lines[0]) if lines else None
+    headers = {}
+    for line in lines[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            headers[name.strip().lower()] = value.strip()
+    return (int(match.group(1)) if match else 0), headers
+
+
+def _body_chunks(reader: _BufferedSocket, headers: dict):
+    """Sinh từng mẩu thân phản hồi, tự gỡ chunked/Content-Length."""
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        while True:
+            size_line = reader.read_line().strip().split(b";")[0]
+            try:
+                size = int(size_line or b"0", 16)
+            except ValueError:
+                return
+            if size <= 0:
+                # Trailer (nếu có) tới dòng trống; không chờ lâu.
+                try:
+                    while reader.read_line() not in (b"\r\n", b""):
+                        pass
+                except Exception:
+                    pass
+                return
+            remaining = size
+            while remaining > 0:
+                chunk = reader.read_some(min(remaining, 65536))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+                yield chunk
+            reader.read_exact(2)  # CRLF sau mỗi chunk
+        return
+    length = headers.get("content-length", "")
+    if length.isdigit():
+        remaining = int(length)
+        while remaining > 0:
+            chunk = reader.read_some(min(remaining, 65536))
+            if not chunk:
+                return
+            remaining -= len(chunk)
+            yield chunk
+        return
+    while True:
+        chunk = reader.read_some(65536)
+        if not chunk:
+            return
+        yield chunk
+
+
+def _connect_device(ip: str, scheme: str, port: int,
+                    deadline: float) -> socket.socket:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("quá thời gian chờ máy quét")
+    sock = socket.create_connection((ip, port), timeout=remaining)
+    if scheme == "https":
+        # Máy nội bộ chứng chỉ tự ký: bỏ qua verify CHỈ cho IP
+        # private đã phát hiện (caller đã kiểm is_private_ip).
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        sock.settimeout(max(0.1, deadline - time.monotonic()))
+        sock = context.wrap_socket(sock, server_hostname=ip)
+    return sock
+
+
+def _http_fetch_frame(ip: str, scheme: str, port: int, path: str,
+                      timeout: float = 1.5) -> dict:
+    """GET một endpoint hình không mật khẩu, trả 1 khung JPEG trọn
+    vẹn nếu có. Snapshot: đọc hết thân (trần byte). MJPEG: đọc tới
+    hết khung JPEG đầu tiên rồi đóng, không giữ luồng."""
+    result = {"status": 0, "content_type": "", "frame": None,
+              "kind": "", "error": ""}
+    deadline = time.monotonic() + max(0.2, timeout)
+    try:
+        with _connect_device(ip, scheme, port, deadline) as sock:
+            reader = _BufferedSocket(sock, deadline)
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            sock.sendall(
+                f"GET {path} HTTP/1.1\r\nHost: {ip}:{port}\r\n"
+                "Accept: image/jpeg,multipart/x-mixed-replace\r\n"
+                "Connection: close\r\n\r\n".encode())
+            head = reader.read_until(b"\r\n\r\n", 16384)
+            status, headers = _parse_headers(head)
+            result["status"] = status
+            result["content_type"] = headers.get(
+                "content-type", "").split(";")[0].strip().lower()
+            if status != 200:
+                return result
+            is_mjpeg = "multipart" in result["content_type"]
+            cap = (_LIVE_STREAM_MAX_BYTES if is_mjpeg
+                   else _LIVE_FRAME_MAX_BYTES)
+            body = bytearray()
+            declared = headers.get("content-length", "")
+            declared = int(declared) if declared.isdigit() else 0
+            for chunk in _body_chunks(reader, headers):
+                body.extend(chunk)
+                if is_mjpeg:
+                    frame = _extract_jpeg(bytes(body))
+                    if frame is not None:
+                        result["frame"] = frame
+                        result["kind"] = "mjpeg"
+                        return result
+                elif declared and len(body) >= declared:
+                    # Snapshot đủ Content-Length: lấy nguyên thân
+                    # (tránh cắt ở EOI của ảnh thu nhỏ nhúng EXIF).
+                    whole = bytes(body[:declared])
+                    frame = whole if whole.startswith(b"\xff\xd8") \
+                        and whole.rstrip().endswith(b"\xff\xd9") \
+                        else _extract_jpeg(whole)
+                    if frame is not None:
+                        result["frame"] = frame
+                        result["kind"] = "snapshot"
+                    return result
+                elif not declared and len(body) > 4096 \
+                        and body.startswith(b"\xff\xd8") \
+                        and bytes(body).rstrip().endswith(b"\xff\xd9"):
+                    # Không Content-Length mà máy giữ kết nối mở:
+                    # thân đã trọn một JPEG thì lấy luôn, không chờ
+                    # tới timeout.
+                    result["frame"] = bytes(body)
+                    result["kind"] = "snapshot"
+                    return result
+                if len(body) > cap:
+                    result["error"] = "khung hình quá lớn"
+                    return result
+                if not is_mjpeg and len(body) > 8192 \
+                        and b"\xff\xd8" not in body:
+                    # Trang HTML/JSON không phải hình: bỏ sớm.
+                    return result
+            frame = _extract_jpeg(bytes(body))
+            if frame is not None:
+                result["frame"] = frame
+                result["kind"] = "mjpeg" if is_mjpeg else "snapshot"
+            return result
+    except Exception as exc:  # cổng đóng, TLS hỏng, timeout...
+        result["error"] = str(exc)[:120] or exc.__class__.__name__
+        return result
+
+
+def _rtsp_request(ip: str, port: int, method: str, path: str,
+                  timeout: float) -> dict:
+    """OPTIONS/DESCRIBE không mật khẩu; ghi mã + codec SDP."""
+    entry = {"port": port, "method": method, "path": path,
+             "status": 0, "codec": "", "error": ""}
+    deadline = time.monotonic() + max(0.2, timeout)
+    try:
+        with _connect_device(ip, "rtsp", port, deadline) as sock:
+            reader = _BufferedSocket(sock, deadline)
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            sock.sendall(
+                f"{method} rtsp://{ip}:{port}{path} RTSP/1.0\r\n"
+                "CSeq: 1\r\nAccept: application/sdp\r\n"
+                "User-Agent: QLGym\r\n\r\n".encode())
+            head = reader.read_until(b"\r\n\r\n", 16384)
+            status, headers = _parse_headers(head)
+            entry["status"] = status
+            length = headers.get("content-length", "")
+            body = reader.read_exact(
+                min(int(length), 32768)) if length.isdigit() else b""
+            sdp = body.decode("utf-8", errors="ignore")
+            codecs = re.findall(
+                r"a=rtpmap:\d+\s+([A-Za-z0-9_-]+)/", sdp)
+            if not codecs and "m=video" in sdp:
+                codecs = ["(video, chưa rõ codec)"]
+            entry["codec"] = ", ".join(dict.fromkeys(codecs))[:80]
+            if status == 401:
+                entry["error"] = "máy đòi đăng nhập (không thử mật khẩu)"
+            return entry
+    except Exception as exc:
+        entry["error"] = str(exc)[:120] or exc.__class__.__name__
+        return entry
+
+
+def _tcp_open(ip: str, port: int, timeout: float) -> str | None:
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return ""
+    except OSError:
+        return None
 
 
 def probe_live_image(ip: str, *, open_ports=(), connector=None,
-                     fetcher=None) -> dict:
-    """Kiểm tra máy có luồng hình/ảnh chụp trực tiếp qua LAN không:
-    cổng RTSP 554/8554 và endpoint ảnh chụp HTTP thường gặp. Giao
-    thức FaceId/ZKTeco TCP 4370 chỉ trả mã/log lượt quét, không cấp
-    hình soi gương màn hình máy; ảnh mặt chỉ có khi máy đẩy kèm sự
-    kiện (attenImage) qua HTTP/ADMS."""
+                     fetcher=None, rtsp_prober=None,
+                     timeout: float = 1.2) -> dict:
+    """Dò hình trực tiếp trên IP máy quét đã phát hiện (chỉ IP
+    private, không mật khẩu): cổng 80/8080/8000/443/5000 HTTP(S)
+    snapshot/MJPEG, 554/8554 RTSP OPTIONS/DESCRIBE, 37777 chỉ ghi
+    mở/đóng. Giao thức FaceId/ZKTeco TCP 4370 chỉ trả mã/log lượt
+    quét, không cấp hình; ảnh mặt chỉ có khi máy đẩy kèm sự kiện
+    hoặc cấp snapshot/MJPEG như trên."""
     ip = str(ip or "").strip()
-    result = {"rtsp_ports_open": [], "snapshot_url": "",
-              "supported": False,
+    result = {"supported": False, "kind": "", "source": None,
+              "snapshot_url": "", "rtsp_ports_open": [],
+              "ports": {}, "http_tried": [], "rtsp": [],
               "note": ("Không thấy cổng hình trực tiếp RTSP 554/8554 "
-                       "hay endpoint ảnh chụp; giao thức 4370 chỉ trả "
-                       "mã/log lượt quét, ảnh chỉ hiện khi máy đẩy "
-                       "kèm sự kiện.")}
+                       "hay endpoint ảnh chụp/MJPEG HTTP không mật "
+                       "khẩu; giao thức 4370 chỉ trả mã/log lượt "
+                       "quét, ảnh chỉ hiện khi máy đẩy kèm sự kiện.")}
     if not ip or not is_private_ip(ip):
-        result["note"] = "Chưa thấy máy quét nên chưa kiểm tra được hình trực tiếp."
+        result["note"] = ("Chưa thấy máy quét nên chưa kiểm tra "
+                          "được hình trực tiếp.")
         return result
-    connect = connector or _tcp_banner
     known = {int(p) for p in open_ports or ()}
-    for port in LIVE_IMAGE_PORTS:
+    connect = connector or _tcp_open
+
+    def port_open(port: int) -> bool:
         if port in known:
-            result["rtsp_ports_open"].append(port)
-            continue
+            return True
         try:
-            banner = connect(ip, port, 0.5)
+            return connect(ip, port, 0.4) is not None
         except Exception:
-            banner = None
-        if banner is not None:
-            result["rtsp_ports_open"].append(port)
-    fetch = fetcher or _http_get_head
-    http_ports = [p for p in known if p in HTTP_PORTS] or [80]
-    for port in http_ports:
-        for path in SNAPSHOT_PATHS:
+            return False
+
+    if connector is None:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            opened = list(pool.map(port_open, LIVE_PROBE_PORTS))
+    else:
+        opened = [port_open(port) for port in LIVE_PROBE_PORTS]
+    result["ports"] = {str(port): bool(is_open) for port, is_open
+                       in zip(LIVE_PROBE_PORTS, opened)}
+    result["rtsp_ports_open"] = [
+        port for port in LIVE_IMAGE_PORTS if result["ports"][str(port)]]
+
+    candidates = [(scheme, port, path)
+                  for port, scheme in LIVE_HTTP_PORTS
+                  if result["ports"][str(port)]
+                  for path in SNAPSHOT_PATHS]
+
+    def try_candidate(candidate):
+        scheme, port, path = candidate
+        entry = {"scheme": scheme, "port": port, "path": path,
+                 "status": 0, "content_type": "", "kind": "",
+                 "error": ""}
+        frame = None
+        if fetcher is not None:
+            # Bộ đôi test đời cũ: fetcher(ip, port, path) trả
+            # (mã, content-type, ít byte đầu).
             try:
-                code, ctype, body = fetch(ip, port, path)
-            except Exception:
-                continue
-            is_image = ctype.startswith("image/") or body.startswith(
-                (b"\xff\xd8\xff", b"\x89PNG"))
-            if code == 200 and is_image:
-                result["snapshot_url"] = f"http://{ip}:{port}{path}"
-                break
-        if result["snapshot_url"]:
+                code, ctype, body = fetcher(ip, port, path)
+            except Exception as exc:
+                entry["error"] = str(exc)[:120]
+                return entry, None
+            entry["status"] = int(code or 0)
+            entry["content_type"] = str(ctype or "").lower()
+            body = bytes(body or b"")
+            if entry["status"] == 200 and (
+                    "multipart" in entry["content_type"]
+                    or entry["content_type"].startswith("image/")
+                    or body.startswith(b"\xff\xd8")):
+                frame = _extract_jpeg(body) or body
+                entry["kind"] = ("mjpeg" if "multipart"
+                                 in entry["content_type"]
+                                 else "snapshot")
+            return entry, frame
+        fetched = _http_fetch_frame(ip, scheme, port, path,
+                                    timeout=timeout)
+        entry.update({key: fetched[key] for key in
+                      ("status", "content_type", "kind", "error")})
+        return entry, fetched["frame"]
+
+    if fetcher is None and len(candidates) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(try_candidate, candidates))
+    else:
+        outcomes = [try_candidate(candidate)
+                    for candidate in candidates]
+    port_order = {port: index for index, (port, _scheme)
+                  in enumerate(LIVE_HTTP_PORTS)}
+    path_order = {path: index for index, path in enumerate(SNAPSHOT_PATHS)}
+    outcomes.sort(key=lambda item: (
+        port_order[item[0]["port"]], path_order[item[0]["path"]]))
+    result["http_tried"] = [entry for entry, _frame in outcomes]
+    for entry, frame in outcomes:
+        if frame:
+            source = {"ip": ip, "scheme": entry["scheme"],
+                      "port": entry["port"], "path": entry["path"],
+                      "kind": entry["kind"] or "snapshot"}
+            result["source"] = source
+            result["kind"] = source["kind"]
+            result["supported"] = True
+            result["snapshot_url"] = (
+                f"{source['scheme']}://{ip}:{source['port']}"
+                f"{source['path']}")
             break
-    if result["snapshot_url"]:
-        result["supported"] = True
-        result["note"] = ("Máy có endpoint ảnh chụp trực tiếp: "
-                          + result["snapshot_url"])
+
+    # RTSP chỉ dò thật khi không dùng bộ đôi test, hoặc test cấp
+    # rtsp_prober riêng: test cũ không được gọi mạng thật.
+    if rtsp_prober is not None or (connector is None
+                                   and fetcher is None):
+        probe_rtsp = rtsp_prober or (
+            lambda port: [_rtsp_request(ip, port, "OPTIONS", "/",
+                                        timeout)]
+            + [_rtsp_request(ip, port, "DESCRIBE", path, timeout)
+               for path in RTSP_PATHS])
+        for port in result["rtsp_ports_open"]:
+            try:
+                result["rtsp"].extend(probe_rtsp(port))
+            except Exception as exc:
+                result["rtsp"].append({
+                    "port": port, "method": "DESCRIBE", "path": "/",
+                    "status": 0, "codec": "",
+                    "error": str(exc)[:120]})
+
+    if result["supported"]:
+        result["note"] = (
+            f"Máy cấp hình trực tiếp qua {result['kind']} "
+            f"{result['snapshot_url']} (không mật khẩu) — modal "
+            "quét hiện hình thật từ máy.")
     elif result["rtsp_ports_open"]:
+        codecs = sorted({entry["codec"] for entry in result["rtsp"]
+                         if entry.get("codec")})
         result["note"] = (
             "Thấy cổng RTSP "
             + ", ".join(str(p) for p in result["rtsp_ports_open"])
-            + " nhưng chưa có tài khoản/đường dẫn luồng của hãng nên "
-              "chưa khẳng định xem được hình trực tiếp.")
+            + (f" (codec {', '.join(codecs)})" if codecs else "")
+            + " nhưng máy không cấp snapshot/MJPEG HTTP không mật "
+              "khẩu; luồng RTSP thường là H264 mà thư viện chuẩn "
+              "không giải mã được nên chưa khẳng định xem được "
+              "hình trực tiếp.")
     return result
+
+
+def _save_live_probe(conn: sqlite3.Connection, ip: str,
+                     result: dict) -> None:
+    stored = {key: result.get(key) for key in (
+        "supported", "kind", "source", "snapshot_url",
+        "rtsp_ports_open", "ports", "http_tried", "rtsp", "note")}
+    stored["ip"] = ip
+    _set_setting(conn, "lan_live_probe", json.dumps(
+        stored, ensure_ascii=False))
+    _set_setting(conn, "lan_live_probe_at", str(time.time()))
+    _set_setting(conn, "lan_live_source", json.dumps(
+        result["source"], ensure_ascii=False)
+        if result.get("source") else "")
+    conn.commit()
+
+
+def _load_live_probe(conn: sqlite3.Connection) -> dict | None:
+    try:
+        stored = json.loads(_get_setting(conn, "lan_live_probe")
+                            or "null")
+    except ValueError:
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
+def _live_source(conn: sqlite3.Connection) -> dict | None:
+    """Nguồn hình đã lưu, chỉ nhận đúng dạng đã dò được: IP private
+    trùng IP máy quét hiện tại, cổng/đường dẫn trong danh sách dò
+    (cài đặt bị sửa tay không biến proxy thành cầu tới nơi khác)."""
+    try:
+        source = json.loads(_get_setting(conn, "lan_live_source")
+                            or "null")
+    except ValueError:
+        return None
+    if not isinstance(source, dict):
+        return None
+    ip = str(source.get("ip") or "")
+    scheme = str(source.get("scheme") or "")
+    path = str(source.get("path") or "")
+    kind = str(source.get("kind") or "")
+    try:
+        port = int(source.get("port") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not is_private_ip(ip) \
+            or ip != _get_setting(conn, "lan_device_ip") \
+            or (port, scheme) not in LIVE_HTTP_PORTS \
+            or path not in SNAPSHOT_PATHS \
+            or kind not in ("snapshot", "mjpeg"):
+        return None
+    return {"ip": ip, "scheme": scheme, "port": port,
+            "path": path, "kind": kind}
+
+
+def _public_live_status(result: dict) -> dict:
+    """Trạng thái cho frontend: không lộ IP/nguồn hình của máy."""
+    if result.get("supported"):
+        return {"supported": True, "kind": result.get("kind") or "",
+                "note": "Hình trực tiếp từ máy quét"}
+    if result.get("rtsp_ports_open"):
+        note = ("Máy chưa cấp hình trực tiếp xem được qua LAN: "
+                "có cổng RTSP nhưng không có snapshot/MJPEG HTTP "
+                "không mật khẩu.")
+    elif result.get("ports"):
+        note = ("Máy chưa cấp hình trực tiếp qua LAN (đã dò "
+                "snapshot/MJPEG/RTSP không mật khẩu).")
+    else:
+        note = result.get("note") or "Máy chưa cấp hình trực tiếp."
+    return {"supported": False, "kind": "", "note": note}
+
+
+def live_view_status(conn: sqlite3.Connection, *, force: bool = False,
+                     prober=None, now: float | None = None) -> dict:
+    """Trạng thái hình trực tiếp cho modal quét: dò lại khi chưa có
+    kết quả/hết cache ngắn (30 giây), không dò dồn dập mỗi lần mở
+    modal. Nguồn hình lưu app_settings, frontend không thấy IP."""
+    ip = _get_setting(conn, "lan_device_ip")
+    if not ip or not is_private_ip(ip):
+        return {"supported": False, "kind": "",
+                "note": ("Chưa thấy máy quét nên chưa có hình "
+                         "trực tiếp.")}
+    moment = time.time() if now is None else now
+    cached = _load_live_probe(conn)
+    try:
+        probed_at = float(_get_setting(conn, "lan_live_probe_at")
+                          or 0)
+    except ValueError:
+        probed_at = 0.0
+    age = moment - probed_at
+    if cached and cached.get("ip") == ip and (
+            age < LIVE_PROBE_TTL_SECONDS
+            or (force and age < 3.0)):
+        return _public_live_status(cached)
+    with _LIVE_PROBE_LOCK:
+        # Luồng khác vừa dò xong trong lúc chờ khóa: dùng luôn.
+        cached = _load_live_probe(conn)
+        try:
+            probed_at = float(
+                _get_setting(conn, "lan_live_probe_at") or 0)
+        except ValueError:
+            probed_at = 0.0
+        if cached and cached.get("ip") == ip \
+                and moment - probed_at < 3.0:
+            return _public_live_status(cached)
+        open_ports = [int(p) for p in
+                      _get_setting(conn, "lan_device_ports").split(",")
+                      if p.strip().isdigit()]
+        result = (prober or probe_live_image)(
+            ip, open_ports=open_ports)
+        _save_live_probe(conn, ip, result)
+        return _public_live_status(result)
+
+
+def fetch_live_frame(conn: sqlite3.Connection, *,
+                     timeout: float = 2.5,
+                     now: float | None = None) -> bytes | None:
+    """Một khung JPEG mới nhất từ nguồn đã dò: snapshot fetch lại,
+    MJPEG đọc tới hết một khung. Mất hình thì dò lại nguồn (có
+    trần tần suất) rồi thử lại một lần."""
+    source = _live_source(conn)
+    if source is None:
+        live_view_status(conn, now=now)
+        source = _live_source(conn)
+    if source is not None:
+        fetched = _http_fetch_frame(
+            source["ip"], source["scheme"], source["port"],
+            source["path"], timeout=timeout)
+        if fetched["frame"]:
+            return fetched["frame"]
+    moment = time.time() if now is None else now
+    try:
+        probed_at = float(_get_setting(conn, "lan_live_probe_at")
+                          or 0)
+    except ValueError:
+        probed_at = 0.0
+    if moment - probed_at < LIVE_REPROBE_MIN_SECONDS:
+        return None
+    live_view_status(conn, force=True, now=moment)
+    source = _live_source(conn)
+    if source is None:
+        return None
+    fetched = _http_fetch_frame(
+        source["ip"], source["scheme"], source["port"],
+        source["path"], timeout=timeout)
+    return fetched["frame"]
 
 
 def device_status(conn: sqlite3.Connection, *, port: int = 8765,
@@ -285,6 +774,10 @@ def device_status(conn: sqlite3.Connection, *, port: int = 8765,
     ip = _get_setting(conn, "lan_device_ip")
     status = _get_setting(conn, "lan_scan_status") or (
         "found" if ip else "not_found")
+    live_source = _live_source(conn)
+    live_cached = _load_live_probe(conn) or {}
+    if live_cached.get("ip") != ip:
+        live_cached = {}
     result = {
         "status": status,
         "device_ip": ip,
@@ -307,17 +800,20 @@ def device_status(conn: sqlite3.Connection, *, port: int = 8765,
         "clock_skew_seconds": _get_setting(
             conn, "zk_clock_skew_seconds"),
         "live_image": {
-            "rtsp_ports_open": [p for p in
+            "rtsp_ports_open": live_cached.get("rtsp_ports_open") or [p for p in
                                 [int(x) for x in
                                  _get_setting(conn, "lan_device_ports")
                                  .split(",") if x.strip().isdigit()]
                                 if p in LIVE_IMAGE_PORTS],
-            "supported": False,
-            "note": ("Giao thức FaceId/ZKTeco TCP 4370 chỉ trả mã/log "
-                     "lượt quét, không cấp hình trực tiếp soi gương "
-                     "màn hình máy; ảnh mặt chỉ hiện khi máy đẩy kèm "
-                     "sự kiện. Xuất chẩn đoán để dò cổng RTSP/endpoint "
-                     "ảnh chụp trên máy thật."),
+            "supported": live_source is not None,
+            "kind": live_source["kind"] if live_source else "",
+            "note": ("Máy cấp hình trực tiếp qua LAN; modal quét "
+                     "hiện hình thật từ máy."
+                     if live_source else
+                     "Chưa thấy nguồn hình trực tiếp (snapshot/MJPEG "
+                     "HTTP không mật khẩu) trên máy; mở modal quét "
+                     "app tự dò lại, hoặc xuất chẩn đoán để xem "
+                     "từng cổng/endpoint đã thử."),
         },
         "note": ("Máy FaceId TCP 4370: app tự dò mọi subnet hiện tại, "
                  "chỉ nhập log mới từ mốc đã nhập; chưa test máy thật "
@@ -523,6 +1019,58 @@ def diagnostics_text(conn: sqlite3.Connection, *,
     status = device_status(conn, include_raw=include_raw)
     live = (live_image_probe or probe_live_image)(
         status["device_ip"], open_ports=status["open_ports"])
+    if live_image_probe is None and status["device_ip"] \
+            and is_private_ip(status["device_ip"]):
+        # Chẩn đoán dò tươi: lưu luôn nguồn/cache cho modal quét.
+        _save_live_probe(conn, status["device_ip"], live)
+    live_ports = live.get("ports") or {}
+    live_lines = [
+        "Hình trực tiếp từ máy: " + (
+            f"có — {live.get('kind') or 'snapshot'} "
+            f"{live.get('snapshot_url') or ''}".rstrip()
+            if live.get("supported")
+            else "không có/không khẳng định được"),
+        "Nguồn hình đang dùng: " + (
+            live.get("snapshot_url") or "(không)"),
+        "Cổng dò hình: " + (", ".join(
+            f"{port} {'mở' if live_ports.get(str(port)) else 'đóng'}"
+            for port in LIVE_PROBE_PORTS)
+            if live_ports else "(chưa dò — chưa thấy máy quét)"),
+        f"Cổng RTSP mở: {', '.join(str(p) for p in live.get('rtsp_ports_open') or []) or '(không)'}",
+        "Endpoint HTTP(S) hình đã thử (không mật khẩu):",
+    ]
+    if live.get("http_tried"):
+        for entry in live["http_tried"]:
+            outcome = (f"-> {entry.get('status') or 'không đáp'}"
+                       + (f" ({entry['content_type']})"
+                          if entry.get("content_type") else "")
+                       + (f" [{entry['kind']}]"
+                          if entry.get("kind") else "")
+                       + (f" lỗi: {entry['error']}"
+                          if entry.get("error") else ""))
+            live_lines.append(
+                f"  {entry.get('scheme')}://{status['device_ip']}:"
+                f"{entry.get('port')}{entry.get('path')} {outcome}")
+    else:
+        live_lines.append(
+            "  (không cổng HTTP(S) nào mở nên chưa thử endpoint)")
+    live_lines.append("RTSP đã thử (OPTIONS/DESCRIBE, không mật khẩu):")
+    if live.get("rtsp"):
+        for entry in live["rtsp"]:
+            live_lines.append(
+                f"  rtsp://{status['device_ip']}:{entry.get('port')}"
+                f"{entry.get('path')} {entry.get('method')} "
+                f"-> {entry.get('status') or 'không đáp'}"
+                + (f" codec {entry['codec']}"
+                   if entry.get("codec") else "")
+                + (f" lỗi: {entry['error']}"
+                   if entry.get("error") else ""))
+    elif live.get("rtsp_ports_open"):
+        live_lines.append("  (cổng RTSP mở nhưng chưa dò DESCRIBE)")
+    else:
+        live_lines.append("  (không cổng RTSP nào mở)")
+    live_lines.append(
+        f"Ghi chú hình trực tiếp: {live.get('note') or ''}")
     lines = [
         "QLGym — Chẩn đoán kết nối máy quét LAN",
         f"Phiên bản: {APP_VERSION}",
@@ -543,11 +1091,7 @@ def diagnostics_text(conn: sqlite3.Connection, *,
         f"Ping gần nhất (UTC): {status['last_ping_at'] or '(chưa)'}",
         f"Số log mới lần đồng bộ gần nhất: {status['last_new_logs'] or '0'}",
         f"Lệch giờ máy (giây): {status['clock_skew_seconds'] or '(chưa rõ)'}",
-        "Hình trực tiếp từ máy: " + (
-            live["snapshot_url"] if live["supported"]
-            else "không có/không khẳng định được"),
-        f"Cổng RTSP mở: {', '.join(str(p) for p in live['rtsp_ports_open']) or '(không)'}",
-        f"Ghi chú hình trực tiếp: {live['note']}",
+        *live_lines,
         "Mốc log: chỉ nhập log mới từ mốc đã nhập theo ID máy; lần đầu chỉ lấy 10 phút gần nhất.",
         "",
         "Lưu ý: chưa test với máy DAH-1017 thật; cần máy thật để chốt",

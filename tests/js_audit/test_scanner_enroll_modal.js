@@ -257,6 +257,91 @@ eval(grab('retryLanEnroll'));
     && body.code === '0901234568'), true);
   check('cancel consumed event', state.consumedFaceEvents.has(201), true);
 
+  // --- Hình trực tiếp từ máy quét trong modal ---
+  ['#scannerLiveImg', '#scannerLiveBadge', '#scannerLiveStatus',
+    '#scannerLiveActions'].forEach((sel) => {
+    els[sel] = fakeEl(); els[sel].classList._owner = els[sel];
+    els[sel]._classes.add('hidden');
+  });
+  state.lanDevice = { status: 'found', device_ip: '192.168.1.50' };
+  showLanEnroll();
+  check('live img in modal', modalHtml.includes('id="scannerLiveImg"')
+    && modalHtml.includes('alt="Hình trực tiếp từ máy quét"'), true);
+  check('live badge in modal',
+    modalHtml.includes('Hình trực tiếp từ máy quét'), true);
+  check('live probing status',
+    modalHtml.includes('Đang dò hình trực tiếp từ máy quét'), true);
+  check('live retry + diagnostics buttons',
+    modalHtml.includes('onclick="retryScannerLive(this)">Thử lại hình trực tiếp</button>')
+    && modalHtml.includes('onclick="exportLanDiagnostics(this)">Xuất chẩn đoán</button>'),
+    true);
+  eval([grab('stopScannerLive'), grab('scannerLiveEls'),
+    grab('showScannerLiveUnsupported'), grab('refreshScannerLiveFrame'),
+    grab('startScannerLive'), grab('retryScannerLive'),
+    grab('exportLanDiagnostics')].join('\n'));
+  check('export diagnostics endpoint',
+    grab('exportLanDiagnostics').includes('/api/lan-device/diagnostics'),
+    true);
+  const liveApiCalls = [];
+  global.api = async (path) => {
+    liveApiCalls.push(path);
+    return { supported: true, kind: 'snapshot',
+      note: 'Hình trực tiếp từ máy quét' };
+  };
+  state.modalSeq = 40;
+  await startScannerLive();
+  check('live-view called', liveApiCalls.join(','),
+    '/api/lan-device/live-view');
+  check('live img shown', els['#scannerLiveImg']._classes.has('hidden'),
+    false);
+  check('live badge shown',
+    els['#scannerLiveBadge']._classes.has('hidden'), false);
+  check('live frame src proxy',
+    String(els['#scannerLiveImg'].src || '')
+      .startsWith('/api/lan-device/live-frame?t='), true);
+  check('live status text',
+    els['#scannerLiveStatus'].textContent
+      .includes('Hình trực tiếp từ máy quét'), true);
+  check('live interval running', Boolean(state.scannerLive?.timer), true);
+  check('live wrap class', els['.scanner-enroll']._classes.has('live'),
+    true);
+  stopScannerLive();
+  check('live interval cleanup on stop', state.scannerLive, null);
+  // Máy chưa cấp hình: ghi rõ + nút chẩn đoán hiện, không img giả.
+  global.api = async () => ({ supported: false, kind: '',
+    note: 'Máy chưa cấp hình trực tiếp qua LAN.' });
+  await startScannerLive();
+  check('unsupported status clear',
+    els['#scannerLiveStatus'].textContent
+      .includes('Máy chưa cấp hình trực tiếp'), true);
+  check('unsupported actions shown',
+    els['#scannerLiveActions']._classes.has('hidden'), false);
+  check('unsupported img hidden',
+    els['#scannerLiveImg']._classes.has('hidden'), true);
+  check('unsupported no interval', state.scannerLive?.timer, null);
+  // Đang có hình mà nhận kết quả quét: dừng interval, ẩn hình trực tiếp.
+  global.api = async () => ({ supported: true, kind: 'mjpeg',
+    note: 'Hình trực tiếp từ máy quét' });
+  await startScannerLive();
+  check('live interval before result',
+    Boolean(state.scannerLive?.timer), true);
+  els['.scanner-enroll']._classes.delete('received');
+  showScannerResult({ id: 301, external_member_id: 'FACE-LIVE',
+    image_url: '/faces/live.jpg', occurred_at: '2026-12-14 10:00:00' });
+  check('result stops live interval', state.scannerLive, null);
+  check('result hides live img',
+    els['#scannerLiveImg']._classes.has('hidden'), true);
+  check('result use/rescan kept',
+    els['#scannerActions'].innerHTML.includes('>Dùng ảnh này</button>')
+    && els['#scannerActions'].innerHTML.includes('>Quét lại</button>'),
+    true);
+  check('closeModal stops live',
+    grab('closeModal').includes('stopScannerLive()'), true);
+  check('css live img cover',
+    /\.scanner-live-img \{[^}]*object-fit: cover/.test(css), true);
+  check('css live oval transparent',
+    css.includes('.scanner-enroll.live .scanner-oval'), true);
+
   // Khung dọc trong CSS: scanner aspect 3/4, nền sáng.
   check('css scanner portrait',
     /\.scanner-frame \{[^}]*aspect-ratio: 3 \/ 4/.test(css), true);
